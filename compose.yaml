@@ -1,0 +1,48 @@
+x-service: &service
+  build: .
+  environment: &runtime
+    DATABASE_URL: ${DATABASE_URL:?provide DATABASE_URL}
+    BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?provide a random session secret}
+    APP_URL: ${APP_URL:-http://localhost:4310}
+  volumes: [files:/data]
+services:
+  db:
+    image: postgres:18.7-bookworm
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?provide POSTGRES_PASSWORD}
+      POSTGRES_DB: project
+    volumes: [database:/var/lib/postgresql]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U admin -d project']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *service
+    environment:
+      <<: *runtime
+      ADMIN_DATABASE_URL: ${ADMIN_DATABASE_URL:?provide ADMIN_DATABASE_URL}
+    depends_on:
+      db: {condition: service_healthy}
+    command: ['node', 'dist/migrate.js']
+  api:
+    <<: *service
+    ports: ['127.0.0.1:4310:4310']
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ['CMD','node','-e',"fetch('http://127.0.0.1:4310/api/v1/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 8
+  worker:
+    <<: *service
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    command: ['node', 'dist/worker.js']
+volumes:
+  database:
+  files:

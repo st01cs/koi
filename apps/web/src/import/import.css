@@ -1,0 +1,178 @@
+.ji {
+  height: 100%;
+  overflow: auto;
+  color: var(--text, #292936);
+  background: var(--bg, #fafaf9);
+  font-size: 14px;
+  --ji-border: 1px solid var(--line, #e3e3e8);
+}
+.ji-page {
+  max-width: 1080px;
+  margin: auto;
+  padding: clamp(16px, 4vw, 48px);
+}
+.ji-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  gap: 24px;
+  align-items: start;
+  margin-top: 22px;
+}
+.ji main,
+.ji aside {
+  padding: 22px;
+  border: var(--ji-border);
+  background: var(--surface, #fff);
+  border-radius: 12px;
+  min-width: 0;
+}
+.ji header,
+.ji-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ji-actions {
+  justify-content: flex-start;
+}
+.ji h2 {
+  font-size: 21px;
+  font-weight: 600;
+  margin: 0;
+}
+.ji p,
+.ji aside span {
+  font-size: 12px;
+  color: var(--muted, #696979);
+  line-height: 1.55;
+  margin: 5px 0;
+}
+.ji form,
+.ji-result,
+.ji aside {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ji label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.ji-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.ji input,
+.ji select,
+.ji textarea,
+.ji button {
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+  background: var(--surface, #fff);
+  border: var(--ji-border);
+  border-radius: 7px;
+  padding: 8px 10px;
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+}
+.ji textarea {
+  width: 100%;
+  resize: vertical;
+  font: 13px / 1.6 monospace;
+}
+.ji button,
+.ji summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+.ji button {
+  width: fit-content;
+}
+.ji button:hover,
+.ji button[aria-current="true"] {
+  border-color: var(--accent, #635bdb);
+}
+.ji button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.ji button.ji-primary {
+  color: white;
+  background: var(--accent, #635bdb);
+  padding: 9px 16px;
+}
+.ji svg {
+  vertical-align: middle;
+  display: inline;
+  margin-right: 4px;
+}
+.ji-file {
+  padding: 18px;
+  border: 1px dashed var(--accent, #635bdb);
+  border-radius: 8px;
+}
+.ji-file input {
+  padding: 0;
+  border: 0;
+}
+.ji-file input::file-selector-button {
+  margin-right: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ji aside button {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  width: 100%;
+  font-size: 12px;
+}
+.ji progress {
+  accent-color: var(--accent, #635bdb);
+  width: 100%;
+}
+.ji-table {
+  overflow: auto;
+}
+.ji table {
+  width: 100%;
+  font-size: 13px;
+  border-collapse: collapse;
+}
+.ji td,
+.ji th {
+  text-align: left;
+  vertical-align: top;
+  padding: 10px 6px;
+  border-bottom: var(--ji-border);
+  overflow-wrap: anywhere;
+  min-width: 90px;
+}
+.ji td:nth-child(2) {
+  width: 44%;
+}
+.ji [role="alert"],
+.ji .ji-error {
+  color: #c34040;
+}
+@media (max-width: 850px) {
+  .ji-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ji main {
+    padding: 14px;
+  }
+}
+@media (max-width: 540px) {
+  .ji-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

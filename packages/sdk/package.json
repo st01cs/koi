@@ -1,0 +1,6 @@
+{
+  "name": "@workspace/sdk",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts"
+}

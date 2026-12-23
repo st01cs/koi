@@ -1,0 +1,23 @@
+FROM node:26.15.1-bookworm-slim AS build
+WORKDIR /app
+RUN npm install -g pnpm@10.22.0
+COPY . .
+RUN pnpm install --frozen-lockfile && pnpm build && pnpm --prod --frozen-lockfile install --config.confirmModulesPurge=false
+FROM node:26.15.1-bookworm-slim
+WORKDIR /app
+COPY --from=build /app/package.json /app/package.json
+COPY --from=build /app/node_modules /app/node_modules
+COPY --from=build /app/dist /app/dist
+COPY --from=build /app/apps/web/dist /app/apps/web/dist
+COPY --from=build /app/apps/api/schema.sql /app/apps/api/schema.sql
+COPY --from=build /app/apps/api/documents/schema.sql /app/apps/api/documents/schema.sql
+COPY --from=build /app/apps/api/identity/schema.sql /app/apps/api/identity/schema.sql
+COPY --from=build /app/apps/api/hardening/schema.sql /app/apps/api/hardening/schema.sql
+COPY --from=build /app/modules/execution/schema.sql /app/modules/execution/schema.sql
+COPY --from=build /app/modules/automation/schema.sql /app/modules/automation/schema.sql
+COPY --from=build /app/modules/migration/schema.sql /app/modules/migration/schema.sql
+RUN mkdir -p /data && chown node:node /data
+USER node
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=4310 FILE_ROOT=/data
+EXPOSE 4310
+CMD ["node", "dist/api.js"]

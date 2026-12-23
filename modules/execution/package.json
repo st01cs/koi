@@ -1,0 +1,6 @@
+{
+  "name": "@workspace/execution",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts"
+}

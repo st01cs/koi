@@ -1,0 +1,6 @@
+{
+  "name": "@workspace/api",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts"
+}

@@ -1,0 +1,5 @@
+{
+  "name": "@workspace/web",
+  "private": true,
+  "type": "module"
+}

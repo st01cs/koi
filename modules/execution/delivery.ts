@@ -1,0 +1,167 @@
+import { z } from 'zod'
+import { fail, type Context, type Register } from '../../apps/api/core.ts'
+import type { Issue, RecordItem, Run } from '../../packages/contracts/index.ts'
+import {
+  changeRecord,
+  completeTask,
+  isAdmin,
+  lockedRecord,
+  member,
+  notify,
+  parse,
+  recipient,
+  references,
+  terminal,
+  text,
+  uuid,
+} from './common.ts'
+
+const delivery = z.object({
+  summary: text,
+  revision: z.int().positive().optional(),
+  artifacts: references.default([]),
+  evidence: references.default([]),
+  reviewerId: uuid.optional(),
+  limitations: text.optional(),
+})
+const verification = z.object({
+  index: z.int().nonnegative(),
+  result: z.enum(['pending', 'passed', 'failed', 'waived']),
+  evidence: references.optional(),
+  reason: text.optional(),
+})
+const review = z.object({
+  decision: z.enum(['approve', 'changes']),
+  comment: text.optional(),
+  verification: z.array(verification).max(500).default([]),
+})
+
+export async function submit(c: Context, issue: Issue, run: Run) {
+  const input = parse(delivery, c.body)
+  if ((input.revision ?? run.revision) !== issue.revision)
+    fail(409, 'REVISION_CHANGED', 'Read the current context and acknowledge its revision', {
+      revision: issue.revision,
+      startedAtRevision: run.revision,
+    })
+  if (input.reviewerId) {
+    if (input.reviewerId === c.actor.id) fail(403, 'SELF_REVIEW')
+    await recipient(c, issue, input.reviewerId)
+  }
+  const previous = await c.db.query(
+    `select id,data from records where workspace_id=$1 and issue_id=$2 and kind='submission' order by id desc limit 1`,
+    [c.workspace.id, issue.id],
+  )
+  const prior = previous.rows[0]
+  if (prior?.data.status === 'open') {
+    await changeRecord(c, prior, { status: 'superseded' })
+    await completeTask(c, { ...prior, issueId: issue.id })
+  }
+  const version = (prior?.data.version ?? 0) + 1
+  const artifactIds: string[] = []
+  for (const reference of new Set(input.artifacts)) {
+    const artifact = await c.record(
+      'artifact',
+      { reference, version, runId: run.id, revision: issue.revision },
+      issue.id,
+    )
+    artifactIds.push(artifact.id)
+  }
+  const criteria = issue.criteria.map((criterion, index) => ({ index, criterion, result: 'pending' }))
+  const submission = await c.record(
+    'submission',
+    {
+      ...input,
+      version,
+      previousId: prior?.id,
+      runId: run.id,
+      startedAtRevision: run.revision,
+      revision: issue.revision,
+      artifactIds,
+      criteria,
+      status: 'open',
+      verified: criteria.length === 0,
+      toId: input.reviewerId,
+    },
+    issue.id,
+  )
+  if (input.reviewerId) await notify(c, issue, input.reviewerId, 'review', submission)
+  return submission
+}
+async function grant(c: Context, issue: Issue) {
+  const row = (
+    await c.db.query(
+      `select id from records where workspace_id=$1 and issue_id=$2 and actor_id=$3 and kind='approval'
+    and data->>'status'='approved' and data->>'permission'='waive' and data->>'revision'=$4
+    and (data->>'startsAt')::timestamptz<=clock_timestamp() and (data->>'expiresAt')::timestamptz>clock_timestamp()
+    order by id desc limit 1`,
+      [c.workspace.id, issue.id, c.actor.id, String(issue.revision)],
+    )
+  ).rows[0]
+  if (!row) fail(403, 'WAIVER_FORBIDDEN')
+  return row.id
+}
+async function assess(c: Context, reviewing: boolean) {
+  const { issue, record } = await lockedRecord(c, ['submission'])
+  const m = await member(c)
+  if (record.actorId === c.actor.id) fail(403, 'SELF_REVIEW')
+  if (record.data.reviewerId && record.data.reviewerId !== c.actor.id) fail(403, 'NOT_REVIEWER')
+  const input = reviewing ? parse(review, c.body) : null
+  if (
+    terminal(issue) ||
+    (record.data.revision !== issue.revision && (input?.decision !== 'changes' || input.verification.length))
+  )
+    fail(409, 'REVISION_CHANGED')
+  const newer = await c.db.query(
+    `select 1 from records where workspace_id=$1 and issue_id=$2 and kind='submission' and id>$3 limit 1`,
+    [c.workspace.id, issue.id, record.id],
+  )
+  if (newer.rowCount || !(record.data.status === 'open' || (!reviewing && record.data.status === 'approved')))
+    fail(409, 'STALE_SUBMISSION')
+  const checks = input?.verification ?? [parse(verification, c.body)]
+  const basis = { submissionId: record.id, revision: record.data.revision, version: record.data.version }
+  const criteria = record.data.criteria as { criterion: string; result: string; verificationId?: string }[]
+  const seen = new Set<number>()
+  let result: RecordItem | undefined
+  for (const check of checks) {
+    const criterion = criteria[check.index]
+    if (!criterion || seen.has(check.index)) fail(400, 'INVALID_CRITERION')
+    seen.add(check.index)
+    const grantId = check.result === 'waived' && !isAdmin(c, m) ? await grant(c, issue) : undefined
+    if (check.result === 'waived' && !check.reason) fail(400, 'REASON_REQUIRED')
+    const evidence = check.evidence?.length
+      ? check.evidence
+      : [...(record.data.evidence as string[]), ...(record.data.artifacts as string[])]
+    if (check.result === 'passed' && !evidence.length) fail(400, 'EVIDENCE_REQUIRED')
+    result = await c.record(
+      'verification',
+      { ...basis, ...check, grantId, evidence, criterion: criterion.criterion, verifierId: c.actor.id },
+      issue.id,
+    )
+    criterion.result = check.result
+    criterion.verificationId = result.id
+  }
+  const verified = criteria.every((item) => ['passed', 'waived'].includes(item.result))
+  if (input) {
+    result = await c.record(
+      'review',
+      { ...basis, decision: input.decision, comment: input.comment, criteria, verified },
+      issue.id,
+    )
+    const status = input.decision === 'approve' ? 'approved' : 'changes'
+    await changeRecord(c, record, {
+      criteria,
+      verified,
+      status,
+      reviewId: result.id,
+      decision: input.decision,
+    })
+    await completeTask(c, record)
+    await c.event('review.completed', issue.id, { ...basis, reviewId: result.id, decision: input.decision })
+    await notify(c, issue, record.actorId, `review.${status}`)
+  } else await changeRecord(c, record, { criteria, verified })
+  return result
+}
+export function reviews(add: Register) {
+  add('POST', '/submissions/:id/review', (c) => assess(c, true))
+  add('POST', '/submissions/:id/verify', (c) => assess(c, false))
+}

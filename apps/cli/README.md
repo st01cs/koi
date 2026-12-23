@@ -1,0 +1,77 @@
+# 在终端处理工作 / CLI
+
+Run from the repository root with the workspace toolchain. Pick an existing workspace, project and bearer credential. Use an agent token or a personal access token. Do not put credentials in the repository or command arguments.
+
+```sh
+cli() { pnpm exec tsx apps/cli/index.ts "$@"; }
+export API_URL=http://127.0.0.1:4310
+export WORKSPACE_ID='<workspace-id>' PROJECT_ID='<project-id>'
+export CLI_PROFILE=development WORK_SESSION=task-a
+cli health --json
+cli login --stdin < "$HOME/.private/work-token"
+cli config show
+cli whoami --json
+cli discover --operation issue_update
+cli --help
+```
+
+`API_TOKEN` supplies a bearer without saving it. `login` verifies that token against `/me` and saves the profile. `logout` removes the local profile, not the server credential or environment variable. Use `--profile` or `CLI_PROFILE` for separate identities. Files under `CLI_HOME` default to `~/.config/work-client` with mode `0600` for profiles. They are not encrypted. Use a protected home directory or inject `API_TOKEN` instead.
+
+Target precedence is flags `--server`, `--workspace`, `--project`, then environment, trusted `.work.json` in the current directory, saved profile, and defaults. Example project file:
+
+```json
+{"baseUrl":"https://work.example.test","workspace":"workspace-id","project":"project-id"}
+```
+
+Inspect that file before `cli config trust`. Changing the file invalidates trust. Project files cannot contain credentials. Saved tokens stay on their original server. Environment tokens require a matching `API_URL`, which defaults to the local origin above. Use TLS outside loopback.
+
+## 工作流程 / Work on an issue
+
+```sh
+cli brief --lang zh
+cli inbox --lang en
+cli work next --jsonl --fields id,key,title
+cli issue create --title 'Verify totals' --json
+cli issue get WEB-1
+cli issue update WEB-1 --version 1 --priority High
+cli issue actions WEB-1
+cli issue claim WEB-1 --idempotency-key claim-WEB-1-attempt-1
+cli work start WEB-1
+cli work context --budget 32000
+cli run heartbeat
+cli work memory --summary 'Total now uses addition'
+cli work checkpoint --summary 'Unit tests passed'
+cli work block WEB-1 --reason 'Missing integration configuration'
+cli run suspend
+cli work resolve '<blocker-id>' --answer 'Configuration installed'
+cli run resume
+cli work context
+cli work submit --summary 'Fixed addition' --artifacts 'commit:abc' \
+  --evidence '["node --test passed"]' --reviewer-id '<other-member-id>'
+cli run finish
+cli events --after 0 --jsonl --follow
+```
+
+Substitute actual IDs and versions. Run external work and tests yourself. Send heartbeats while executing. Read the updated context before acknowledging a revision change with `--revision`. Submission requests review. It does not approve the result or complete the issue. Reviewers use `submission review <id> --decision changes|approve`. `work decision`, `work handoff` and `work approval` create requests. A recipient can use `work resolve <id> --answer ...` or `--accept true|false`.
+
+`work start` stores the issue and run locally. Commands accept an explicit positional ID or a named flag such as `--run-id`. Omit that ID to use the current session. Switch with `session use <issue> --run-id <run>`, inspect with `session show`, or forget the local selection with `session clear`. Each slot belongs to a directory, server, workspace, profile and credential. Use `--session` or `WORK_SESSION` in scripts and separate terminals. The default uses the terminal device or parent process, which can change under wrappers. Switching or clearing a slot never changes a lease.
+
+## Jira 导入 / Import
+
+```sh
+cli import preview --source dc --file /private/sample.csv --json
+cli import report '<job-id>' --offset 0 --limit 100
+cli import confirm '<job-id>'
+cli import report '<job-id>'
+cli import lookup --key OLD-1
+```
+
+Use `--source cloud` for Jira Cloud. Add `--mapping '{"statuses":{"Open":"To Do"}}'` as needed. For API import, supply `JIRA_TOKEN` through the process environment and replace `--file` with `--mode api --url <https-origin> --project-key <key>`. Cloud also needs `--email`. Use only approved sources. Wait for `preview` before confirmation and `completed` before reading final counts. The worker must be running. Use `pause`, `resume`, `retry` or `enable` with the job ID as separate actions. `enable` opts imported issues into future automation.
+
+## 输出与恢复 / Output and recovery
+
+Use `--help` on a group or command to list inputs. `--input -` reads a JSON object from stdin. Individual flags override its properties. Lists accept JSON arrays or comma-separated strings. Use `--custom-fields` for issue fields and `--fields` to select top-level result columns. Write commands accept `--idempotency-key`. Reuse the same key and payload only for retries. `--non-interactive` never approves a request.
+
+`--json` writes one result to stdout. `--jsonl` emits one row per list item or one object for a single result. `events --follow --jsonl` polls by sequence. Resume with `--after <seq>`. Failures go to stderr as `{error:{code,status,message,details?,retryable,recovery}}`. Exit codes are `0` success, `2` invalid arguments, `3` authentication or permission, `4` conflict, `5` temporary failure, `1` other errors. Refresh before retrying a version conflict. Choose another issue after a claim conflict. Stop on a stale lease.
+
+See the [MCP guide](../mcp/README.md) for all four [AC-28](../../docs/prd/acceptance-criteria.md) smoke commands.

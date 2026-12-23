@@ -1,0 +1,37 @@
+{
+  "files": {
+    "includes": [
+      "tooling/**/*.mjs",
+      "apps/**/*.ts",
+      "apps/**/*.tsx",
+      "modules/**/*.ts",
+      "packages/**/*.ts",
+      "tooling/**/*.ts",
+      "!!**/dist"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "lineWidth": 120
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "semicolons": "asNeeded"
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        "useTemplate": "off",
+        "noNonNullAssertion": "off"
+      },
+      "a11y": {
+        "noAutofocus": "off"
+      }
+    }
+  }
+}

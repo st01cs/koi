@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+.env*
+.git
+.local
+.audit
+docs/screenshots
+coverage
+*.log

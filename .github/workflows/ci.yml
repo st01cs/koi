@@ -1,0 +1,44 @@
+name: verify
+on: [push, pull_request]
+permissions: {contents: read}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18.7-bookworm
+        ports: ['5432:5432']
+        env: {POSTGRES_USER: admin, POSTGRES_DB: project, POSTGRES_PASSWORD: test_only_admin}
+        options: --health-cmd 'pg_isready -U admin -d project' --health-interval 3s --health-timeout 4s --health-retries 20
+    env:
+      ADMIN_DATABASE_URL: postgresql://admin:test_only_admin@127.0.0.1:5432/project
+      DATABASE_URL: postgresql://app:test_only_runtime@127.0.0.1:5432/project
+      MIGRATION_TEST_DATABASE_URL: postgresql://app:test_only_runtime@127.0.0.1:5432/project
+      APP_URL: http://localhost:4310
+      WEB_URL: http://localhost:4310
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version-file: .node-version}
+      - run: npm i -g pnpm@10.22.0 && pnpm install --frozen-lockfile
+      - run: echo "BETTER_AUTH_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+      - run: pnpm db:migrate && pnpm db:migrate && pnpm check
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: |
+          node dist/api.js &
+          node dist/worker.js &
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4310/api/v1/health
+          pnpm verify && pnpm browser && pnpm db:seed && pnpm screenshots
+      - name: Collect synthetic screenshots and build checksums
+        shell: bash
+        run: |
+          dest="$RUNNER_TEMP/koi-proof"
+          mkdir "$dest"
+          cp .audit/screenshots/run-*/{board,issue,jira-agent,ops-mobile,ops-stopped}.png "$dest/"
+          find dist apps/web/dist -type f -print0 | sort -z | xargs -0 sha256sum > "$dest/build.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: koi-verification-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/koi-proof/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && 30 || 14 }}
