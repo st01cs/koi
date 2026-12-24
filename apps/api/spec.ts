@@ -1,5 +1,12 @@
 import { z } from 'zod'
-import { actorSchema, issueSchema, product } from '../../packages/contracts/index.ts'
+import {
+  actorSchema,
+  issueSchema,
+  product,
+  capabilitiesSchema,
+  upgradePlanSchema,
+  planIdSchema,
+} from '../../packages/contracts/index.ts'
 import { operations } from '../../packages/operations/index.ts'
 const normalize = (path: string) => path.replace(/:\w+|\{\w+\}/g, ':id')
 const schema = (type: z.ZodType) => {
@@ -19,7 +26,7 @@ export function describe(method: string, path: string) {
   const args = op?.input.shape ?? {}
   const properties = Object.fromEntries(
     Object.entries(args)
-      .filter(([k]) => k !== op?.target && k !== 'idempotencyKey')
+      .filter(([k]) => !op?.targets.includes(k) && k !== 'idempotencyKey')
       .map(([key, v]) => [key, schema(v as z.ZodType)]),
   )
   const required = Object.entries(args)
@@ -103,6 +110,51 @@ export function openapi(paths: Record<string, Record<string, unknown>>) {
         Error: schema(
           z.object({ error: z.object({ code: z.string(), message: z.string(), requestId: z.string().optional() }) }),
         ),
+      },
+    },
+  }
+}
+
+export function upgradeSpec() {
+  const { components, security } = openapi({})
+  const headers = [
+    { name: 'X-Koi-Api-Version', in: 'header', schema: schema(z.literal('v2')) },
+    { name: 'X-Koi-Identity-Model', in: 'header', schema: schema(z.literal('bot')) },
+  ]
+  const response = (name: string) => ({
+    description: name,
+    content: { 'application/json': { schema: { $ref: '#/components/schemas/' + name } } },
+  })
+  function plan(name: string, input: z.ZodType) {
+    return {
+      get: {
+        parameters: [...headers, { name, in: 'query', required: true, schema: schema(input) }],
+        responses: { 200: response('UpgradePlan'), default: response('Error') },
+      },
+    }
+  }
+  return {
+    openapi: '3.1.0',
+    info: { title: product.name, version: '2.0.0' },
+    servers: [{ url: product.apiV2 }],
+    security,
+    paths: {
+      '/capabilities': {
+        get: {
+          security: [],
+          parameters: headers,
+          responses: { 200: response('Capabilities'), default: response('Error') },
+        },
+      },
+      '/upgrade/plan': plan('target', z.literal('bot-model')),
+      '/upgrade/verify': plan('planId', planIdSchema),
+    },
+    components: {
+      securitySchemes: components.securitySchemes,
+      schemas: {
+        ...components.schemas,
+        Capabilities: schema(capabilitiesSchema),
+        UpgradePlan: schema(upgradePlanSchema),
       },
     },
   }

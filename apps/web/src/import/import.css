@@ -176,3 +176,17 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.ji-attribution {
+  padding: 14px;
+  border: var(--ji-border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.ji-attribution label {
+  display: flex;
+  align-items: center;
+  margin-top: 12px;
+}
+.ji-attribution input[type='checkbox'] {
+  width: auto;
+}

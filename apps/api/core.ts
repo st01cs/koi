@@ -54,7 +54,7 @@ export function context(db: PoolClient, actor: Actor, workspace: Workspace): Con
     db,
     actor,
     workspace,
-    admin: actor.role === 'admin',
+    admin: actor.role === 'admin' && (!workspace.botModel || actor.type === 'human'),
     migrating: false,
     params: {},
     query: {},
@@ -78,7 +78,7 @@ export function context(db: PoolClient, actor: Actor, workspace: Workspace): Con
         action,
         c.actor.id,
         issueId,
-        data,
+        c.workspace.botModel ? { ...data, schemaVersion: 2, actorType: c.actor.type } : data,
         projectId ?? null,
       ])
     },
@@ -237,8 +237,8 @@ async function writeIssue(c: Context, input: Json, ref?: string) {
     assigneeId !== old?.assigneeId &&
     !(
       await db.query(
-        `select from members where actor_id=$1 and agent_active(actor_id) and status='active' and role in ('member','admin') and not exists(select from project_roles where actor_id=$1 and project_id=$2 and role='none')`,
-        [assigneeId, p.id],
+        `select from members where actor_id=$1 and agent_active(actor_id) and status='active' and role in ('member','admin') and not exists(select from project_roles where actor_id=$1 and project_id=$2 and role='none') and (not $3 or type='human' or actor_id in(select actor_id from bots where state='active' and kind='ordinary')) for share`,
+        [assigneeId, p.id, !!c.workspace.botModel],
       )
     ).rowCount
   )

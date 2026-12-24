@@ -1,20 +1,20 @@
 # M0–M8 交付路线
 
-**当前状态：已有本地实现，M8 未放行。参见[验收记录](../verification/README.md)。** M0 是工程起点，M8 是发布候选验收。编号表示依次交付的可演示版本，不是日历承诺。工作顺序见[实施计划](implementation-plan.md)，交付范围以 [MVP PRD](../prd/MVP.md) 为准。
+**当前状态：旧版已有本地实现，Bot 新空间可本地试用，旧空间未自动切换，M8 未放行。参见[验收记录](../verification/README.md)。** M0 是工程起点，M8 是发布候选验收。编号表示依次交付的可演示版本，不是日历承诺。工作顺序见[实施计划](implementation-plan.md)，交付范围以 [MVP PRD](../prd/MVP.md) 为准。
 
 ## 依赖与完成定义（Q198–Q199）
 
-每个里程碑继承前一阶段的可运行版本。下表列出影响当期交付的关键依赖；验收链接指向可独立检查的场景。后续功能需要的安全边界从首次写入业务数据时建立，不等到 M7 才补权限。
+本次改造按 [B0–B9 切片](implementation-plan.md#bot-重构切片)实施，按 M0–M8 的原有条件和[专项验收](../prd/bot-acceptance.md)共同判断完成。每个里程碑继承前一阶段的可运行版本。下表列出影响当期交付的关键依赖；验收链接指向可独立检查的场景。后续功能需要的安全边界从首次写入业务数据时建立，不等到 M7 才补权限。
 
 | 阶段 | 关键依赖 | 可演示的退出条件 | 首次验收 |
 | --- | --- | --- | --- |
 | M0 工程基础 | [架构](../architecture.md)及[工具链](../technology-stack.md) | 新环境按说明构建、启动、迁移、检查和运行测试。六个入口具备独立构建边界。 | [AC-01–02](../prd/acceptance-criteria.md#m0) |
-| M1 身份与第一个工作项 | M0 契约、SDK、数据库 | 人类建立空间与项目，Agent 获授权后通过 CLI、MCP 读写同一工作项；跨空间尝试被拒。 | [AC-03–05](../prd/acceptance-criteria.md#m1) |
+| M1 身份与第一个工作项 | M0 契约、SDK、数据库 | 人类建立空间与项目，Bot 获授权后通过 CLI、MCP 读写同一工作项；跨空间尝试被拒。 | [AC-03–05](../prd/acceptance-criteria.md#m1) |
 | M2 项目工作台 | M1 身份、项目、工作项 | 无需 Agent 即可用列表、看板、树、搜索和工作流管理项目，讨论、上传附件并维护知识。 | [AC-06–11](../prd/acceptance-criteria.md#m2) |
 | M3 Jira 迁移与迭代 | M2 工作模型、文档、附件与权限 | 四种导入组合可验证和重跑；团队能将导入项排入迭代并继续工作。 | [AC-12–18](../prd/acceptance-criteria.md#m3) |
-| M4 Agent 独立执行 | M1 独立身份与多入口，M2 上下文，M3 导入样例 | 外部 Agent 主动接入，发现、认领、执行、遇阻、恢复或交接。不依赖尚未交付的自动运行端。 | [AC-19–24](../prd/acceptance-criteria.md#m4) |
-| M5 成果与评审 | M4 执行、修订、检查点与决策 | Agent 交付真实成果，人类或其他 Agent 可要求修改、重新验收并完成工作项。四条无 Web 路径通过。 | [AC-25–28](../prd/acceptance-criteria.md#m5) |
-| M6 运行端与自主协作 | M3 迁移模式，M4 执行权，M5 评审 | 两种适配器分别通过真实执行；多个 Agent 自动协作，能停止和恢复。接入 GitHub、Webhook 后重测迁移副作用。 | [AC-29–36](../prd/acceptance-criteria.md#m6) 及 [AC-17](../prd/acceptance-criteria.md#m3) |
+| M4 Bot 独立执行 | M1 独立身份与多入口，M2 上下文，M3 导入样例 | Bot 通过外部 Agent 主动接入，发现、认领、执行、遇阻、恢复或交接。不依赖尚未交付的自动运行端。 | [AC-19–24](../prd/acceptance-criteria.md#m4) |
+| M5 成果与评审 | M4 执行、修订、检查点与决策 | Bot 交付真实成果，人类或其他 Bot 可要求修改、重新验收并完成工作项。四条无 Web 路径通过。 | [AC-25–28](../prd/acceptance-criteria.md#m5) |
+| M6 运行端与自主协作 | M3 迁移模式，M4 执行权，M5 评审 | 两种适配器分别通过真实执行；多个 Bot 自动协作，能停止和恢复。接入 GitHub、Webhook 后重测迁移副作用。 | [AC-29–36](../prd/acceptance-criteria.md#m6) 及 [AC-17](../prd/acceptance-criteria.md#m3) |
 | M7 产品与运维 | M0 部署基线，M1–M6 全部业务入口 | 在移动端处理请求并可紧急停止；完成跨架构部署、权限回归、备份恢复、升级和性能预检。 | [AC-37–43](../prd/acceptance-criteria.md#m7) |
 | M8 发布候选 | M0–M7 的可重建版本与验收资料 | 新团队独立部署、迁移并交付真实工作；候选版本全部必验项通过，保留性能、安全与恢复证据。 | [AC-44–47](../prd/acceptance-criteria.md#m8) 及全量复验 |
 

@@ -224,6 +224,7 @@
 .ops
   .o-badge:is(
     [data-state="active"],
+    [data-state="ready"],
     [data-state="online"],
     [data-state="approved"],
     [data-state="succeeded"],
@@ -238,6 +239,8 @@
 }
 .ops
   .o-badge:is(
+    [data-state="blocked"],
+    [data-state="blocker"],
     [data-state="full"],
     [data-state="lost"],
     [data-state="failed"],
@@ -246,6 +249,39 @@
   ) {
   background: #df454514;
   color: var(--o-red);
+}
+.ops .o-badge[data-state="warning"] {
+  background: #e19b111a;
+  color: color-mix(in srgb, #cc8604 60%, var(--text));
+}
+.ops .o-upgrade-title {
+  flex: 1 1 210px;
+}
+.ops .o-upgrade-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.ops .o-upgrade-totals {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--bg);
+}
+.ops .o-upgrade-totals strong {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 1040px) {
+  .ops .o-upgrade-totals {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 420px) {
+  .ops .o-upgrade-totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .ops .o-empty {
   text-align: center;
@@ -261,6 +297,24 @@
 }
 .ops .o-stats {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.ops .o-rule-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 4px 12px;
+  margin-top: 8px;
+}
+.ops .o-rule-actions label {
+  min-height: 32px;
+  gap: 8px;
+  color: inherit;
+  font-size: 13px;
+}
+.ops .o-rule-actions label:has(:disabled) {
+  cursor: default;
+}
+.ops .o-rule-actions input {
+  accent-color: var(--accent, #635bdb);
 }
 .ops .o-stats strong {
   font-size: 24px;

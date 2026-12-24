@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { automationAction } from '../../packages/contracts/index.ts'
+import { lockRules, permitAction } from './permissions.ts'
 import { fail, Fault, type Context, type Register } from '../../apps/api/core.ts'
 import type { Issue } from '../../packages/contracts/index.ts'
 import {
@@ -22,7 +24,7 @@ const rule = z.strictObject({
   name: label,
   projectId: id,
   trigger: triggers,
-  action: z.enum(['notify', 'wake', 'assign', 'review', 'comment', 'priority', 'transition', 'title']),
+  action: automationAction,
   targetId: id.optional(),
   value: z.string().trim().min(1).max(1000).optional(),
   condition: z
@@ -30,21 +32,101 @@ const rule = z.strictObject({
     .default({}),
 })
 const fields = 'id,creator_id,project_id,name,trigger,action,target_id,value,condition,enabled,version'
+async function validateRule(c: Context, r: z.infer<typeof rule>) {
+  await project(c, r.projectId)
+  await permitAction(c, r.projectId, r.action)
+  if (['notify', 'wake', 'assign', 'review'].includes(r.action)) {
+    if (!r.targetId) fail(400, 'TARGET_REQUIRED')
+    await member(c, r.targetId, r.action === 'wake')
+  } else if (!r.value) fail(400, 'VALUE_REQUIRED')
+  if (r.action === 'priority') parse(z.enum(['Urgent', 'High', 'Medium', 'Low', 'None']), r.value)
+}
+async function skipSuperseded(c: Context, saved: Record<string, unknown>) {
+  await c.db.query(
+    `update au_history set status='skipped',error='RULE_CHANGED' where status='pending' and rule_id=$1 and version<>$2`,
+    [saved.id, saved.version],
+  )
+}
+const revision = rule.omit({ projectId: true }).extend({ version: z.int().positive() })
+const archive = z.strictObject({ version: z.int().positive(), reason: z.string().trim().min(1).max(512) })
+export function revisions(add: Register) {
+  for (const operation of ['revise', 'archive'] as const) {
+    add(
+      'POST',
+      `/automations/:id/${operation}`,
+      async (c) => {
+        const input = operation === 'revise' ? parse(revision, c.body) : parse(archive, c.body)
+        await lockRules(c)
+        const before = row<{ id: string; projectId: string; version: number; name: string }>(
+          (
+            await c.db.query(
+              `select ${fields} from au_rules where id=$1 and not archived and project_id in(select id from projects) for update`,
+              [param(c)],
+            )
+          ).rows,
+        )
+        if (before.version !== input.version) fail(409, 'AUTOMATION_VERSION_CONFLICT')
+        let saved: Record<string, unknown>
+        if ('reason' in input) {
+          saved = row(
+            (
+              await c.db.query(
+                `update au_rules set archived=true,enabled=false,version=version+1 where id=$1 returning ${fields},archived`,
+                [before.id],
+              )
+            ).rows,
+          )
+        } else {
+          await validateRule(c, { ...input, projectId: before.projectId })
+          await c.db.query('update au_history set rule_name=$2 where rule_id=$1 and rule_name is null', [
+            before.id,
+            before.name,
+          ])
+          saved = row(
+            (
+              await c.db.query(
+                `update au_rules set name=$2,trigger=$3,action=$4,target_id=$5,value=$6,condition=$7,effective_at=clock_timestamp(),version=version+1 where id=$1 returning ${fields},archived`,
+                [before.id, input.name, input.trigger, input.action, input.targetId, input.value, input.condition],
+              )
+            ).rows,
+          )
+        }
+        await skipSuperseded(c, saved)
+        await c.event(operation === 'revise' ? 'automation.revised' : 'automation.archived', null, {
+          ruleId: before.id,
+          projectId: before.projectId,
+          version: saved.version,
+          before,
+          ...('reason' in input ? { reason: input.reason } : {}),
+        })
+        return saved
+      },
+      'admin',
+    )
+  }
+}
+function historyFields(c: Context, alias: string) {
+  return c.workspace.botModel
+    ? `${alias}.*`
+    : 'workspace_id,id,rule_id,version,event_id,issue_id,initiator_id,root_id,chain,status,attempts,error,due,created_at'
+        .split(',')
+        .map((key) => `${alias}.${key}`)
+        .join(',')
+}
 export function rules(add: Register) {
   add('GET', '/automations', (c) =>
-    list(c, `select ${fields} from au_rules where project_id in(select id from projects) order by id desc`),
+    list(
+      c,
+      `select ${fields}${c.workspace.botModel ? ',archived' : ''} from au_rules where project_id in(select id from projects) order by id desc`,
+    ),
   )
   add(
     'POST',
     '/automations',
     async (c) => {
       const r = parse(rule, c.body)
-      await project(c, r.projectId)
-      if (['notify', 'wake', 'assign', 'review'].includes(r.action)) {
-        if (!r.targetId) fail(400, 'TARGET_REQUIRED')
-        await member(c, r.targetId, r.action === 'wake')
-      } else if (!r.value) fail(400, 'VALUE_REQUIRED')
-      if (r.action === 'priority') parse(z.enum(['Urgent', 'High', 'Medium', 'Low', 'None']), r.value)
+      await lockRules(c)
+      await validateRule(c, r)
       const saved = row(
         (
           await c.db.query(
@@ -63,14 +145,19 @@ export function rules(add: Register) {
     '/automations/:id',
     async (c) => {
       const enabled = parse(z.boolean(), c.body.enabled)
+      await lockRules(c)
       const saved = row(
         (
           await c.db.query(
-            `update au_rules set enabled=$2,version=version+1 where id=$1 and project_id in(select id from projects) returning ${fields}`,
+            `update au_rules set enabled=$2,version=version+1 where id=$1 and not archived and project_id in(select id from projects) returning ${fields}`,
             [param(c), enabled],
           )
         ).rows,
       )
+      if (c.workspace.botModel) {
+        if (enabled) await permitAction(c, String(saved.projectId), String(saved.action))
+        await skipSuperseded(c, saved)
+      }
       await c.event('automation.changed', null, {
         ruleId: saved.id,
         enabled,
@@ -82,16 +169,32 @@ export function rules(add: Register) {
     'admin',
   )
   add('GET', '/automations/history', (c) =>
-    list(c, `select * from au_history where issue_id in(select id from issues) order by id desc limit 200`),
+    list(
+      c,
+      `select ${historyFields(c, 'h')} from au_history h where issue_id in(select id from issues where ($1::uuid is null or project_id=$1)) order by id desc limit 200`,
+      [parse(id.optional(), c.query.projectId)],
+    ),
   )
   add(
     'POST',
     '/automations/history/:id/retry',
     async (c) => {
+      await lockRules(c)
+      if (c.workspace.botModel) {
+        const rule = row<{ projectId: string; action: string }>(
+          (
+            await c.db.query(
+              `select r.project_id,r.action from au_rules r join au_history h on h.rule_id=r.id join projects p on p.id=r.project_id where h.id=$1 and h.status='failed' and r.enabled and r.version=h.version`,
+              [param(c)],
+            )
+          ).rows,
+        )
+        await permitAction(c, rule.projectId, rule.action)
+      }
       const saved = row(
         (
           await c.db.query(
-            `update au_history h set status='pending',due=now(),attempts=0,error=null from au_rules r where h.id=$1 and r.id=h.rule_id and h.status='failed' and r.enabled and r.version=h.version and r.project_id in(select id from projects) returning h.*`,
+            `update au_history h set status='pending',due=now(),attempts=0,error=null from au_rules r where h.id=$1 and r.id=h.rule_id and h.status='failed' and r.enabled and r.version=h.version and r.project_id in(select id from projects) returning ${historyFields(c, 'h')}`,
             [param(c)],
           )
         ).rows,
@@ -115,6 +218,7 @@ export function rules(add: Register) {
         z.object({ paused: z.boolean(), reason: z.string().trim().min(1).max(512), projectId: id.optional() }),
         c.body,
       )
+      await lockRules(c)
       if (data.projectId) await project(c, data.projectId)
       await c.db.query(
         `insert into au_controls(project_id,paused,reason) values($1,$2,$3) on conflict(workspace_id,project_id) do update set paused=excluded.paused,reason=excluded.reason`,
@@ -157,8 +261,8 @@ async function route(c: Context, e: Source, issue: Issue, action: string) {
   if (!enabled(issue)) return
   const args = [e.id, issue.id, e.actor_id, e.root_id, e.chain, issue.projectId, action]
   await c.db.query(
-    `insert into au_history(event_id,issue_id,initiator_id,root_id,chain,rule_id,version)
- select $1,$2,$3,$4,$5,r.id,r.version from au_rules r where r.enabled and r.project_id=$6 and r.trigger=$7 and r.created_at<=(select created_at from events where id=$1) on conflict do nothing`,
+    `insert into au_history(event_id,issue_id,initiator_id,root_id,chain,rule_id,version,rule_name)
+ select $1,$2,$3,$4,$5,r.id,r.version,r.name from au_rules r where r.enabled and r.project_id=$6 and r.trigger=$7 and coalesce(r.effective_at,r.created_at)<=(select created_at from events where id=$1) on conflict do nothing`,
     args,
   )
   const payload = { eventId: e.id, action, issueId: issue.id, projectId: issue.projectId, createdAt: e.created_at }
@@ -237,7 +341,11 @@ async function consume(c: Context, e: Source) {
             ])
           ).rowCount
         )
-          await c.event('agent.wake', issue.id, { toId: target, source: e.id, reason: action })
+          await c.event(c.workspace.botModel ? 'bot.wake' : 'agent.wake', issue.id, {
+            toId: target,
+            source: e.id,
+            reason: action,
+          })
       }
   }
 }
@@ -278,8 +386,12 @@ async function act(c: Context, r: Pending) {
   if (!enabled(issue)) return 'skipped'
   if (issue.projectId !== r.project_id) fail(403, 'PROJECT_MISMATCH')
   if (!Object.entries(r.condition).every(([k, v]) => issue[k as keyof Issue] === v)) return 'skipped'
+  await permitAction(c, r.project_id, r.action)
   const target = r.target_id
-  if (target) await authorized(c, target, r.project_id, false)
+  if (target) {
+    if (c.workspace.botModel) await member(c, target, r.action === 'wake')
+    await authorized(c, target, r.project_id, false)
+  }
   switch (r.action) {
     case 'notify':
     case 'review': {
@@ -305,17 +417,21 @@ async function act(c: Context, r: Pending) {
           issue.id,
           issue.projectId,
         )
-        await c.event('agent.wake', issue.id, { toId: target, reason: 'review', submissionId: sub.id })
+        await c.event(c.workspace.botModel ? 'bot.wake' : 'agent.wake', issue.id, {
+          toId: target,
+          reason: 'review',
+          submissionId: sub.id,
+        })
       } else await notify(c, issue.id, issue.projectId, target, r.value ?? issue.key)
       break
     }
     case 'wake':
       if (!target) fail(400, 'TARGET_REQUIRED')
-      if (target === issue.assigneeId) await enqueue(c, issue, target, [])
+      if (!c.workspace.botModel && target === issue.assigneeId) await enqueue(c, issue, target, [])
       else {
         await member(c, target, true)
         await notify(c, issue.id, issue.projectId, target, `Wake: ${issue.key}`)
-        await c.event('agent.wake', issue.id, { toId: target })
+        await c.event(c.workspace.botModel ? 'bot.wake' : 'agent.wake', issue.id, { toId: target })
       }
       break
     case 'comment':
@@ -359,15 +475,18 @@ export async function execute(c: Context) {
     } catch (error) {
       await c.db.query('rollback to savepoint rule_action')
       code = error instanceof Fault ? error.code : 'ACTION_FAILED'
-      status = code === 'AUTOMATION_LOOP_LIMIT' || r.attempts >= 2 ? 'failed' : 'pending'
+      status =
+        code === 'AUTOMATION_LOOP_LIMIT' || code === 'AUTOMATION_ACTION_DENIED' || r.attempts >= 2
+          ? 'failed'
+          : 'pending'
       if (code === 'AUTOMATION_LOOP_LIMIT')
         await c.db.query('update au_rules set enabled=false where id=$1', [r.rule_id])
       if (status === 'failed') await notify(c, null, r.project_id, r.creator_id, `Automation ${r.rule_id}: ${code}`)
     }
     await c.db.query('release savepoint rule_action')
     await c.db.query(
-      `update au_history set status=$2,attempts=attempts+1,error=$3,due=now()+interval '5 seconds'*(attempts+1) where id=$1`,
-      [r.id, status, code],
+      `update au_history set status=$2,attempts=attempts+1,error=$3,actor_id=$4,due=now()+interval '5 seconds'*(attempts+1) where id=$1`,
+      [r.id, status, code, c.workspace.botModel ? c.actor.id : null],
     )
     await c.event('automation.attempt', null, {
       projectId: r.project_id,

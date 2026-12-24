@@ -2,6 +2,7 @@ import { withDocument } from '../../apps/api/core.ts'
 import { Fault, saveFile, type Context } from '../../apps/api/core.ts'
 import { attachment, type Reader } from './jira.ts'
 import {
+  attributionConflict,
   digest,
   ImportError,
   object,
@@ -132,6 +133,14 @@ async function write(c: Context, j: Job, r: Row, read?: Reader) {
   }
   if (current && (r.status === 'create' || r.status === 'skip') && current.map.job_id !== j.id)
     throw new Conflict('Source mapping changed since preview')
+  if (c.workspace.botModel === true && current && current.map.job_id !== j.id) {
+    const previous = await db.query<{ ticket: Ticket }>(
+      `select ticket from jira_rows where job_id=$1 and key=$2 and issue_id=$3`,
+      [current.map.job_id, t.key, current.old.id],
+    )
+    if (previous.rows.some(({ ticket }) => attributionConflict(ticket, t)))
+      throw new Conflict('Jira identity differs from confirmed attribution')
+  }
   let sprintId: string | null = null
   const planning = []
   for (const item of t.records)
@@ -161,7 +170,7 @@ async function write(c: Context, j: Job, r: Row, read?: Reader) {
     status: t.status,
     type: t.type,
     labels: t.labels,
-    assigneeId: t.assignee?.actorId ?? null,
+    assigneeId: t.assignee?.draft ? null : (t.assignee?.actorId ?? null),
     sprintId,
     fields: { ...old?.fields, ...object(t.extra.custom), jira },
   }

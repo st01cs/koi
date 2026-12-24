@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { camel, readiness, type Context, type Register } from '../../apps/api/core.ts'
-import type { Issue, Run, RecordItem } from '../../packages/contracts/index.ts'
+import { type Context, camel, type Register, readiness } from '../../apps/api/core.ts'
+import type { Issue, RecordItem, Run } from '../../packages/contracts/index.ts'
 import { load, member, parse, uuid } from './common.ts'
 
 async function brief(c: Context) {
@@ -74,7 +74,7 @@ async function context(c: Context) {
   const { rows } = await c.db.query(
     `with history as (
     select 'records' as section,id,updated_at,to_jsonb(r) as item from records r where workspace_id=$1 and
-      ((issue_id=$2 and kind in ('doc','comment','blocker','decision','handoff','checkpoint','memory','submission','verification','review','artifact','attachment','approval'))
+      ((issue_id=$2 and kind in ('doc','comment','blocker','decision','handoff','checkpoint','memory','submission','verification','review','artifact','attachment','approval','guidance','tool_request','tool_use','delivery_intent','reconciliation'))
       or (issue_id is null and kind='doc' and (project_id=$3 or project_id is null)))
       and (kind<>'memory' or actor_id=$4 or data->>'shared'='true')
     union all select 'runs',id,updated_at,to_jsonb(x) from runs x where workspace_id=$1 and issue_id=$2)

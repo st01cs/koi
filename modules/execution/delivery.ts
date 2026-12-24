@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { fail, type Context, type Register } from '../../apps/api/core.ts'
+import { type Context, fail, type Register } from '../../apps/api/core.ts'
 import type { Issue, RecordItem, Run } from '../../packages/contracts/index.ts'
 import {
   changeRecord,
@@ -37,6 +37,17 @@ const review = z.object({
 })
 
 export async function submit(c: Context, issue: Issue, run: Run) {
+  if (
+    c.workspace.botModel &&
+    c.actor.type === 'bot' &&
+    (
+      await c.db.query(
+        `select from runs where issue_id=$1 and data->>'primaryId'=$2 and (status in ('running','suspended') or (status='succeeded' and data->>'reconciliationId' is null))`,
+        [issue.id, run.id],
+      )
+    ).rowCount
+  )
+    fail(409, 'HELPER_UNRESOLVED')
   const input = parse(delivery, c.body)
   if ((input.revision ?? run.revision) !== issue.revision)
     fail(409, 'REVISION_CHANGED', 'Read the current context and acknowledge its revision', {
@@ -103,7 +114,14 @@ async function grant(c: Context, issue: Issue) {
 async function assess(c: Context, reviewing: boolean) {
   const { issue, record } = await lockedRecord(c, ['submission'])
   const m = await member(c)
-  if (record.actorId === c.actor.id) fail(403, 'SELF_REVIEW')
+  const author = c.workspace.botModel
+    ? ((
+        await c.db.query('select bot_id from legacy_identity_map where workspace_id=tenant() and legacy_actor_id=$1', [
+          record.actorId,
+        ])
+      ).rows[0]?.bot_id ?? record.actorId)
+    : record.actorId
+  if (record.actorId === c.actor.id || author === c.actor.id) fail(403, 'SELF_REVIEW')
   if (record.data.reviewerId && record.data.reviewerId !== c.actor.id) fail(403, 'NOT_REVIEWER')
   const input = reviewing ? parse(review, c.body) : null
   if (
@@ -157,7 +175,7 @@ async function assess(c: Context, reviewing: boolean) {
     })
     await completeTask(c, record)
     await c.event('review.completed', issue.id, { ...basis, reviewId: result.id, decision: input.decision })
-    await notify(c, issue, record.actorId, `review.${status}`)
+    await notify(c, issue, author, `review.${status}`)
   } else await changeRecord(c, record, { criteria, verified })
   return result
 }

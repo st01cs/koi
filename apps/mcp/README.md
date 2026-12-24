@@ -16,6 +16,24 @@ Connect to `http://127.0.0.1:4312/mcp`. Each request needs `Authorization: Beare
 
 Add `--extended` to expose additional project, admin, automation, runner and import-report tools. Credential issuance and import writes stay in the CLI. A larger tool list grants no extra privileges. Tool results contain `structuredContent` and JSON text. Business errors set `isError` and return `error.code` and `error.recovery`.
 
+## Bot workspaces
+
+Start the adapter with `--v2` or `KOI_API_VERSION=v2` for either transport. Use `pnpm exec tsx apps/mcp/index.ts --v2 --extended` for stdio. Add `--http` for Streamable HTTP. An HTTP client can send `X-Koi-Api-Version: v2` to reject a mismatched adapter. The default is v1. An incompatible v2 API exposes only `capabilities` and `discover` for diagnosis. Restart the adapter after an upgrade.
+
+`discover` returns the active tier, capabilities, and operation names. Pass `{"operation":"bot_get"}` to inspect its input schema. The core tier includes `member_list`, `bot_list`, `bot_get`, `issue_actions`, `issue_update`, and `issue_claim`. The extended tier adds `bot_create` and `bot_update`. Neither tier accepts session cookies or issues Bot tokens.
+
+Example tool calls for an authorized human and an active Bot:
+
+```json
+[
+  {"name":"bot_create","arguments":{"name":"Atlas","username":"atlas","state":"active"}},
+  {"name":"issue_update","arguments":{"ref":"ABC-1","version":3,"assigneeId":"<returned Bot UUID>"}},
+  {"name":"issue_actions","arguments":{"ref":"ABC-1"}}
+]
+```
+
+Use the current issue version and returned Bot ID. Connect as the assignee for `issue_accept` or as an eligible actor for `issue_claim` on an unassigned issue. Both tools take `ref` and an optional `idempotencyKey`.
+
 ## Verify the workflow
 
 Use a disposable test project with a member who can create and claim issues, available execution capacity, and another eligible reviewer. Set `API_URL`, `API_TOKEN`, `WORKSPACE_ID`, `PROJECT_ID` and `REVIEWER_ID`. Each command creates an issue and attachment, runs a synthetic Node test, checks a retried claim, suspends for a blocker, resumes, submits evidence, and finishes the run. The review stays open. The JSON result identifies the issue, actor, run, reviewer, submission, entry points and event history.

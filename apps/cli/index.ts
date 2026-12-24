@@ -1,3 +1,4 @@
+import { syncHome } from './home.ts'
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -5,7 +6,15 @@ import { Command, CommanderError } from 'commander'
 import { z } from 'zod'
 import { ClientError, product, type Issue, type Run } from '../../packages/sdk/index.ts'
 import { invalid, parse, settings, trust, origin, defaultUrl, type Options } from './config.ts'
-import { discover, discovery, execute, failure, operations, type Operation } from '../../packages/operations/index.ts'
+import {
+  botCapabilities,
+  discover,
+  discovery,
+  execute,
+  failure,
+  operations,
+  type Operation,
+} from '../../packages/operations/index.ts'
 
 const args = process.argv.slice(2)
 const machine = args.includes('--json') || args.includes('--jsonl')
@@ -14,6 +23,7 @@ const cli = new Command()
   .description('Public work client / 工作客户端')
   .exitOverride()
   .option('--server <origin>', 'API origin / 服务地址')
+  .option('--v2', 'Use Bot API v2 / 使用 Bot API v2')
   .option('--workspace <id>', 'Workspace / 空间')
   .option('--project <id>', 'Default project / 默认项目')
   .option('--profile <name>', 'Login profile / 身份配置')
@@ -30,7 +40,7 @@ const cli = new Command()
   })
 type Global = Options & { json?: boolean; jsonl?: boolean; fields?: string; lang: string }
 const opts = () => cli.opts<Global>()
-const context = () => settings(opts())
+const context = (op?: Operation) => settings(op?.version === 'v2' ? { ...opts(), v2: true } : opts())
 function output(value: unknown, label = 'Result / 结果') {
   const { json, jsonl, fields, lang } = opts()
   const select = (row: unknown) =>
@@ -52,7 +62,8 @@ function output(value: unknown, label = 'Result / 结果') {
   console.log(label.split(' / ')[lang === 'zh' ? 1 : 0] ?? label)
   console.log(JSON.stringify(result, null, 2))
 }
-const group = (name: string) => cli.commands.find((command) => command.name() === name) ?? cli.command(name)
+const group = (name: string, parent = cli) =>
+  parent.commands.find((command) => command.name() === name) ?? parent.command(name)
 cli
   .command('login')
   .description('Verify and save bearer from stdin or API_TOKEN / 登录')
@@ -69,6 +80,22 @@ cli
   .command('logout')
   .description('Remove saved credential / 移除本地凭证')
   .action(() => output(context().logout()))
+const upgrade = group('upgrade').description('Read-only Bot upgrade preview / 只读 Bot 升级预览')
+upgrade
+  .command('check')
+  .description('Check legacy identities / 检查旧身份')
+  .action(async () => output(await context().client.upgradePlan(), 'Upgrade check / 升级检查'))
+upgrade
+  .command('plan')
+  .requiredOption('--target <model>', 'bot-model')
+  .action(async ({ target }) => {
+    if (target !== 'bot-model') invalid('Expected --target bot-model / 目标须为 bot-model')
+    output(await context().client.upgradePlan(), 'Upgrade preview / 升级预览')
+  })
+upgrade
+  .command('verify')
+  .requiredOption('--plan <id>', 'Check plan freshness / 核对计划是否过期')
+  .action(async ({ plan }) => output(await context().client.verifyUpgradePlan(plan), 'Plan unchanged / 计划未变'))
 group('config')
   .command('show')
   .description('Inspect target without secrets / 查看目标')
@@ -114,7 +141,7 @@ cli
   .description('Discover workflows and inputs / 发现操作及参数')
   .action(async (options) => {
     const { client, current } = context()
-    output(await discover(client, discovery.parse({ ...options, projectId: current.project }), operations))
+    output(await discover(client, discovery.parse({ ...options, projectId: current.project }), 'cli'))
   })
 function flag(name: string) {
   return name === 'fields' ? 'custom-fields' : name.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())
@@ -133,21 +160,25 @@ function parameter(type: z.ZodType, value: string): unknown {
   return value
 }
 function register(op: Operation) {
-  const [first = op.name, second] = op.name.split(' ')
-  const parent = second ? group(first) : cli
-  const cmd = parent.command(second ?? first).description(op.description)
-  const target = op.name === 'comment' ? 'ref' : op.target
-  if (target) cmd.argument(`[${target}]`)
+  if (op.audience === 'rest') return
+  const names = op.name.split(' ')
+  const command = names.pop()!
+  const parent = names.reduce((parent, name) => group(name, parent), cli)
+  const cmd = parent.command(command).description(op.description)
+  const targets = op.name === 'comment' ? ['ref'] : op.targets
+  for (const target of targets) cmd.argument(`[${target}]`)
   cmd.option('--input <json>', 'Input object or - for stdin / 输入 JSON 或 -')
   for (const name of Object.keys(op.input.shape)) {
-    if (name === 'token') continue
+    if (['token', 'secret', 'credential', 'pairCode'].includes(name)) continue
     cmd.option(`--${flag(name)} <value>`, name)
   }
   if (op.name === 'import preview' || op.name === 'file upload')
     cmd.option('--file <path>', 'Read local file / 读取本地文件')
+  if (/^home (pull|status|diff|push)$/.test(op.name))
+    cmd.option('--dir <folder>', 'Sync a private local Home / 同步私有本地目录')
   if (op.name === 'events') cmd.option('--follow', 'Poll events as JSONL / 持续监听')
   cmd.action(async (...values: unknown[]) => {
-    const { client, current, session, select } = context()
+    const { client, current, session, select } = context(op)
     const options = cmd.opts<Record<string, string>>()
     const input = options.input
       ? z.record(z.string(), z.unknown()).parse(parse(options.input === '-' ? readFileSync(0, 'utf8') : options.input))
@@ -156,10 +187,12 @@ function register(op: Operation) {
       const value = options[name === 'fields' ? 'customFields' : name]
       if (value !== undefined) input[name] = parameter(type as z.ZodType, value)
     }
-    if (target) {
-      if (values[0] && input[target] && values[0] !== input[target]) invalid('Conflicting targets / 目标冲突')
+    for (const [index, target] of targets.entries()) {
+      const positional = values[index]
+      if (positional !== undefined && input[target] !== undefined && positional !== input[target])
+        invalid('Conflicting targets / 目标冲突')
       input[target] ??=
-        values[0] ?? (target === 'ref' ? session()?.issueId : target === 'runId' ? session()?.runId : undefined)
+        positional ?? (target === 'ref' ? session()?.issueId : target === 'runId' ? session()?.runId : undefined)
     }
     if ('projectId' in op.input.shape && current.project && !input.issueId) input.projectId ??= current.project
     if (op.name === 'import preview') {
@@ -181,6 +214,8 @@ function register(op: Operation) {
       input.name ??= basename(options.file)
       input.content = readFileSync(options.file).toString('base64')
     }
+    if (client.version === 'v2' && op.name !== 'capabilities' && op.version !== 'v1') await botCapabilities(client)
+    if (options.dir) return output(await syncHome(client, command, options.dir, input))
     if (options.follow) {
       if (!opts().jsonl) invalid('Use events --follow --jsonl / 需要 --jsonl')
       input.after ??= 0

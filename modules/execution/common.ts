@@ -113,8 +113,10 @@ export async function completeTask(c: Context, task: Pick<RecordItem, 'id' | 'is
 export async function recipient(c: Context, issue: Issue, id: string) {
   const target = await member(c, id)
   const denied = await c.db.query(
-    `select 1 from project_roles where workspace_id=$1 and actor_id=$2 and project_id=$3 and role='none'`,
-    [c.workspace.id, id, issue.projectId],
+    `select 1 from project_roles where workspace_id=$1 and actor_id=$2 and project_id=$3 and role='none'
+    union all select 1 from members m where $4 and m.workspace_id=$1 and m.actor_id=$2 and m.type<>'human'
+      and not exists(select from bots b where b.actor_id=m.actor_id and b.workspace_id=m.workspace_id and b.kind='ordinary' and b.state='active')`,
+    [c.workspace.id, id, issue.projectId, !!c.workspace.botModel],
   )
   if (denied.rowCount) fail(403, 'MEMBER_INELIGIBLE')
   return target

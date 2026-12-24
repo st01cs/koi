@@ -1,3 +1,4 @@
+import { reconcileErasures } from './bot-erasure.ts'
 import { execFileSync } from 'node:child_process'
 import { cp, mkdir, access, writeFile, readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -64,6 +65,7 @@ try {
       decodeURIComponent(url.pathname.slice(1)),
       archive,
     )
+    await reconcileErasures(source, pool)
     await cp(objects, files, { recursive: true })
     const count = await verify(files)
     if (count !== info.objects) throw Error('Attachment count mismatch')

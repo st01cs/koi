@@ -1,21 +1,17 @@
-import { createContext, useContext, useState, type ReactNode, type FormEvent } from 'react'
+import { actorLabel } from '../ui.tsx'
+import type { Member } from '../model.ts'
 import { useQuery } from '@tanstack/react-query'
-import {
-  ClientError,
-  type Actor,
-  type Client,
-  type Issue,
-  type Page,
-  type Project,
-} from '../../../../packages/sdk/index.ts'
+import { createContext, type FormEvent, type ReactNode, useContext, useState } from 'react'
+import { type Client, ClientError, type Issue, type Page, type Project } from '../../../../packages/sdk/index.ts'
 
 export type OpsProps = {
+  pending?: ReactNode
   page: 'agents' | 'inbox' | 'automation' | 'settings' | 'runs' | 'reports'
   client: Client
-  actor: Actor
+  actor: Member
   project: Project
   lang: 'zh' | 'en'
-  actors: Actor[]
+  actors: Member[]
   issues: Issue[]
   refresh: () => void
   openIssue: (id: string) => void
@@ -74,6 +70,8 @@ export function IssueLink({ id }: { id: string }) {
 }
 const zhStatus: Record<string, string> = {
   active: '正常',
+  archived: '已归档',
+  unknown: '未知',
   suspended: '已暂停',
   paused: '已暂停',
   enabled: '已启用',
@@ -102,6 +100,7 @@ const zhStatus: Record<string, string> = {
   running: '执行中',
   failed: '失败',
   succeeded: '成功',
+  skipped: '已跳过',
   lost: '失联',
   canceled: '已取消',
 }
@@ -113,8 +112,14 @@ export function Badge({ value, label }: { value: string; label?: string }) {
     </span>
   )
 }
-export function Tabs({ tabs }: { tabs: Record<string, { label: string; content: ReactNode }> }) {
-  const [active, setActive] = useState(Object.keys(tabs)[0] ?? '')
+export function Tabs({
+  tabs,
+  initial,
+}: {
+  tabs: Record<string, { label: string; content: ReactNode }>
+  initial?: string
+}) {
+  const [active, setActive] = useState(initial ?? Object.keys(tabs)[0] ?? '')
   return (
     <>
       <div className="o-tabs">
@@ -137,14 +142,14 @@ export function Tabs({ tabs }: { tabs: Record<string, { label: string; content: 
   )
 }
 export function ActorOptions({ agents = false }: { agents?: boolean }) {
-  const { actors } = useOps()
+  const { actors, client } = useOps()
   return (
     <>
       {actors
-        .filter((a) => a.status === 'active' && (!agents || a.type === 'agent'))
+        .filter((a) => a.status === 'active' && (!agents || a.type === (client.version === 'v2' ? 'bot' : 'agent')))
         .map((a) => (
           <option key={a.id} value={a.id}>
-            {a.name} {a.type === 'agent' ? '· Agent' : ''}
+            {actorLabel(a)}
           </option>
         ))}
     </>

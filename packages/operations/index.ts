@@ -1,5 +1,21 @@
+import { registerActivity } from './activity.ts'
+import { registerMemory } from './memory.ts'
+import { registerChat } from './chat.ts'
+import { registerDispatch } from './dispatch.ts'
+import { registerDelivery } from './delivery.ts'
+import { registerRouting } from './routing.ts'
 import { z } from 'zod'
-import { ClientError, issueSchema, type Client, type Issue, type Project, type Page } from '../sdk/index.ts'
+import { registerHome } from './home.ts'
+import { registerBots } from './bots.ts'
+import {
+  ClientError,
+  capabilitiesSchema,
+  issueSchema,
+  type Client,
+  type Issue,
+  type Project,
+  type Page,
+} from '../sdk/index.ts'
 
 const text = z.string().min(1)
 const id = z.string().regex(/^[A-Za-z0-9_-]+$/)
@@ -48,33 +64,47 @@ const reason = { reason: text }
 const binding = { agentId: id, ...project, adapter: z.enum(['codex', 'claude']), requirements: strings.optional() }
 const extended = 'extended'
 const cli = 'cli'
-type Audience = 'core' | 'extended' | 'cli'
+export type ApiVersion = Client['version']
+type Tier = 'core' | 'extended' | 'cli'
+type Audience = Tier | 'rest'
 export type Operation = {
   name: string
   description: string
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE'
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'PUT'
   path: string
   input: z.ZodObject<z.ZodRawShape>
   audience: Audience
-  target: string | undefined
+  version?: ApiVersion
+  targets: string[]
 }
 export const operations: Operation[] = []
-function add(
+export function operation(
   name: string,
   description: string,
   method: Operation['method'],
   path: string,
   shape: z.ZodRawShape = {},
   audience: Audience = 'core',
-) {
-  const target = path.match(/:(\w+)/)?.[1]
+): Operation {
+  const targets = [...path.matchAll(/:(\w+)/g)].map((match) => match[1]!)
   const key =
     method === 'GET'
       ? {}
       : { idempotencyKey: text.max(180).optional().describe('Reuse the same key and payload when retrying a write') }
-  operations.push({ name, description, method, path, audience, target, input: z.strictObject({ ...shape, ...key }) })
+  return {
+    name,
+    description,
+    method,
+    path,
+    audience,
+    targets,
+    input: z.strictObject({ ...shape, ...key }),
+  }
 }
-add('health', 'Check API health / 服务健康检查', 'GET', '/health')
+export type AddOperation = (...args: Parameters<typeof operation>) => void
+const add: AddOperation = (...args) => operations.push(operation(...args))
+const legacy: AddOperation = (...args) => operations.push({ ...operation(...args), version: 'v1' })
+legacy('health', 'Check API health / 服务健康检查', 'GET', '/health')
 add('whoami', 'Show actor and workspace / 身份与空间', 'GET', '/me')
 add('capabilities', 'Discover platform capabilities / 平台能力', 'GET', '/capabilities')
 add('issue actions', 'Discover allowed actions / 可用操作', 'GET', '/issues/:ref/actions', ref)
@@ -136,7 +166,7 @@ add(
   { actorId: id, capacity: number.max(100) },
   extended,
 )
-add(
+legacy(
   'agent create',
   'Create agent and reveal token once / 创建 Agent 并显示一次凭证',
   'POST',
@@ -144,8 +174,8 @@ add(
   { name: text, role: text.optional(), capabilities: strings.optional(), reason: text.optional() },
   cli,
 )
-add('identity list', 'List maintained identities / 维护的全局身份', 'GET', '/identities', {}, cli)
-add(
+legacy('identity list', 'List maintained identities / 维护的全局身份', 'GET', '/identities', {}, cli)
+legacy(
   'identity update',
   'Update global profile / 更新全局身份',
   'PATCH',
@@ -160,7 +190,7 @@ add(
   },
   cli,
 )
-add('agent token', 'Rotate agent token / 更换凭证', 'POST', '/agents/:agentId/token', { agentId: id }, cli)
+legacy('agent token', 'Rotate agent token / 更换凭证', 'POST', '/agents/:agentId/token', { agentId: id }, cli)
 add('issue list', 'Search issues / 搜索工作项', 'GET', '/issues', {
   ...page,
   projectId: id.optional(),
@@ -356,12 +386,16 @@ for (const [action, label] of Object.entries({
     `${action} import / ${label}`,
     'POST',
     `/imports/:jobId/${action}`,
-    { jobId: id, ...(action === 'retry' ? { token: text.optional(), email: text.optional() } : {}) },
+    {
+      jobId: id,
+      ...(action === 'confirm' ? { createDraftBots: z.boolean().optional() } : {}),
+      ...(action === 'retry' ? { token: text.optional(), email: text.optional() } : {}),
+    },
     cli,
   )
 }
-add('runner list', 'List runners / 运行端列表', 'GET', '/runners', {}, extended)
-add(
+legacy('runner list', 'List runners / 运行端列表', 'GET', '/runners', {}, extended)
+legacy(
   'runner create',
   'Pair runner / 配对运行端',
   'POST',
@@ -369,9 +403,23 @@ add(
   { ...binding, name: text, capacity: number.optional() },
   cli,
 )
-add('runner bind', 'Add binding / 添加绑定', 'POST', '/runners/:runnerId/bindings', { runnerId: id, ...binding }, cli)
-add('runner stop', 'Stop runner / 紧急停止', 'POST', '/runners/:runnerId/stop', { runnerId: id, ...reason }, extended)
-add(
+legacy(
+  'runner bind',
+  'Add binding / 添加绑定',
+  'POST',
+  '/runners/:runnerId/bindings',
+  { runnerId: id, ...binding },
+  cli,
+)
+legacy(
+  'runner stop',
+  'Stop runner / 紧急停止',
+  'POST',
+  '/runners/:runnerId/stop',
+  { runnerId: id, ...reason },
+  extended,
+)
+legacy(
   'runner revoke',
   'Revoke binding / 撤销绑定',
   'POST',
@@ -379,7 +427,7 @@ add(
   { bindingId: id, ...reason },
   cli,
 )
-add(
+legacy(
   'runner dispatch',
   'Dispatch assigned issue / 派发工作',
   'POST',
@@ -387,7 +435,7 @@ add(
   { issueId: id, agentId: id, requirements: strings.optional() },
   extended,
 )
-add('runner queue', 'Inspect dispatches / 派发列表', 'GET', '/dispatch', {}, extended)
+legacy('runner queue', 'Inspect dispatches / 派发列表', 'GET', '/dispatch', {}, extended)
 add('automation list', 'List rules / 自动化规则', 'GET', '/automations', {}, extended)
 add(
   'automation create',
@@ -421,7 +469,14 @@ add(
   { projectId: id.optional(), paused: z.boolean(), ...reason },
   extended,
 )
-add('automation history', 'Inspect automation history / 自动化历史', 'GET', '/automations/history', {}, extended)
+add(
+  'automation history',
+  'Inspect automation history / 自动化历史',
+  'GET',
+  '/automations/history',
+  { projectId: id.optional() },
+  extended,
+)
 add(
   'automation retry',
   'Retry automation / 重试规则',
@@ -440,9 +495,9 @@ add(
   { scope: z.enum(['read', 'write']).optional(), days: number.optional() },
   cli,
 )
-add('agent revoke', 'Revoke token / 撤销凭证', 'DELETE', '/agents/:agentId/token', { agentId: id }, cli)
-add('webhook list', 'List webhooks / 集成端点', 'GET', '/webhooks', {}, cli)
-add(
+legacy('agent revoke', 'Revoke token / 撤销凭证', 'DELETE', '/agents/:agentId/token', { agentId: id }, cli)
+legacy('webhook list', 'List webhooks / 集成端点', 'GET', '/webhooks', {}, cli)
+legacy(
   'webhook create',
   'Create webhook / 创建集成端点',
   'POST',
@@ -450,7 +505,7 @@ add(
   { ...project, name: text, direction: z.enum(['in', 'out']), url: text.optional(), events: strings.optional() },
   cli,
 )
-add(
+legacy(
   'webhook update',
   'Toggle webhook / 启停端点',
   'PATCH',
@@ -458,10 +513,17 @@ add(
   { hookId: id, enabled: z.boolean() },
   cli,
 )
-add('webhook deliveries', 'Inspect deliveries / 查看投递', 'GET', '/deliveries', {}, cli)
-add('webhook replay', 'Replay delivery / 重放投递', 'POST', '/deliveries/:deliveryId/replay', { deliveryId: id }, cli)
-add('github list', 'List repositories / 仓库列表', 'GET', '/github', {}, cli)
-add(
+legacy('webhook deliveries', 'Inspect deliveries / 查看投递', 'GET', '/deliveries', {}, cli)
+legacy(
+  'webhook replay',
+  'Replay delivery / 重放投递',
+  'POST',
+  '/deliveries/:deliveryId/replay',
+  { deliveryId: id },
+  cli,
+)
+legacy('github list', 'List repositories / 仓库列表', 'GET', '/github', {}, cli)
+legacy(
   'github create',
   'Link repository / 关联仓库',
   'POST',
@@ -469,7 +531,7 @@ add(
   { ...project, repository: text, tokenEnv: text.optional() },
   cli,
 )
-add(
+legacy(
   'github update',
   'Toggle repository / 启停仓库',
   'PATCH',
@@ -477,7 +539,7 @@ add(
   { linkId: id, enabled: z.boolean() },
   cli,
 )
-add(
+legacy(
   'github sync',
   'Sync repository / 同步仓库',
   'POST',
@@ -485,18 +547,49 @@ add(
   { linkId: id, issueId: id, pr: number.optional(), ref: text.optional() },
   cli,
 )
-add('github history', 'Sync history / 同步历史', 'GET', '/github/:linkId/history', { linkId: id }, cli)
+legacy('github history', 'Sync history / 同步历史', 'GET', '/github/:linkId/history', { linkId: id }, cli)
+
+for (const register of [
+  registerBots,
+  registerActivity,
+  registerMemory,
+  registerChat,
+  registerDispatch,
+  registerDelivery,
+  registerRouting,
+  registerHome,
+])
+  register((...args) => operations.push({ ...operation(...args), version: 'v2' }))
+
+export function catalog(version: ApiVersion, tier: Tier) {
+  return operations.filter(
+    (op) =>
+      (!op.version || op.version === version) &&
+      op.audience !== 'rest' &&
+      (op.audience === 'core' || tier === 'cli' || op.audience === tier),
+  )
+}
 
 export async function execute(client: Client, op: Operation, params: unknown) {
+  if (op.version && op.version !== client.version)
+    throw new ClientError(
+      409,
+      'API_VERSION_UNSUPPORTED',
+      op.name.startsWith('agent ')
+        ? 'Use bot commands for business identities on v2. Legacy Agent calls are not translated.'
+        : `${op.name} requires API ${op.version}.`,
+    )
   const { idempotencyKey: key, ...input } = op.input.parse(params)
   const idempotencyKey = typeof key === 'string' ? key : undefined
   if (op.name === 'file download')
     return { content: Buffer.from(await client.download(String(input.fileId))).toString('base64') }
-  const path = op.path.replace(/:(\w+)/, (_, key: string) => {
-    const value = String(input[key])
-    delete input[key]
+  const path = op.path.replace(/:(\w+)/g, (_, key: string) => {
+    const value = input[key]
+    if (typeof value !== 'string' || !value || value === '.' || value === '..')
+      throw new ClientError(400, 'INVALID_INPUT', `Invalid route parameter: ${key}`)
     return encodeURIComponent(value)
   })
+  for (const target of op.targets) delete input[target]
   if (op.method === 'GET') {
     const query = new URLSearchParams()
     for (const [key, value] of Object.entries(input)) query.set(key, String(value))
@@ -515,20 +608,39 @@ export async function execute(client: Client, op: Operation, params: unknown) {
 
 export const discovery = z.strictObject({ projectId: id.optional(), ref: id.optional(), operation: text.optional() })
 type WorkflowProject = Project & { workflows?: Record<string, Pick<Project, 'transitions'>> }
-export async function discover(client: Client, params: z.infer<typeof discovery>, catalog: Operation[]) {
-  const [me, projects, item, capabilities, actions] = await Promise.all([
+export async function botCapabilities(client: Client) {
+  const result = capabilitiesSchema.safeParse(await client.get('/capabilities'))
+  if (!result.success || result.data.stage !== 'live' || !result.data.capabilities.includes('bots'))
+    throw new ClientError(
+      409,
+      'API_VERSION_UNSUPPORTED',
+      'Requires live koi v2 with Bot support. Check /api/v2/capabilities.',
+    )
+  return result.data
+}
+
+export async function discover(client: Client, params: z.infer<typeof discovery>, tier: Tier) {
+  const capabilities = client.version === 'v2' ? await botCapabilities(client) : await client.get('/capabilities')
+  const availableOperations = catalog(client.version, tier)
+  const operation = availableOperations.find(
+    (o) => o.name.replaceAll(' ', '_') === params.operation?.replaceAll(' ', '_'),
+  )
+  if (params.operation && !operation)
+    throw new ClientError(
+      404,
+      'UNKNOWN_OPERATION',
+      tier === 'core' ? 'Unknown operation. Start MCP with --extended for configuration tools.' : 'Unknown operation',
+    )
+  const [me, projects, item, actions] = await Promise.all([
     client.get('/me'),
     client.get<Page<WorkflowProject>>('/projects'),
     params.ref ? client.get<Issue>(`/issues/${params.ref}`) : undefined,
-    client.get('/capabilities'),
     params.ref ? client.get(`/issues/${params.ref}/actions`) : undefined,
   ])
   const selected = item?.projectId ?? params.projectId
   const available = projects.items.filter((p) => !selected || p.id === selected)
   if (selected && (!available.length || (params.projectId && params.projectId !== selected)))
     throw new ClientError(404, 'NOT_FOUND', 'Project not found')
-  const operation = catalog.find((o) => o.name.replaceAll(' ', '_') === params.operation?.replaceAll(' ', '_'))
-  if (params.operation && !operation) throw new ClientError(404, 'UNKNOWN_OPERATION', 'Unknown operation')
   return {
     me,
     capabilities,
@@ -536,8 +648,9 @@ export async function discover(client: Client, params: z.infer<typeof discovery>
     projects: available,
     issue: item,
     transitions: item ? (available[0]?.workflows?.[item.type] ?? available[0])?.transitions[item.status] : undefined,
-    operations: catalog.map((o) => o.name.replaceAll(' ', '_')),
-    inputSchema: operation ? z.toJSONSchema(operation.input) : undefined,
+    tier,
+    operations: availableOperations.map((o) => o.name.replaceAll(' ', '_')),
+    inputSchema: operation ? z.toJSONSchema(operation.input, { io: 'input' }) : undefined,
     advisory: 'Client operations and workflow edges, not authorization. The server checks each call.',
   }
 }
@@ -559,6 +672,8 @@ export function failure(e: unknown) {
   return { error: { status, code, message, details, retryable: recovery === 'retry', recovery } }
 }
 function recover(status: number, code: string) {
+  if (['API_VERSION_UNSUPPORTED', 'BOT_UPGRADE_REQUIRED', 'LEGACY_WRITE_DISABLED'].includes(code))
+    return 'check_version'
   if (status === 410 || /LEASE_EXPIRED|STALE_RUN|NOT_EXECUTOR/.test(code)) return 'stop'
   if (/BLOCKED|NOT_READY|REVIEW_REQUIRED/.test(code)) return 'request_decision'
   if (status === 401) return 'authenticate'

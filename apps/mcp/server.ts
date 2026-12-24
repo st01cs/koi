@@ -1,7 +1,15 @@
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import Fastify from 'fastify'
 import { Client, ClientError, type Me, product } from '../../packages/sdk/index.ts'
-import { discover, discovery, execute, failure, operations } from '../../packages/operations/index.ts'
+import {
+  botCapabilities,
+  catalog,
+  discover,
+  discovery,
+  execute,
+  failure,
+  type ApiVersion,
+} from '../../packages/operations/index.ts'
 
 async function call(action: () => Promise<unknown>) {
   try {
@@ -20,9 +28,17 @@ async function call(action: () => Promise<unknown>) {
     }
   }
 }
-export function tools(client: Client, extended = false) {
-  const server = new McpServer({ name: product.name, version: '1.0.0' })
-  const catalog = operations.filter((o) => o.audience === 'core' || (extended && o.audience === 'extended'))
+export async function tools(client: Client, extended = false) {
+  const server = new McpServer({ name: product.name, version: client.version === 'v2' ? '2.0.0' : '1.0.0' })
+  const tier = extended ? 'extended' : 'core'
+  let unavailable: unknown
+  if (client.version === 'v2') {
+    try {
+      await botCapabilities(client)
+    } catch (error) {
+      unavailable = error
+    }
+  }
   server.registerTool(
     'discover',
     {
@@ -30,9 +46,10 @@ export function tools(client: Client, extended = false) {
       inputSchema: discovery,
       annotations: { readOnlyHint: true },
     },
-    (params) => call(() => discover(client, params, catalog)),
+    (params) => call(() => (unavailable ? Promise.reject(unavailable) : discover(client, params, tier))),
   )
-  for (const op of catalog) {
+  for (const op of catalog(client.version, tier)) {
+    if (unavailable && op.name !== 'capabilities') continue
     server.registerTool(
       op.name.replaceAll(' ', '_'),
       { description: op.description, inputSchema: op.input, annotations: { readOnlyHint: op.method === 'GET' } },
@@ -42,11 +59,11 @@ export function tools(client: Client, extended = false) {
   return server
 }
 
-export function remote(baseUrl: string, extended = false) {
+export function remote(baseUrl: string, extended = false, version: ApiVersion = 'v1') {
   const app = Fastify({ bodyLimit: 8 * 1024 * 1024 })
   const handler = createMcpHandler(({ authInfo }) => {
     if (!authInfo) throw new Error('Authentication required')
-    return tools(new Client({ baseUrl, token: authInfo.token, workspace: authInfo.clientId }), extended)
+    return tools(new Client({ baseUrl, version, token: authInfo.token, workspace: authInfo.clientId }), extended)
   })
   app.addHook('onClose', () => handler.close())
   app.route({
@@ -65,7 +82,10 @@ export function remote(baseUrl: string, extended = false) {
       if (typeof workspace !== 'string' || !/^[-\w]+$/.test(workspace))
         return reply.code(400).send({ error: { code: 'WORKSPACE_REQUIRED' } })
       try {
-        const me = await new Client({ baseUrl, token, workspace }).get<Me>('/me')
+        const requested = request.headers['x-koi-api-version']
+        if (requested && requested !== version)
+          throw new ClientError(409, 'API_VERSION_UNSUPPORTED', `This MCP server uses ${version}`)
+        const me = await new Client({ baseUrl, version, token, workspace }).get<Me>('/me')
         if (me.workspace?.id !== workspace)
           throw new ClientError(403, 'WORKSPACE_DENIED', 'Credential cannot select this workspace')
       } catch (e) {

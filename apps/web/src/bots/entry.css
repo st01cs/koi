@@ -1,0 +1,125 @@
+.e-mobile {
+  display: none;
+}
+.e-guide {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--bg);
+  gap: 12px;
+}
+.e-guide [aria-pressed='true'], .e-kind {
+  color: var(--accent);
+  background: var(--tint);
+}
+.e-queue h2, .e-group h2 {
+  font-size: 15px;
+  margin-bottom: 8px;
+}
+.e-kind {
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+button.e-row, .ops button.e-row {
+  display: flex;
+  width: 100%;
+  gap: 12px;
+  align-items: center;
+  justify-content: flex-start;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 12px 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+button.e-row:hover, .ops button.e-row:hover {
+  background: var(--hover);
+}
+.e-row small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.e-row strong {
+  font-weight: 550;
+  min-width: 0;
+}
+.e-row span:not(.w-grow) {
+  flex: none;
+}
+.e-guide select, .e-filter {
+  max-width: 100%;
+}
+@media (max-width: 799px) {
+  .e-mobile {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+    color: var(--muted);
+  }
+  .e-mobile button {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 3px;
+    min-height: 58px;
+    font-size: 11px;
+  }
+  .e-mobile [aria-current] {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .e-group .e-row small {
+    max-width: 26%;
+  }
+}
+.e-queue.w-stack, .e-row .w-stack {
+  gap: 3px;
+}
+.e-messages {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr);
+  gap: 28px;
+  overflow-wrap: anywhere;
+}
+.e-messages article p {
+  white-space: pre-wrap;
+}
+.e-rooms [aria-pressed='true'] {
+  background: var(--tint);
+}
+@media (max-width: 799px) {
+  .e-messages {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .e-messages[data-selected='true'] .e-rooms {
+    display: none;
+  }
+}
+.b-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(255px, 100%), 1fr));
+  gap: 14px;
+}
+.b-cards .b-columns, .b-cards .b-row > svg {
+  display: none;
+}
+.b-cards button.b-row {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+}
+.b-cards .b-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

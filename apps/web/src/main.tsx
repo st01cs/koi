@@ -10,6 +10,8 @@ import {
   PanelLeft,
   Search,
   Inbox,
+  MessagesSquare,
+  Ellipsis,
   SquareUserRound,
   Bot,
   Activity,
@@ -40,17 +42,40 @@ import {
   type Workspace,
   type Project,
   type Page,
-  type Actor,
+  type Bot as BotProfile,
   type Issue,
   type RecordItem,
 } from '../../../packages/sdk/index.ts'
-import { route, defaults, type LocationState, type View } from './model.ts'
-import { Avatar, Current, Language, Modal, Notice, useAction, useGet, useIssues, useText, type Lang } from './ui.tsx'
+import {
+  route,
+  defaults,
+  workspaceView,
+  workspaceMembers,
+  type Member,
+  type LocationState,
+  type View,
+} from './model.ts'
+import {
+  Avatar,
+  Current,
+  Recovery,
+  Language,
+  Modal,
+  Notice,
+  useAction,
+  useGet,
+  useIssues,
+  useText,
+  type Lang,
+} from './ui.tsx'
 import { Work } from './Work.tsx'
+import MyWork, { PendingList, usePending } from './bots/MyWork.tsx'
+const Messages = lazy(() => import('./bots/Messages.tsx'))
 const CreateIssue = lazy(() => import('./Detail.tsx').then((m) => ({ default: m.CreateIssue })))
 const Detail = lazy(() => import('./Detail.tsx').then((m) => ({ default: m.Detail })))
 const Docs = lazy(() => import('./Detail.tsx').then((m) => ({ default: m.Docs })))
 import './style.css'
+const BotCenter = lazy(() => import('./bots/BotCenter.tsx'))
 const Ops = lazy(() => import('./Ops.tsx'))
 const Import = lazy(() => import('./Import.tsx'))
 const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 15000 } } })
@@ -63,16 +88,19 @@ function go(changes: Partial<LocationState>, replace = false) {
 const origin = location.origin
 const guest = new Client({ baseUrl: origin })
 function App() {
-  const loc = useRouterState({ select: (s) => route.parse(s.location.search) })
+  const search = useRouterState({ select: (s) => s.location.search })
+  const loc = route.parse(search)
   const [lang, setLang] = useState<Lang>(localStorage.lang === 'en' ? 'en' : 'zh')
   const [theme, setTheme] = useState(localStorage.theme || 'light')
   const session = useGet<Me>(guest, '/me')
   const me = session.error ? undefined : session.data
   const space = me?.workspaces.find((s) => s.id === loc.space) ?? me?.workspace ?? me?.workspaces[0]
   const workspaceId = space?.id
+  const botModel = space?.botModel === true
   const client = useMemo(
-    () => (workspaceId ? new Client({ baseUrl: origin, workspace: workspaceId }) : guest),
-    [workspaceId],
+    () =>
+      workspaceId ? new Client({ baseUrl: origin, workspace: workspaceId, version: botModel ? 'v2' : 'v1' }) : guest,
+    [workspaceId, botModel],
   )
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -106,7 +134,11 @@ function App() {
   return (
     <Language.Provider value={lang}>
       {me && space ? (
-        <WorkspaceView key={space.id} {...{ me, space, client, loc, pref }} />
+        <WorkspaceView
+          key={space.id}
+          {...{ me, space, client, pref }}
+          loc={{ ...loc, view: workspaceView(loc.view, botModel, !loc.project && !('view' in search)) }}
+        />
       ) : (
         <main className="w-auth">
           <div className="w-tools">{pref}</div>
@@ -193,7 +225,7 @@ function NewSpace({ close }: { close?: () => void }) {
         e.preventDefault()
         const name = new FormData(e.currentTarget).get('workspace')
         void a.run(async () => {
-          const w = await guest.post<Workspace>('/workspaces', { name })
+          const w = await guest.v2<Workspace>('POST', '/workspaces', { name })
           await cache.invalidateQueries({ queryKey: [undefined, '/me'] })
           go({ ...defaults, space: w.id })
           close?.()
@@ -202,8 +234,14 @@ function NewSpace({ close }: { close?: () => void }) {
     >
       <label>
         {t('工作空间名称', 'Workspace name')}
-        <input name="workspace" required autoFocus />
+        <input name="workspace" data-testid="workspace-name" required autoFocus />
       </label>
+      <p className="w-small">
+        {t(
+          '新工作空间使用 Bot 中心。无需配置模型即可管理项目。',
+          'New workspaces include Bot Center. You can manage projects without a model.',
+        )}
+      </p>
       <Notice error={a.error} />
       <button type="submit" className="w-btn primary" data-testid="workspace-submit" disabled={a.busy}>
         {t('创建工作空间', 'Create workspace')}
@@ -283,13 +321,18 @@ function WorkspaceView({
     [msg, notify] = useState('')
   const [stars, star] = useState<string[]>(() => JSON.parse(localStorage.starred || '[]'))
   const projects = useGet<Page<Project>>(client, '/projects'),
-    actors = useGet<Page<Actor>>(client, '/actors')
+    actors = useGet<Page<Member>>(client, space.botModel ? '/members' : '/actors'),
+    bots = useGet<Page<BotProfile>>(client, space.botModel ? '/bots' : '')
   const project = projects.error
     ? undefined
     : (projects.data?.items.find((p) => p.id === loc.project) ?? projects.data?.items[0])
-  const people = actors.data?.items ?? [],
-    actor = people.find((a) => a.id === me.actor.id) ?? me.actor
-  const data = useIssues(client, project?.id)
+  const people = space.botModel
+      ? workspaceMembers(actors.error ? [] : (actors.data?.items ?? []), bots.error ? [] : (bots.data?.items ?? []))
+      : (actors.data?.items ?? []),
+    actor = people.find((a) => a.id === me.actor.id) ?? (space.botModel ? { ...me.actor, role: space.role } : me.actor)
+  const personal = space.botModel && loc.view === 'mine'
+  const workspacePage = personal || loc.view === 'messages' || loc.view === 'bots'
+  const data = useIssues(client, workspacePage && !loc.issue && !panel ? undefined : project?.id)
   const quick = useGet<Page<Issue>>(
     client,
     panel === 'search' && project && search.trim()
@@ -297,15 +340,22 @@ function WorkspaceView({
       : '',
   )
   const cycles = useGet<Page<RecordItem>>(client, project ? `/records?kind=sprint&projectId=${project.id}` : '')
-  const inbox = useGet<Page<RecordItem>>(client, '/inbox')
-  const count = inbox.data?.items.filter((n) => !n.data.read).length ?? 0
+  const inbox = useGet<Page<RecordItem>>(client, space.botModel ? '' : '/inbox')
+  const pending = usePending(client, actor.id)
+  const count = space.botModel
+    ? pending.error
+      ? 0
+      : (pending.data?.total ?? 0)
+    : (inbox.data?.items.filter((n) => !n.data.read).length ?? 0)
   const issues = useMemo(() => data.data?.pages.flatMap((p) => p.items) ?? [], [data.data]),
     sprints = cycles.data?.items ?? []
   const refresh = useCallback(() => {
     void query.invalidateQueries({ queryKey: [space.id] })
   }, [space.id, query])
   useEffect(() => {
-    const events = new EventSource(`${product.api}/stream?workspaceId=${encodeURIComponent(space.id)}`)
+    const events = new EventSource(
+      `${space.botModel ? product.apiV2 : product.api}/stream?workspaceId=${encodeURIComponent(space.id)}`,
+    )
     let timer: number | undefined
     events.onmessage = () => {
       clearTimeout(timer)
@@ -319,7 +369,7 @@ function WorkspaceView({
       clearTimeout(timer)
       clearInterval(interval)
     }
-  }, [refresh, space.id])
+  }, [refresh, space.id, space.botModel])
   useEffect(() => {
     if (msg) {
       const timer = setTimeout(() => notify(''), 3400)
@@ -330,16 +380,16 @@ function WorkspaceView({
     create = (initial: Partial<Issue> = {}) => set(initial),
     openIssue = (id: string) => {
       close()
-      go({ issue: id, project: project?.id ?? '', space: space.id })
+      go({ view: loc.view, issue: id, record: '', project: project?.id ?? '', space: space.id })
     }
   function navigate(view: View) {
-    go({ view, issue: '', doc: '', project: project?.id ?? '', space: space.id })
+    go({ view, bot: '', botTab: '', issue: '', record: '', doc: '', project: project?.id ?? '', space: space.id })
     close()
     if (innerWidth < 800) collapse(false)
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (panel || loc.issue || !project) return
+      if (panel || loc.issue || !project || document.querySelector('[role=dialog]')) return
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
         term('')
@@ -353,7 +403,7 @@ function WorkspaceView({
         (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable=true]'))
       )
         return
-      if (e.key === 'c') create()
+      if (e.key === 'c' && (!space.botModel || actor.role !== 'viewer')) create()
       if (e.key === '?') set('help')
       if (e.key === 'j' || e.key === 'k') {
         const buttons = Array.from(document.querySelectorAll<HTMLElement>('[data-work]'))
@@ -367,11 +417,13 @@ function WorkspaceView({
   const links = {
     inbox: [Inbox, t('收件箱', 'Inbox')],
     mine: [SquareUserRound, t('我的工作', 'My work')],
+    messages: [MessagesSquare, t('消息', 'Messages')],
     agents: [Bot, 'Agent'],
+    bots: [Bot, t('Bot 中心', 'Bot Center')],
     runs: [Activity, t('执行记录', 'Runs')],
     docs: [NotebookText, t('知识库', 'Docs')],
     automation: [Workflow, t('自动化', 'Automations')],
-    settings: [Settings2, t('设置', 'Settings')],
+    settings: [Settings2, space.botModel ? t('空间设置', 'Workspace settings') : t('设置', 'Settings')],
     import: [FileInput, t('导入 Jira', 'Import Jira')],
     reports: [ChartColumn, t('报表', 'Reports')],
     board: [Columns3, t('看板', 'Board')],
@@ -389,7 +441,10 @@ function WorkspaceView({
         key={v}
         data-testid={`nav-${v}`}
         onClick={() => navigate(v)}
-        className={'w-nav ' + (v === loc.view ? 'active' : '')}
+        className={
+          'w-nav ' +
+          (v === loc.view || (space.botModel && loc.view === 'automation' && v === 'settings') ? 'active' : '')
+        }
       >
         <Icon size={16} />
         {label}
@@ -403,14 +458,63 @@ function WorkspaceView({
   }
   const active = project && stars.includes(project.id)
   const shared = { client, lang, actor, actors: people, issues, refresh, openIssue }
-  const accessError = [actors.error, data.error].find((e) => e instanceof ClientError && [401, 403].includes(e.status))
+  const accessError = [actors.error, !workspacePage && data.error].find(
+    (e) => e instanceof ClientError && [401, 403].includes(e.status),
+  )
+  const center =
+    loc.view === 'bots' &&
+    (actors.error ? (
+      <Notice error={actors.error} retry={refresh} />
+    ) : actors.data ? (
+      <BotCenter {...shared} {...{ project, loc, go, notify, create }} />
+    ) : (
+      <div className="w-empty">…</div>
+    ))
+  const start = projects.data && !project && !projects.error && (
+    <section className="w-login w-stack">
+      <h1>{t('开始第一个项目', 'Start a project')}</h1>
+      <NewProject client={client} close={close} />
+    </section>
+  )
+  const queue = {
+    pending,
+    actors: people,
+    projects: projects.error ? [] : (projects.data?.items ?? []),
+    go: (changes: Partial<LocationState>) =>
+      go({ space: space.id, view: loc.view, project: project?.id ?? '', ...changes }),
+  }
+  const requests = space.botModel ? <PendingList {...queue} /> : undefined
+  const entry =
+    workspacePage &&
+    (accessError ? (
+      <Notice error={accessError} retry={refresh} />
+    ) : projects.isPending ? (
+      <div role="status" className="w-empty">
+        …
+      </div>
+    ) : personal ? (
+      <MyWork
+        {...queue}
+        {...{ client, actor, create }}
+        bots={bots.error ? [] : (bots.data?.items ?? [])}
+        newProject={() => set('project')}
+      >
+        {panel !== 'project' && ['owner', 'admin'].includes(actor.role) && start}
+      </MyWork>
+    ) : loc.view === 'messages' ? (
+      <Messages {...shared} go={queue.go} projects={queue.projects} />
+    ) : (
+      center
+    ))
   const content = accessError ? (
     <Notice error={accessError} retry={refresh} />
   ) : (
     project && (
       <Current.Provider value={{ ...shared, project, sprints, loc, go, create, notify }}>
         <Suspense fallback={<div className="w-empty">…</div>}>
-          {loc.view === 'docs' ? (
+          {entry ? (
+            entry
+          ) : loc.view === 'docs' ? (
             <Docs />
           ) : loc.view === 'import' ? (
             <Import {...{ client, project, lang, refresh }} />
@@ -420,7 +524,7 @@ function WorkspaceView({
             loc.view === 'automation' ||
             loc.view === 'inbox' ||
             loc.view === 'runs' ? (
-            <Ops {...shared} project={project} page={loc.view} />
+            <Ops {...shared} project={project} page={loc.view} pending={requests} />
           ) : (
             <>
               <div className="w-headline w-row">
@@ -454,7 +558,7 @@ function WorkspaceView({
                 </button>
               </div>
               {planning && <div className="w-tabs">{tabs.map(link)}</div>}
-              <Notice error={data.error || actors.error || cycles.error} retry={refresh} />
+              <Notice error={data.error || actors.error || bots.error || cycles.error} retry={refresh} />
               {data.isPending ? <div className="w-empty">…</div> : <Work key={project.id} />}
             </>
           )}
@@ -464,11 +568,11 @@ function WorkspaceView({
       </Current.Provider>
     )
   )
-  return (
+  const shell = (
     <div className={'w-app ' + (collapsed ? 'toggle' : '')}>
       <button type="button" aria-label="Close" className="w-shade" onClick={() => collapse(false)} />
       <aside className="w-sidebar">
-        <button type="button" className="w-brand w-row" onClick={() => set('spaces')}>
+        <button type="button" className="w-brand w-row" data-testid="workspace-menu" onClick={() => set('spaces')}>
           <Logo />
           <strong>{space.name}</strong>
           <ChevronsUpDown size={15} />
@@ -486,47 +590,62 @@ function WorkspaceView({
           {t('搜索', 'Search')}
           <kbd>⌘ K</kbd>
         </button>
-        {project && (
+        {space.botModel ? (
           <>
-            {link('inbox')}
             {link('mine')}
-            {link('docs')}
+            {link('messages')}
+            {link('inbox')}
+            {link('bots')}
           </>
+        ) : (
+          project && (
+            <>
+              {link('inbox')}
+              {link('mine')}
+            </>
+          )
         )}
+        {project && link('docs')}
         <div className="w-section">
           {t('项目', 'Projects')}
-          <button
-            type="button"
-            className="w-icon"
-            data-testid="project-menu"
-            title={t('新建项目', 'New project')}
-            onClick={() => set('project')}
-          >
-            <Plus size={15} />
-          </button>
-        </div>
-        {projects.data?.items
-          .slice()
-          .sort((a, b) => Number(stars.includes(b.id)) - Number(stars.includes(a.id)))
-          .map((p) => (
+          {(!space.botModel || ['admin', 'owner'].includes(actor.role)) && (
             <button
               type="button"
-              key={p.id}
-              data-testid={project?.id === p.id && !planning ? 'nav-board' : `project-${p.key}`}
-              className={'w-nav ' + (project?.id === p.id && planning ? 'active' : '')}
-              onClick={() => change(p)}
+              className="w-icon"
+              data-testid="project-menu"
+              title={t('新建项目', 'New project')}
+              onClick={() => {
+                set('project')
+                if (space.botModel && innerWidth < 800) collapse(false)
+              }}
             >
-              <FolderKanban size={16} />
-              <span className="w-trunc">{p.name}</span>
-              {stars.includes(p.id) && <Star size={12} />}
+              <Plus size={15} />
             </button>
-          ))}
+          )}
+        </div>
+        {(!space.botModel || !projects.error) &&
+          projects.data?.items
+            .slice()
+            .sort((a, b) => Number(stars.includes(b.id)) - Number(stars.includes(a.id)))
+            .map((p) => (
+              <button
+                type="button"
+                key={p.id}
+                data-testid={project?.id === p.id && !planning ? 'nav-board' : `project-${p.key}`}
+                className={'w-nav ' + (project?.id === p.id && planning ? 'active' : '')}
+                onClick={() => change(p)}
+              >
+                <FolderKanban size={16} />
+                <span className="w-trunc">{p.name}</span>
+                {stars.includes(p.id) && <Star size={12} />}
+              </button>
+            ))}
         {project && (
           <>
             <div className="w-section">{t('工作空间', 'Workspace')}</div>
-            {link('agents')}
-            {link('runs')}
-            {link('automation')}
+            {!space.botModel && link('agents')}
+            {!space.botModel && link('runs')}
+            {!space.botModel && link('automation')}
             {link('reports')}
             <span className="w-grow" />
             {link('import')}
@@ -567,14 +686,38 @@ function WorkspaceView({
           </button>
         </header>
         <Notice error={projects.error} retry={refresh} />
-        {project
-          ? content
-          : projects.data && (
-              <section className="w-login w-stack">
-                <h1>{t('开始第一个项目', 'Start a project')}</h1>
-                <NewProject client={client} close={close} />
-              </section>
-            )}
+        {project ? (
+          content
+        ) : entry ? (
+          <Suspense fallback={<div className="w-empty">…</div>}>{entry}</Suspense>
+        ) : space.botModel && loc.view === 'inbox' ? (
+          <section className="b-center">{requests}</section>
+        ) : (
+          start
+        )}
+        {space.botModel && (
+          <nav className="e-mobile" aria-label={t('底部导航', 'Mobile navigation')}>
+            {(['mine', 'messages', 'inbox', 'bots'] as const).map((id) => {
+              const [Icon, label] = links[id]
+              return (
+                <button
+                  type="button"
+                  key={id}
+                  data-testid={`mobile-${id}`}
+                  aria-current={loc.view === id ? 'page' : undefined}
+                  onClick={() => navigate(id)}
+                >
+                  <Icon size={19} />
+                  {id === 'bots' ? 'Bots' : label}
+                </button>
+              )
+            })}
+            <button type="button" data-testid="mobile-more" onClick={() => collapse(true)}>
+              <Ellipsis size={19} />
+              {t('更多', 'More')}
+            </button>
+          </nav>
+        )}
       </main>
       {msg && (
         <div className="w-toast" role="status">
@@ -620,7 +763,7 @@ function WorkspaceView({
               {space.id === s.id && <Check size={16} />}
             </button>
           ))}
-          <button type="button" className="w-btn" onClick={() => set('workspace')}>
+          <button type="button" className="w-btn" data-testid="workspace-new" onClick={() => set('workspace')}>
             <Plus size={16} />
             {t('工作空间', 'Workspace')}
           </button>
@@ -654,13 +797,15 @@ function WorkspaceView({
             onChange={(e) => term(e.target.value)}
           />
           <Notice error={quick.error} />
-          {(search.trim() ? (quick.data?.items ?? []) : issues).slice(0, 8).map((i) => (
-            <button type="button" className="w-nav" key={i.id} onClick={() => openIssue(i.id)}>
-              {i.key} {i.title}
-            </button>
-          ))}
+          {(!space.botModel || !quick.error) &&
+            (search.trim() ? (quick.data?.items ?? []) : issues).slice(0, 8).map((i) => (
+              <button type="button" className="w-nav" key={i.id} onClick={() => openIssue(i.id)}>
+                {i.key} {i.title}
+              </button>
+            ))}
           {Object.keys(links)
             .filter((v): v is View => Object.hasOwn(links, v))
+            .filter((v) => workspaceView(v, !!space.botModel) === v)
             .filter((v) => links[v][1].toLowerCase().includes(search.toLowerCase()))
             .map((v) => (
               <button type="button" className="w-nav" key={v} onClick={() => navigate(v)}>
@@ -671,6 +816,7 @@ function WorkspaceView({
       )}
     </div>
   )
+  return <Recovery.Provider value={space.botModel ? refresh : undefined}>{shell}</Recovery.Provider>
 }
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={cache}>

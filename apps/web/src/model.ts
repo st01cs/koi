@@ -1,4 +1,4 @@
-import type { Issue } from '../../../packages/contracts/index.ts'
+import type { Actor, Bot, Issue } from '../../../packages/contracts/index.ts'
 import { z } from 'zod'
 
 export const pages = [
@@ -8,7 +8,9 @@ export const pages = [
   'sprint',
   'docs',
   'mine',
+  'messages',
   'agents',
+  'bots',
   'inbox',
   'automation',
   'settings',
@@ -17,6 +19,17 @@ export const pages = [
   'import',
 ] as const
 export type View = (typeof pages)[number]
+export function workspaceView(view: View, botModel: boolean, landing = false): View {
+  if (botModel && landing && view === 'board') return 'mine'
+  if (botModel && (view === 'agents' || view === 'runs')) return 'bots'
+  if (!botModel && (view === 'bots' || view === 'messages')) return 'board'
+  return view
+}
+export type Member = Actor & { username?: string | null }
+export function workspaceMembers(members: Member[], bots: Bot[]) {
+  const ordinary = new Set(bots.filter((b) => b.kind === 'ordinary').map((b) => b.id))
+  return members.filter((a) => a.type === 'human' || (a.type === 'bot' && ordinary.has(a.id)))
+}
 export const filters = z.object({
   q: z.string().catch(''),
   status: z.string().catch(''),
@@ -31,7 +44,10 @@ export const filters = z.object({
 export const route = z.object({
   space: z.string().catch(''),
   project: z.string().catch(''),
+  bot: z.uuid().catch(''),
+  botTab: z.string().catch(''),
   issue: z.string().catch(''),
+  record: z.uuid().catch(''),
   view: z.enum(pages).catch('board'),
   doc: z.string().catch(''),
   ...filters.shape,

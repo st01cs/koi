@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
   appendFileSync,
   closeSync,
@@ -12,8 +12,8 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -32,10 +32,135 @@ const recipes = {
   jira: ['browser.ts', 'scenarios.ts', 'migration-behavior.ts'],
   delivery: ['entries.ts'],
   mobile: ['ops-browser.mjs'],
+  upgrade: [],
+  recovery: [],
+  bot: ['bot-automation.ts', 'bot-flow.ts', 'bot-jira.ts', 'bot-browser.ts'],
+}
+const botImages = [
+  'bot-automation',
+  'bot-automation-history',
+  'bot-jira-preview',
+  'bot-jira-completed',
+  'bot-profile',
+  'bot-home',
+  'bot-board',
+  'bot-mobile',
+  'bot-routing',
+  'bot-chat',
+  'bot-memory',
+  'bot-activity',
+  'bot-pending',
+  'bot-approval',
+]
+const names = Object.keys(recipes)
+const proofRoot = join(root, '.audit/verify-koi')
+if (mode === 'audit') {
+  assert.equal(features.length, 1, 'Expected a single run ID')
+  const id = features[0]
+  assert.match(id, /^run-[a-zA-Z0-9]{6}$/)
+  const file = (name) => readFileSync(join(proofRoot, id, name))
+  const rows = file('run.jsonl')
+    .toString()
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l))
+  const events = (event) => rows.filter((r) => r.event === event)
+  const [ready] = events('READY'),
+    clean = rows.at(-1)
+  assert(
+    ready && events('READY').length === 1 && clean.event === 'CLEAN' && clean.scratchRemoved && !events('FAIL').length,
+    'Incomplete run',
+  )
+  assert.match(ready.build, /^[a-f0-9]{64}$/)
+  for (const row of [...events('doctor'), ...events('restarted')]) {
+    for (const key of ['build', 'workspace', 'url', 'postgres', 'pgPort'])
+      assert.equal(row[key], ready[key], key + ' changed')
+  }
+  assert(
+    events('restarted').some((r) => r.worker !== ready.worker && r.api !== ready.api),
+    'Expected service restart',
+  )
+  for (const list of [clean.passed, events('drive').map((r) => r.name), events('PASS').map((r) => r.name)])
+    assert.deepEqual([...list].sort(), [...names].sort(), 'Need all seven scenarios on one build')
+  for (const r of events('drive')) assert.equal(rows[rows.indexOf(r) - 1].event, 'doctor')
+  for (const r of events('command')) assert.equal(r.exit, 0, r.command)
+  const images = [
+    ...botImages,
+    'board-before',
+    'board-after',
+    'board-reopened',
+    'upgrade-verified',
+    'upgrade-stale',
+    'upgrade-refreshed',
+    'jira-preview',
+    'jira-completed',
+    'jira-agent',
+    'mobile-review',
+    'mobile-stopped',
+  ]
+  for (const image of images) {
+    const png = file(image + '.png')
+    assert(png.length > 1024 && png.subarray(0, 8).toString('hex') === '89504e470d0a1a0a', image)
+  }
+  const stdout = (name) =>
+    file(name + '.stdout')
+      .toString()
+      .trim()
+  const summary = (name) => JSON.parse(stdout(name).split('\n').at(-1))
+  const copy = summary('bot-upgrade-check'),
+    snapshot = summary('recovery-snapshot'),
+    restart = summary('recovery-restart')
+  assert(copy.verified && copy.retry && copy.rollback && copy.driftRejected && copy.legacy === 7)
+  assert(
+    snapshot.restored &&
+      snapshot.credentialsReset &&
+      snapshot.devicePaired &&
+      snapshot.attachmentBytes > 0 &&
+      snapshot.erased === 1 &&
+      restart.restart,
+  )
+  const flow = stdout('bot-bot-flow.ts')
+  for (let i = 1; i <= 8; i++) assert(flow.includes('B' + i), 'Missing Bot slice ' + i)
+  const pending = summary('bot-bot-flow.ts')
+  assert.deepEqual(pending.entries, ['REST', 'CLI', 'MCP stdio', 'MCP HTTP'])
+  assert.equal(pending.duplicate, 'ALREADY_RESOLVED')
+  const rules = summary('bot-bot-automation.ts')
+  assert(rules.archivedVersion === 5 && rules.memberReadOnly)
+
+  assert(
+    rules.ordinaryBots === 0 && rules.retried && rules.comments === 1 && rules.denied === 'AUTOMATION_ACTION_DENIED',
+  )
+  const jira = summary('bot-bot-jira.ts')
+  assert.equal(jira.historicalEffects, 0)
+  assert.equal(jira.ruleActions, 1)
+  assert.equal(summary('bot-bot-browser.ts').homeVersion, 2)
+  console.log(
+    JSON.stringify({
+      id,
+      build: ready.build,
+      passed: clean.passed,
+      images: images.length,
+      localEvidence: true,
+      release: false,
+      requires: [
+        'AC-01..46 + AC-BOT-01..30 same-build acceptance',
+        'Jira Cloud/DC CSV/API',
+        'real engines and physical devices',
+        'AC-46 load',
+        'independent team and AC-47 review',
+      ],
+    }),
+  )
+  process.exit(0)
 }
 const valid = (name) => Object.hasOwn(recipes, name)
-if (!((mode === 'launch' && !features.length) || (mode === 'run' && features.length && features.every(valid)))) {
-  console.error('Usage: verify.mjs launch | run board [jira delivery mobile]')
+if (
+  !(
+    (['launch', 'load', 'import-scale'].includes(mode) && !features.length) ||
+    (mode === 'run' && features.length && features.every(valid))
+  )
+) {
+  console.error(`Usage: verify.mjs audit run-ID | load | import-scale | launch | run <${names.join('|')}> ...`)
   process.exit(2)
 }
 assert(Number(process.versions.node.split('.')[0]) >= 26, 'Node 26 required')
@@ -46,7 +171,6 @@ const node = process.execPath
 const mac = '/Applications/Chromium.app/Contents/MacOS/Chromium'
 const exe = process.env.CHROMIUM || (existsSync(mac) ? mac : chromium.executablePath())
 assert(existsSync(exe), 'Run pnpm exec playwright install chromium or set CHROMIUM')
-const proofRoot = join(root, '.audit/verify-koi')
 mkdirSync(proofRoot, { recursive: true })
 const proof = mkdtempSync(join(proofRoot, 'run-'))
 const cwd = mkdtempSync(join(tmpdir(), 'koi-verify-'))
@@ -64,7 +188,10 @@ const env = {
 }
 const children = []
 const done = new Set()
-let demo,
+let recover,
+  botCopy,
+  legacyCopy,
+  demo,
   pg,
   api,
   worker,
@@ -77,21 +204,27 @@ function record(event, data = {}) {
 }
 function redact(text) {
   for (const value of [demo?.password, demo?.token, demo?.agent]) if (value) text = text.replaceAll(value, '[redacted]')
-  return text.replace(/postgresql:\/\/\S+|Bearer \S+|[a-f0-9]{40,}/gi, '[redacted]')
+  return text
+    .replace(/[a-z0-9_-]{40,}/gi, '[redacted]')
+    .replace(/postgresql:\/\/\S+|Bearer \S+|[a-f0-9]{40,}/gi, '[redacted]')
 }
 function run(cmd, args, extra = {}, output) {
   const r = spawnSync(cmd, args, {
     cwd,
     env: { ...env, ...extra },
     encoding: 'utf8',
-    timeout: 150000,
+    timeout: mode === 'load' ? 600000 : mode === 'import-scale' ? 2500000 : 150000,
     maxBuffer: 8 * 1024 * 1024,
   })
   const command = [cmd === node ? 'node' : cmd, ...args].join(' ')
   if (output) record('command', { command, exit: r.status, signal: r.signal })
+  if (['load', 'import-scale'].includes(mode) && output && r.status !== 0)
+    writeFileSync(join(proof, output + '.stdout'), redact(r.stdout ?? ''))
   if (r.status !== 0) {
     const line =
-      r.stderr?.split('\n').find((s) => /Error|FATAL|error:|failed|not found/i.test(s)) ?? r.error?.code ?? r.signal
+      r.stderr?.split('\n').find((s) => /^(?:[A-Za-z]*Error|FATAL|error:|failed|not found)/i.test(s)) ??
+      r.error?.code ??
+      r.signal
     throw Error(`${command} failed (${r.status}): ${line}`)
   }
   if (output) {
@@ -151,14 +284,24 @@ function fingerprint() {
       .map((e) => join(e.parentPath, e.name))
       .sort())
       hash.update(file.slice(cwd.length)).update(readFileSync(file))
+  for (const sql of globSync(['apps/api/**/*.sql', 'modules/**/*.sql'], { cwd }).sort())
+    hash.update(sql).update(readFileSync(path(sql)))
   return hash.digest('hex')
 }
-async function get(route, token) {
-  const res = await fetch(env.API_URL + route, {
+function request(route, token, { headers, body } = {}) {
+  return fetch(env.API_URL + route, {
     redirect: 'error',
     signal: AbortSignal.timeout(4000),
-    headers: token ? { Authorization: `Bearer ${token}`, 'X-Workspace-Id': demo.workspace } : {},
+    headers: {
+      ...(token && { Authorization: `Bearer ${token}`, 'X-Workspace-Id': demo.workspace }),
+      ...(body && { 'Content-Type': 'application/json' }),
+      ...headers,
+    },
+    ...(body && { method: 'POST', body: JSON.stringify(body) }),
   })
+}
+async function get(route, token) {
+  const res = await request(route, token)
   assert.equal(res.status, 200, `GET ${route}: ${res.status}`)
   return route === '/' ? res.text() : res.json()
 }
@@ -225,7 +368,33 @@ async function launch() {
     DATABASE_URL: `postgresql://app:${secret()}${db}`,
     BETTER_AUTH_SECRET: secret(),
   })
-  run(node, ['dist/migrate.js'], { ADMIN_DATABASE_URL: `postgresql://admin:${admin}${db}` })
+  const adminUrl = `postgresql://admin:${admin}${db}`
+  run(node, ['dist/migrate.js'], { ADMIN_DATABASE_URL: adminUrl })
+  recover = async () => {
+    const tools = process.env.PGTOOLS ? { PGTOOLS: process.env.PGTOOLS } : {}
+    const libraries = process.env.KOI_PG_LIB ? { DYLD_LIBRARY_PATH: process.env.KOI_PG_LIB } : {}
+    const runner = ['--import', 'tsx', 'tooling/bot-recovery.ts']
+    run(node, [...runner, 'snapshot'], { ...tools, ...libraries, KOI_TEST_ADMIN_URL: adminUrl }, 'recovery-snapshot')
+    for (const child of [api, worker]) {
+      child.kill('SIGTERM')
+      await child.finished
+    }
+    api = start('api', node, ['dist/api.js'])
+    worker = start('worker', node, ['dist/worker.js'])
+    await ready(api, 'api', 'API ' + url)
+    await ready(worker, 'worker', 'worker ready')
+    record('restarted', await doctor())
+    run(node, [...runner, 'restart'], {}, 'recovery-restart')
+  }
+  botCopy = () =>
+    run(
+      node,
+      ['--import', 'tsx', 'tooling/bot-upgrade-check.ts'],
+      { KOI_TEST_ADMIN_URL: adminUrl },
+      'bot-upgrade-check',
+    )
+  legacyCopy = () =>
+    run(node, ['--import', 'tsx', 'tooling/upgrade-behavior.ts'], { KOI_TEST_ADMIN_URL: adminUrl }, 'upgrade-legacy')
   api = start('api', node, ['dist/api.js'])
   worker = start('worker', node, ['dist/worker.js'])
   await ready(api, 'api', 'API ' + url)
@@ -237,10 +406,7 @@ async function launch() {
   assert.equal((await get('/api/v1/issues?projectId=' + demo.project, demo.token)).total, 16)
   record('READY', info)
 }
-async function board() {
-  const route = '/api/v1/issues/ORB-8'
-  const before = await get(route, demo.agent)
-  assert.equal(before.status, 'In Progress', 'ORB-8 must start in In Progress')
+async function withWeb(drivePage) {
   const browser = await chromium.launch({
     executablePath: exe,
     env,
@@ -260,6 +426,16 @@ async function board() {
     await page.fill('[name=email]', demo.email)
     await page.fill('[name=password]', demo.password)
     await id('auth-submit').click()
+    await drivePage({ page, id, capture })
+  } finally {
+    await browser.close()
+  }
+}
+async function board() {
+  const route = '/api/v1/issues/ORB-8'
+  const before = await get(route, demo.agent)
+  assert.equal(before.status, 'In Progress', 'ORB-8 must start in In Progress')
+  await withWeb(async ({ page, id, capture }) => {
     await id('lane-In Progress').getByTestId('issue-ORB-8').click()
     const status = id('issue-status')
     assert.equal(await status.inputValue(), before.status)
@@ -304,9 +480,130 @@ async function board() {
     assert.deepEqual(cli, expected)
     for (const key of Object.keys(expected)) assert.equal(rest[key], expected[key])
     record('board.readback', { entry: 'reload → list → REST + CLI as Atlas', ...expected })
-  } finally {
-    await browser.close()
+  })
+}
+async function upgrade() {
+  const { apiVersion, identityModel, stage, capabilities, legacyWrites } = await get('/api/v2/capabilities')
+  assert.equal(apiVersion, 'v2')
+  assert.equal(identityModel, 'bot')
+  assert.equal(stage, 'live')
+  assert(capabilities.includes('bots'))
+  assert(capabilities.includes('upgrade-preview'))
+  assert.equal(legacyWrites, true, 'Expected a normal seeded instance, not a frozen upgrade copy')
+  const spec = await get('/api/v2/openapi.json')
+  assert.equal(spec.info.title, 'koi')
+  assert(spec.servers.some((server) => server.url === '/api/v2'))
+  for (const route of ['/capabilities', '/upgrade/plan', '/upgrade/verify'])
+    assert(spec.paths[route]?.get?.responses[200], `Missing v2 GET ${route}`)
+  assert(spec.components.schemas.UpgradePlan)
+  record('upgrade.contract', { apiVersion, identityModel, stage, legacyWrites, version: spec.info.version })
+
+  const planRoute = '/api/v2/upgrade/plan?target=bot-model'
+  const verifyRoute = (plan) => '/api/v2/upgrade/verify?planId=' + plan.planId
+  async function checkPlan(phase) {
+    const plan = await get(planRoute, demo.token)
+    assert.equal(plan.workspaceId, demo.workspace)
+    assert.match(plan.planId, /^[0-9a-f]{64}$/)
+    assert.equal(plan.target, 'bot-model')
+    assert.equal(plan.status, plan.findings.some((f) => f.severity === 'blocker') ? 'blocked' : 'ready')
+    assert(plan.identities.some((i) => i.name === 'Atlas' && i.action === 'preserve'))
+    assert(plan.identities.some((i) => i.action === 'system'))
+    assert.deepEqual(await get(verifyRoute(plan), demo.token), plan, 'REST verify differs from plan')
+    for (const args of [['plan', '--target', 'bot-model'], ['check'], ['verify', '--plan', plan.planId]]) {
+      const output = run(
+        node,
+        ['dist/cli.js', 'upgrade', ...args, '--json'],
+        { API_TOKEN: demo.token, WORKSPACE_ID: demo.workspace },
+        `upgrade-${phase}-${args[0]}`,
+      )
+      assert.deepEqual(JSON.parse(output), plan, `CLI upgrade ${args[0]} differs from REST`)
+    }
+    record('upgrade.plan', { phase, planId: plan.planId, status: plan.status, totals: plan.totals })
+    return plan
   }
+  async function denied(route, token, headers, status, code) {
+    const res = await request(route, token, { headers })
+    assert.equal(res.status, status, `GET ${route}: expected ${code}, got HTTP ${res.status}`)
+    assert.equal((await res.json()).error.code, code)
+    record('upgrade.denied', { route, role: token === demo.agent ? 'agent' : 'human', status, code })
+  }
+  legacyCopy()
+  const deadline = Date.now() + 15000
+  while ((await get(planRoute, demo.token)).totals.jobs < 7) {
+    assert(Date.now() < deadline, 'Worker has not queued the seven seeded Agent assignments')
+    await sleep(200)
+  }
+  const before = await checkPlan('initial')
+  const otherSpace = randomUUID()
+  for (const route of [planRoute, verifyRoute(before)]) {
+    await denied(route, demo.agent, {}, 403, 'FORBIDDEN')
+    await denied(route, demo.token, { 'X-Workspace-Id': otherSpace }, 403, 'WORKSPACE_DENIED')
+    await denied(route, demo.token, { 'x-koi-api-version': 'v1' }, 409, 'API_VERSION_UNSUPPORTED')
+    await denied(route, demo.token, { 'x-koi-identity-model': 'agent' }, 409, 'API_VERSION_UNSUPPORTED')
+  }
+
+  await withWeb(async ({ page, id, capture }) => {
+    async function checkDisplayedPlan(plan, step) {
+      const displayed = await id('upgrade-plan-id').textContent()
+      const actual = /^[0-9a-f]{64}$/.test(displayed) ? displayed.slice(0, 12) : 'missing or malformed ID'
+      assert.equal(
+        displayed,
+        plan.planId,
+        `Settings ${step}: expected REST plan ${plan.planId.slice(0, 12)}, saw ${actual}`,
+      )
+    }
+    async function clickVerify(plan) {
+      const [response] = await Promise.all([
+        page.waitForResponse((r) => r.request().method() === 'GET' && r.url() === env.API_URL + verifyRoute(plan)),
+        id('upgrade-verify').click(),
+      ])
+      return response
+    }
+    async function verifyPreview(plan, phase) {
+      await id('upgrade-preview').waitFor()
+      await checkDisplayedPlan(plan, `${phase} before verify`)
+      const response = await clickVerify(plan)
+      assert.equal(response.status(), 200, `Settings ${phase} verify returned HTTP ${response.status()}`)
+      assert.deepEqual(await response.json(), plan, `Settings ${phase} verify response differs from REST`)
+      await id('upgrade-verified').waitFor()
+      await checkDisplayedPlan(plan, `${phase} after verify`)
+      await capture(phase === 'initial' ? 'upgrade-verified' : 'upgrade-refreshed')
+      record('upgrade.verified', { phase, planId: plan.planId })
+    }
+    await id('nav-settings').click()
+    await id('upgrade-open').click()
+    await verifyPreview(before, 'initial')
+
+    const name = 'B0 Preview Probe'
+    const created = await request('/api/v1/agents', demo.token, { body: { name } })
+    assert.equal(created.status, 200, `POST /api/v1/agents: ${created.status}`)
+    const { actor } = await created.json()
+    record('upgrade.change', { actorId: actor.id, planId: before.planId })
+    await denied(verifyRoute(before), demo.token, {}, 409, 'UPGRADE_PLAN_STALE')
+    const cli = spawnSync(node, ['dist/cli.js', 'upgrade', 'verify', '--plan', before.planId, '--json'], {
+      cwd,
+      env: { ...env, API_TOKEN: demo.token, WORKSPACE_ID: demo.workspace },
+      encoding: 'utf8',
+      timeout: 10000,
+    })
+    assert.equal(cli.status, 4, 'Expected CLI conflict exit code')
+    const { error } = JSON.parse(cli.stderr)
+    assert.equal(error.code, 'UPGRADE_PLAN_STALE')
+    record('upgrade.cli-stale', { exit: cli.status, code: error.code })
+    const stale = await clickVerify(before)
+    assert.equal(stale.status(), 409)
+    assert.equal((await stale.json()).error.code, 'UPGRADE_PLAN_STALE')
+    await id('upgrade-stale').waitFor()
+    await id('upgrade-verified').waitFor({ state: 'hidden' })
+    await capture('upgrade-stale')
+
+    await id('upgrade-refresh').click()
+    const after = await checkPlan('refreshed')
+    assert.notEqual(after.planId, before.planId)
+    assert.equal(after.totals.legacyAgents, before.totals.legacyAgents + 1)
+    assert(after.identities.some((i) => i.actorId === actor.id && i.name === name && i.action === 'preserve'))
+    await verifyPreview(after, 'refreshed')
+  })
 }
 function keepScreenshot(source, target = source) {
   const files = globSync(`.audit/screenshots/run-*/${source}.png`, { cwd })
@@ -314,11 +611,14 @@ function keepScreenshot(source, target = source) {
   copyFileSync(path(files[0]), join(proof, target + '.png'))
 }
 async function drive(name) {
-  assert(valid(name), 'Expected drive board|jira|delivery|mobile')
+  assert(valid(name), `Expected drive ${names.join('|')}`)
   assert(!done.has(name), 'Use a fresh launch for a repeated feature')
   record('doctor', await doctor())
   record('drive', { name })
   if (name === 'board') await board()
+  if (name === 'upgrade') await upgrade()
+  if (name === 'bot') botCopy()
+  if (name === 'recovery') await recover()
   for (const file of recipes[name]) {
     const output = run(node, ['--import', 'tsx', 'tooling/' + file], {}, `${name}-${file}`)
     if (file === 'entries.ts')
@@ -329,6 +629,7 @@ async function drive(name) {
           .map((l) => JSON.parse(l).mode),
         ['rest', 'cli', 'mcp', 'mixed'],
       )
+    if (file === 'bot-browser.ts') for (const image of botImages) keepScreenshot(image)
     if (file === 'browser.ts')
       for (const image of ['jira-preview', 'jira-completed', 'jira-agent']) keepScreenshot(image)
     if (file === 'ops-browser.mjs') {
@@ -342,7 +643,7 @@ async function drive(name) {
 }
 async function session() {
   input = createInterface({ input: process.stdin, terminal: false })
-  console.log('Commands: doctor | drive board | drive jira | drive delivery | drive mobile | cleanup')
+  console.log(`Commands: doctor | drive ${names.join(' | drive ')} | cleanup`)
   for await (const line of input) {
     const command = line.trim()
     if (command === 'cleanup') return
@@ -360,7 +661,33 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
 try {
   await launch()
   assert(!interrupted, 'interrupted')
-  if (mode === 'launch') await session()
+  if (mode === 'import-scale') {
+    record('doctor', await doctor())
+    record('drive', { name: mode })
+    const output = run(node, ['--import', 'tsx', 'tooling/import-scale.ts'], { KOI_LOAD: 'import' }, mode)
+    const rounds = output
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+    assert(
+      rounds.length === 2 &&
+        rounds.every(
+          (r) => r.version === 'v2' && r.rows === 10000 && r.relationships === 9000 && !r.failed && !r.conflicts,
+        ),
+    )
+    for (const result of rounds) record('measured', result)
+    done.add(mode)
+    record('PASS', { name: mode })
+  } else if (mode === 'load') {
+    record('doctor', await doctor())
+    record('drive', { name: 'load' })
+    const output = run(node, ['--import', 'tsx', 'tooling/bot-load.ts'], { KOI_LOAD: 'synthetic' }, 'load')
+    const result = JSON.parse(output.trim().split('\n').at(-1))
+    record('measured', result)
+    assert(result.thresholdsMet, 'load thresholds missed; inspect load.stdout')
+    done.add('load')
+    record('PASS', { name: 'load' })
+  } else if (mode === 'launch') await session()
   else for (const name of features) await drive(name)
 } catch (error) {
   const reason = redact(error.message.split('\n')[0])

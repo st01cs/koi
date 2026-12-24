@@ -1,11 +1,16 @@
+import { botJob } from './bots.ts'
 import { PgBoss } from 'pg-boss'
-import { env, pool } from '../api/config.ts'
+import { env, pool, frozen } from '../api/config.ts'
 import { tenant, transaction } from '../api/session.ts'
 import { tick as automation, publish } from '../../modules/automation/index.ts'
 import { tick as migration } from '../../modules/migration/index.ts'
 import { tick as execution } from '../../modules/execution/index.ts'
 import pino from 'pino'
 const log = pino()
+if (frozen) {
+  log.info('Worker disabled during Bot upgrade preflight')
+  process.exit(0)
+}
 const boss = new PgBoss({ connectionString: env('DATABASE_URL'), schema: 'pgboss', createSchema: false })
 boss.on('error', (e) => log.error({ name: e.name }, 'job queue error'))
 await boss.start()
@@ -20,7 +25,7 @@ for (const [queue, run] of Object.entries(jobs)) {
         do {
           more = false
           await transaction(async (db) => {
-            const row = (await db.query('select system_id from spaces where id=$1', [job.data.id])).rows[0]
+            const row = (await db.query('select system_id,bot_model from spaces where id=$1', [job.data.id])).rows[0]
             if (!row) return
             if (
               !(
@@ -30,8 +35,8 @@ for (const [queue, run] of Object.entries(jobs)) {
               ).rows[0].locked
             )
               return
-            const c = await tenant(db, { id: row.system_id, name: 'System' }, job.data.id)
-            await run(c)
+            if (row.bot_model) await botJob(db, job.data.id, row.system_id, queue)
+            else await run(await tenant(db, { id: row.system_id, name: 'System' }, job.data.id))
             if (queue === 'migration')
               more = !!(
                 await db.query(

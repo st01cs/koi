@@ -4,7 +4,7 @@ import type { Issue, RecordItem, Run } from '../../../packages/sdk/index.ts'
 import { ActorOptions, Notice, split, useAction, useGet, useLabel, useScope, useText } from './ui.tsx'
 
 export function Execution({ issue: i, runs, records }: { issue: Issue; runs: Run[]; records: RecordItem[] }) {
-  const { actor, actors, client, refresh } = useScope(),
+  const { actor, actors, client, refresh, loc } = useScope(),
     t = useText(),
     a = useAction(),
     label = useLabel()
@@ -62,6 +62,7 @@ export function Execution({ issue: i, runs, records }: { issue: Issue; runs: Run
       </button>
     )
   }
+  const writable = client.version !== 'v2' || actor.role !== 'viewer'
   const mine = i.assigneeId === actor.id
   const controls = !i.assigneeId
     ? ['claim', 'start']
@@ -103,18 +104,20 @@ export function Execution({ issue: i, runs, records }: { issue: Issue; runs: Run
           {new Date(run.leaseUntil).toLocaleString()}
         </div>
       )}
-      <div className="w-row wrap">
-        {controls.map(button)}
-        {run &&
-          run.actorId === actor.id &&
-          (run.status === 'running'
-            ? ['heartbeat', 'checkpoint', 'memory', 'suspend', 'submit', 'finish']
-            : ['resume']
-          ).map(button)}
-        {run && button('cancel')}
-        {['blockers', 'decisions', 'handoffs', 'approvals'].map(button)}
-      </div>
-      {action && (
+      {writable && (
+        <div className="w-row wrap">
+          {controls.map(button)}
+          {run &&
+            run.actorId === actor.id &&
+            (run.status === 'running'
+              ? ['heartbeat', 'checkpoint', 'memory', 'suspend', 'submit', 'finish']
+              : ['resume']
+            ).map(button)}
+          {run && button('cancel')}
+          {['blockers', 'decisions', 'handoffs', 'approvals'].map(button)}
+        </div>
+      )}
+      {writable && action && (
         <form
           key={action}
           className="w-stack"
@@ -169,13 +172,18 @@ export function Execution({ issue: i, runs, records }: { issue: Issue; runs: Run
       {records
         .filter((r) => !['comment', 'attachment', 'notification'].includes(r.kind))
         .map((r) => (
-          <details key={r.id}>
+          <details
+            key={r.id}
+            data-testid={`record-${r.id}`}
+            open={client.version === 'v2' && loc.record === r.id ? true : undefined}
+          >
             <summary>
               {r.kind} · {String(r.data.status ?? '')}{' '}
               {String(r.data.summary ?? r.data.reason ?? r.data.question ?? '').slice(0, 100)}
             </summary>
             <pre>{JSON.stringify(r.data, null, 2)}</pre>
-            {r.data.status === 'open' &&
+            {writable &&
+              r.data.status === 'open' &&
               ['decision', 'blocker', 'handoff', 'approval', 'submission'].includes(r.kind) && (
                 <form
                   className="w-stack"

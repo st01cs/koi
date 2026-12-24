@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { clearFilters, route, issueQuery, treeRows } from './model.ts'
+import { clearFilters, route, workspaceView, issueQuery, treeRows } from './model.ts'
 const base = {
   key: 'ABC-1',
   title: '整理流程',
@@ -58,4 +58,25 @@ it('falls back to a safe board for malformed links', () => {
     sort: 'rank',
     issue: 'ABC-1',
   })
+})
+
+it('keeps Bot profiles linkable without exposing legacy pages in a switched workspace', () => {
+  const bot = '7d82726a-3373-4fef-83d5-be79fb099721'
+  expect(route.parse({ view: 'bots', bot, botTab: 'files' })).toMatchObject({ view: 'bots', bot, botTab: 'files' })
+  expect(route.parse({ view: 'bots', bot: '../members' }).bot).toBe('')
+  expect(workspaceView('bots', false)).toBe('board')
+  expect(workspaceView('agents', false)).toBe('agents')
+  expect(workspaceView('runs', false)).toBe('runs')
+  expect(workspaceView('bots', true)).toBe('bots')
+  expect(workspaceView('agents', true)).toBe('bots')
+  expect(workspaceView('runs', true)).toBe('bots')
+  expect(workspaceView('automation', true)).toBe('automation')
+})
+
+it('lands in personal work only for an unscoped v2 visit and preserves project and message links', () => {
+  expect(workspaceView('board', true, true)).toBe('mine')
+  expect(workspaceView('board', false, true)).toBe('board')
+  expect(workspaceView('board', true, false)).toBe('board')
+  expect(workspaceView('messages', false)).toBe('board')
+  expect(workspaceView(route.parse({ view: 'messages' }).view, true)).toBe('messages')
 })

@@ -1,8 +1,10 @@
 # 本地部署、迁移与恢复
 
+以下命令针对现有实现。Web 新空间可试用 [Bot 模型](#bot-工作空间)。旧空间默认不切换，可在隔离副本做[升级预检](#bot-升级预检)和[改写演练](#隔离副本演练)。[正式切换、回退与恢复设计](bot-migration.md#升级操作与恢复)仍是目标，不能用于现有实例。
+
 ## 原生配置
 
-使用新的 PostgreSQL 18 实例和空数据库。仅限此应用使用。迁移账号需能管理角色、表、函数和访问策略。运行账号固定为 `app`，不能拥有数据库、超级用户权限或 `BYPASSRLS`。数据库和附件目录必须配套隔离。首次迁移创建 `app`，已有同名角色不会重置口令。
+使用新的 PostgreSQL 18 实例和空数据库。仅限此应用使用。迁移账号需能管理角色、表、函数和访问策略，并能安装 `btree_gist` 扩展。运行账号固定为 `app`，不能拥有数据库、超级用户权限或 `BYPASSRLS`。数据库和附件目录必须配套隔离。首次迁移创建 `app`，已有同名角色不会重置口令。
 
 `cp .env.example .env && chmod 600 .env`。生成三份独立的随机值，例如分别执行 `openssl rand -hex 32`。同一个管理员占位符需使用同一值。原生开发将两条数据库 URL 的 `db:5432/project` 换成本机地址和实际数据库，`APP_URL=http://localhost:4311`。远程连接使用 TLS。若要从构建产物直接提供界面，改为 API 的实际外部地址。生产环境不要挂载含管理员 URL 的 `.env` 到 API 或 Worker。通过独立密钥管理系统分别注入运行变量。
 
@@ -23,7 +25,37 @@ node dist/worker.js
 
 配置独立的 `.env`，保留 `db` 主机名、`project` 库名和 `APP_URL=http://localhost:4310`，替换所有密钥占位符。执行 `docker compose config --quiet`，再执行 `docker compose up -d --build`。检查 `docker compose ps -a`，`migrate` 应以 0 退出，数据库和 API 应健康。用 `curl -fsS http://localhost:4310/api/v1/health` 检查。重启不移除数据卷。未在本机运行 Docker，以上是待检验的部署路径。外部 PostgreSQL 建议采用上面的原生进程配置；如调整 Compose，移除 `db` 及迁移对它的依赖，使用外部连接串。
 
+## Bot 工作空间
+
+1. 登录后新建空间和项目。Web 使用 `POST /api/v2/workspaces`，`/me` 的 `workspace.botModel` 标记空间类型。旧种子和旧 API 创建的空间仍是 v1。`GET /api/v2/capabilities` 返回 `live` 和服务能力，不代表已有空间都切换了。普通运行下 `legacyWrites: true` 也不允许在 Bot 空间执行 v1 业务写入。
+2. 人类管理员打开 **Bot 中心 → 新建 Bot**，选择模板、名称与用户名。核对维护者，启用草稿。在项目看板新建工作项并选中 Bot。指派、接受、申请开工是三个不同动作。没有配置仍能接单，开工返回 `NO_CONFIGURATION`。添加 Agent 要进入该 Bot 的**执行接入**，不能用旧 Agent 注册接口。技术主体没有成员身份，自动化 Bot 不能被指派。
+3. 在文件页查看 `SOUL.md`、`AGENTS.md` 和 `Memory.md`。可另建 `CLAUDE.md`。指令修改要审批，版本冲突时先核对差异。记忆候选通过记忆面板确认，不通过上传 `Memory.md` 注入。切换客户端时重新拉取，不合并不同主体的工作副本。
+4. 在消息页进入会话，正式转单需另行确认。在「我的工作」和收件箱核对待处理的权威记录。审批前核对请求人、项目、工具、目标、风险、有效期和版本；重复处理时重新读取，不盲目重放。
+5. 选中项目后进入 **空间设置 → 自动化**。核对 `@automation`、项目键和有效暂停状态。管理员可创建、编辑、禁用、启用或归档规则。临时停用请勿选归档。撤销动作权限时填写理由；出现 `AUTOMATION_ACTION_DENIED` 时先核对项目权限、规则版本和作用范围，再恢复许可并重试失败项。空间和项目均已恢复才会继续处理，可能包含暂停期间的事件。详见[托管规则](automation.md#平台托管-bot-的统一规则)。
+
+v2 CLI 用 `automation settings --input '{"projectId":"<项目 UUID>"}'` 读取当前权限版本。`automation permissions` 提交 `projectId`、`version`、完整的 `allowed` 数组和 `reason`；空数组拒绝全部动作。版本冲突时重新读取并核对差异。`automation list/create/revise/update/archive` 分别列出、创建、编辑、启停和归档规则；`automation history/retry` 查历史或重试，`automation status/control` 查暂停或更改状态。扩展 MCP 使用对应的下划线名称，如 `automation_settings`。
+
+[CLI](../apps/cli/README.md) 和 [MCP](../apps/mcp/README.md) 使用受保护环境中的 `API_URL`、`WORKSPACE_ID`、`API_TOKEN`。`KOI_API_VERSION=v2` 或 `--v2` 选择 v2。MCP 默认只发现核心工具，`--extended` 增加管理工具，不签发 Bot 凭证。使用 `bot token` 或 `POST /api/v2/bots/:id/token` 必须是人类管理员；轮换会撤销该 Bot 之前的凭证。避免在运行中轮换，不记录签发输出。下例使用人类管理员凭证和已选 Bot 的 ID：
+
+```sh
+export KOI_API_VERSION=v2
+node dist/cli.js bot list --json
+node dist/cli.js pending --json
+# HOME_COPY 为专用的空目录，权限 0700。同步的文件权限为 0600。
+node dist/cli.js home pull "$BOT_ID" --dir "$HOME_COPY" --json
+# 本地编辑已跟踪的指令后
+node dist/cli.js home status "$BOT_ID" --dir "$HOME_COPY" --json
+node dist/cli.js home diff "$BOT_ID" --dir "$HOME_COPY" --json
+node dist/cli.js home push "$BOT_ID" --dir "$HOME_COPY" --json
+```
+
+同步不跟随链接，不自动上传。审批后再 `pull`。新建、删除和原子移动文件用带 `baseVersion` 的 Home API。模型连接只登记元数据，API 密钥引用填 UUID，不填密钥。独立 [v2 Runner](../apps/runner/README.md#pair-a-v2-device-for-a-bot-workspace) 仅支持显式 API Key 与 `worktree`，凭证配置在受控设备。先用空绑定配对，再为项目绑定配置，设备侧批准相同绑定并检查路由预览。**未经授权不要启动真实模型。**
+
+由已接受指派的 Bot 调用 `POST /api/v2/issues/:ref/dispatch`，提交 `bindingId` 和当前 `version`，有效期五分钟。`DELETE` 同路径撤回未领取的请求。设备凭证只能配对后上报环境和领取授权，不能当业务令牌。Run 凭证仅可用于该次执行的心跳、检查点、提交、完成和取消。停止后核实外部进程和本地工作树，不能将平台撤权当作设备已终止。
+
 ## 人类与 Agent
+
+以下仅适用于未切换的 v1 空间。
 
 1. 注册人类账号，新建空间和项目。在设置中通过已注册邮箱添加团队成员。新注册的 Agent 默认不具有业务权限。在设置中选择项目授权，或明确授予整个空间角色。全局资料维护权不是业务身份凭证。
 2. 在 Agent 页面签发令牌。只展示一次。轮换会撤销该 Agent 在当前空间的原令牌。不要把秘密放在命令参数、工单、截图或仓库内。测试 CLI、MCP 和 Runner 的接入方法分别见 [CLI](../apps/cli/README.md)、[MCP](../apps/mcp/README.md) 和 [Runner](../apps/runner/README.md)。
@@ -44,6 +76,36 @@ SRC-2,2,整理变更说明,1,初稿,校对
 
 API 导入需要获授权的 HTTPS 测试站点、项目 Key、令牌，Cloud 还需邮箱。暂存凭证的密钥使用 `IMPORT_SECRET` 或认证密钥，API 和 Worker 必须一致。网络策略拒绝私网地址和重定向，内网 Data Center 不能直接使用，需另行设计受控代理或使用 CSV。当前请求体上限 32 MiB，单附件上限 20 MiB。不得使用正式客户项目做验收。
 
+v2 在映射 JSON 中使用 `identities` 将来源账号显式对应到成员 UUID。`draftBots` 可按来源账号给出 `{ "name": "原报告人", "username": "retired" }`。同一账号不可填两处。预演不会创建成员。检查身份列表并勾选草稿授权后才可确认，等价于确认请求传 `createDraftBots: true`。新草稿无权限，不能代替正式业务成员执行。没有可靠身份的记录保留历史署名。不按显示名猜测账号。
+
+## Bot 升级预检
+
+只在隔离副本操作。B0 不会把旧 Agent 写成 Bot，不执行 `upgrade apply`。快速复现用 [verify-koi 的 upgrade 驱动](../.agents/skills/verify-koi/features/upgrade.md)。手工检查按以下顺序进行。
+
+1. `pnpm build` 后，单独向检查进程提供 `KOI_LEGACY_COPY_URL`，指向仅含原七份迁移的副本，以能完整读取该副本的对象所有者运行 `node dist/preflight.js`。工具不读取 `.env`，只执行只读快照查询，核对七份校验和。在离线只读事务中，`row_security=off` 使查询遇到 RLS 过滤时直接失败，不给检查账号授予绕过权限。返回 `plans`、全局 `orphanProfiles` 和 `blocked`。输出含成员名称和 ID，按私有资料处理。不要把连接串、完整报告或凭证放入证据。
+2. 保留未改动的副本。在另一个克隆库配置迁移和应用连接，执行两次 `pnpm db:migrate`。第八份迁移添加 `bots`、`agent_configs`、`legacy_identity_map`，第九份添加权限受限的检查函数。迁移器将 `identity-facts.sql` 嵌入第九份 SQL 后计算校验和，它与离线工具共用同一查询。后续脚本逐项增加 Bot 业务表。重复运行应显示[完整清单](../tooling/migrations.ts)内所有脚本 `unchanged`。
+3. 停止该克隆库的普通 API 和 Worker。只启动 `KOI_UPGRADE_MODE=preflight node dist/api.js`。此开关仅约束本进程，不会停止其他实例。启用时拒绝 v1 业务写入、Runner 连接和轮询，允许登录、登出和读取；同配置的 Worker 不启动调度，记录原因后退出。Compose 也向 API 和 Worker 传递此变量；仅对隔离副本重建服务，不能靠修改环境文件改变已运行进程。未设置时，旧版业务仍可用。检查 `/api/v2/capabilities` 中的 `stage: preflight`、`upgrade-preview` 与 `legacyWrites: false`，契约见 `/api/v2/openapi.json`。
+4. 选择有全部项目访问权的人类空间管理员。在 **设置 → 成员 → Bot 身份升级** 预览和核验，或用同一空间的管理凭证配置 `API_URL`、`WORKSPACE_ID`、`API_TOKEN` 后运行下列命令。CLI 不读数据库。
+
+```sh
+node dist/cli.js upgrade check --json
+node dist/cli.js upgrade plan --target bot-model --json
+node dist/cli.js upgrade verify --plan <计划ID> --json
+```
+
+`check` 和 `plan` 返回同一空间快照。`verify` 重新计算，不保存或执行计划。角色、成员、指派、凭证、绑定、规则、执行、作业或事件变化可能使原计划失效。收到 `409 UPGRADE_PLAN_STALE` 时重新预览。`ready` 仅表示该空间本轮未发现阻断项，不能替代全局孤立资料检查、凭证撤销、备份恢复和切换审批。`403` 时核对主体、凭证范围和项目拒绝；`API_VERSION_UNSUPPORTED` 时核对服务端与客户端版本，不自动退回 v1 写入。
+
+## 隔离副本演练
+
+先完成上面的只读检查，保留原始快照。**不要对原实例运行。** 停止副本全部服务和写入者。操作进程使用具备副本管理权的非 `app` 账号，单独注入 `KOI_LEGACY_COPY_URL`（`127.0.0.1`、显式非 5432 端口、库名 `legacy_` 或 `koi_upgrade_` 开头、无查询参数）、`KOI_APPROVED_COPY`（完整副本库名）与 `KOI_UPGRADE_MODE=preflight`。CLI 不接触数据库。以下独立工具只用于受控演练，每个空间提供一个最新计划摘要，多空间重复 `--plan`。
+
+```sh
+node dist/bot-upgrade.js apply --plan "$PLAN_A" --plan "$PLAN_B"
+node dist/bot-upgrade.js verify --plan "$PLAN_A" --plan "$PLAN_B"
+```
+
+缺计划、校验和不符、阻断项或过期计划都应停止。整批事务失败先检查回滚，源数据有变化先重新预检；同一批已提交计划重试不会再次创建映射。开放任何写入前核对身份映射、项目拒绝、旧令牌撤销和负责人。`VERIFY_FAILED` 不可跳过，使用保留的干净副本重演。此工具不是在线升级或覆盖回滚机制。可用 [bot 驱动](../.agents/skills/verify-koi/features/bot.md) 自动复现。
+
 ## 备份、恢复与升级
 
 停写并暂停 Worker。保存应用版本、数据库角色配置、密钥和对象存储版本；密钥必须与数据备份分开保管。准备与数据库兼容的 `pg_dump` 和 `pg_restore`。本地文件后端执行：
@@ -53,6 +115,8 @@ node dist/backup.js backup /secure/new-snapshot
 # RESTORE_DATABASE_URL 指向独立的空库，RESTORE_FILE_ROOT 指向不存在的新目录
 node dist/backup.js restore /secure/new-snapshot
 ```
+
+恢复含 Bot 记忆表的备份时，`ADMIN_DATABASE_URL` 必须指向已停写的权威源库。目标库重放源库彻底删除记录，清理会话、业务令牌、配对、设备和执行授权，取消未结束 Run。此操作影响目标库内全部空间；原库不会被修改。源库不可读或对账失败时保持目标离线，丢弃失败副本并重建。不要仅凭旧快照重启。先复核账号与权限、外部集成、队列及其他未覆盖的撤销记录，再重新登录、签发凭证和配对。
 
 目标实例先配置原有对象所有者及非特权 `app` 角色。工具拒绝同库、非空目标库或已有文件目录，不执行覆盖恢复。文件个数相同不等于内容相同，另行核对字节、租户权限、编号、来源关系和审计。S3 后端须使用独立的对象版本快照，目前工具拒绝自动处理 S3。迁移新版本前先在克隆库运行两次 `pnpm db:migrate`；已应用的脚本内容变化会中止。验证通过后才切换连接和应用版本。回退使用保留的旧实例和文件快照，不删除新库或修改旧迁移。
 
@@ -75,7 +139,7 @@ pnpm screenshots
 
 `pnpm browser` 使用构建后的 CLI、运行中的 API、Worker 和 Chromium，验证四入口接续、等待环、迭代迁移、CSV 导入以及第 501 条工作项的跨页检索与受限共享。`pnpm screenshots` 使用最近一次 `pnpm db:seed` 创建的隔离空间，还会导入 4 行合成 CSV，在浏览器排期和指派一项，再用 Agent 身份接受。复跑前用 `DEMO_FILE=.local/another-demo.json` 同时指定两条命令的凭证文件，并重新创建独立空间，避免覆盖现有演示登录信息。不要把本机凭证文件加入版本库。
 
-`CHROMIUM` 可指定本机浏览器。独立预压脚本是 `tooling/load.ts` 和 `tooling/import-scale.ts`，均需真实 PG，执行前先确认可用磁盘、CPU 和空间隔离。它们会保留大批合成数据供核对。此次结果和限制见[验收报告](verification/README.md)。
+`CHROMIUM` 可指定本机浏览器。v2 使用 [verify-koi 合成负载预检](../.agents/skills/verify-koi/features/bot.md#合成负载预检)。临时卷预留超过 8 GiB，依次运行 `.agents/skills/verify-koi/verify.mjs load` 和 `.agents/skills/verify-koi/verify.mjs import-scale`。它们与七场景回归各用独立临时 PostgreSQL，退出时删库，保留测量结果。不要直接在日常开发库执行旧版 `tooling/load.ts` 或 `tooling/import-scale.ts`，直接运行会留下合成数据。见[本地结果与限制](verification/README.md#bot-重构本地验证)。
 
 ### 验证产物
 

@@ -15,8 +15,8 @@ export async function human(name: string) {
     .map((s) => s.split(';')[0])
     .join('; ')
   const user = (await res.json()) as Me
-  async function post<T>(path: string, body: unknown, workspace?: string): Promise<T> {
-    const r = await fetch(baseUrl + '/api/v1' + path, {
+  async function post<T>(path: string, body: unknown, workspace?: string, version: 'v1' | 'v2' = 'v1'): Promise<T> {
+    const r = await fetch(baseUrl + '/api/' + version + path, {
       method: 'POST',
       headers: { cookie, 'content-type': 'application/json', ...(workspace ? { 'x-workspace-id': workspace } : {}) },
       body: JSON.stringify(body),

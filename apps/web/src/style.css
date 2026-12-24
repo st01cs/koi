@@ -485,6 +485,10 @@ body {
   color: var(--muted);
   white-space: nowrap;
 }
+p.w-small, .b-header .w-small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .w-filter {
   flex-wrap: wrap;
   padding: 0 26px 12px;
@@ -632,7 +636,8 @@ body {
   border-radius: 50%;
   line-height: 1;
 }
-.w-avatar.agent {
+.w-avatar.agent,
+.w-avatar.bot {
   border-radius: 7px;
 }
 .w-avatar.human {

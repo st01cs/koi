@@ -1,6 +1,7 @@
 import { type Register, type Context, fail } from '../../apps/api/core.ts'
+import { lockRules, permissions } from './permissions.ts'
 import { runners, reconcile } from './runners.ts'
-import { collect, execute, rules } from './rules.ts'
+import { collect, execute, revisions, rules } from './rules.ts'
 import { deliver, integrations } from './integrations.ts'
 export { checkRunner } from './runners.ts'
 
@@ -30,6 +31,25 @@ export async function tick(c: Context): Promise<void> {
   )
     return
   await reconcile(c)
+  await collect(c)
+  await execute(c)
+}
+
+export function registerRules(add: Register) {
+  rules(add)
+  revisions(add)
+  permissions(add)
+}
+export async function tickRules(c: Context) {
+  if (
+    !c.workspace.botModel ||
+    c.actor.type !== 'bot' ||
+    c.actor.role !== 'member' ||
+    c.migrating ||
+    !(await c.db.query(`select from bots where actor_id=principal() and kind='automation' and state='active'`)).rowCount
+  )
+    fail(403, 'AUTOMATION_BOT_REQUIRED')
+  await lockRules(c)
   await collect(c)
   await execute(c)
 }

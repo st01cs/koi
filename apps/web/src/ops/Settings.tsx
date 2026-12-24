@@ -1,8 +1,10 @@
+import { Bot, Plus, UserRound } from 'lucide-react'
 import { useState } from 'react'
-import { Plus, UserRound } from 'lucide-react'
 import type { Project, RecordItem } from '../../../../packages/contracts/index.ts'
 import { issueTypes } from '../model.ts'
+import { actorLabel } from '../ui.tsx'
 import { Membership, RoleOptions, Scope } from './Agents.tsx'
+import { Automation } from './Automation.tsx'
 import {
   ActorOptions,
   Badge,
@@ -17,19 +19,24 @@ import {
   useOps,
   useRows,
 } from './shared.tsx'
+import { UpgradePreview } from './UpgradePreview.tsx'
 
 type Workflow = Pick<Project, 'statuses' | 'transitions'> & {
   roles?: Record<string, string[]>
   required?: string[]
   waitForChildren?: boolean
 }
-export function Settings() {
-  const { t } = useOps()
+export function Settings({ automation = false }: { automation?: boolean }) {
+  const { t, client } = useOps()
   return (
     <Tabs
+      initial={automation ? 'automation' : 'members'}
       tabs={{
         members: { label: t('成员', 'Members'), content: <Members /> },
         workflow: { label: t('工作流', 'Workflow'), content: <Workflows /> },
+        ...(client.version === 'v2' && {
+          automation: { label: t('自动化', 'Automation'), content: <Automation /> },
+        }),
         teams: { label: t('团队', 'Teams'), content: <DirectoryRecords kind="team" /> },
         components: { label: t('组件', 'Components'), content: <DirectoryRecords kind="component" /> },
         releases: { label: t('发布', 'Releases'), content: <DirectoryRecords kind="release" /> },
@@ -39,9 +46,39 @@ export function Settings() {
   )
 }
 function Members() {
-  const { admin, writable, actor, actors, t, project, save } = useOps()
+  const { admin, writable, actor, actors, t, project, save, client } = useOps()
   return (
     <>
+      {client.version === 'v1' &&
+        client.workspace &&
+        admin &&
+        actor.type === 'human' &&
+        actor.status === 'active' &&
+        actors.some((a) => a.id === actor.id) && <UpgradePreview />}
+      {client.version === 'v2' && writable && actor.type === 'human' && (
+        <form
+          className="o-form o-card"
+          key={actor.username}
+          onSubmit={(e) => {
+            const username = text(fields(e), 'username')
+            void save('/profile/username', { username }, 'PATCH')
+          }}
+        >
+          <label>
+            {t('我的用户名', 'My username')}
+            <input
+              data-testid="member-username"
+              name="username"
+              defaultValue={actor.username ?? ''}
+              autoCapitalize="none"
+              required
+            />
+          </label>
+          <button type="submit" data-testid="member-rename">
+            {t('更新用户名', 'Update username')}
+          </button>
+        </form>
+      )}
       {admin && (
         <form
           className="o-form o-card"
@@ -73,13 +110,15 @@ function Members() {
       <div className="o-card">
         {actors.map((a) => (
           <div key={a.id} className="o-line o-row">
-            <UserRound size={15} />
+            {a.type === 'bot' ? <Bot size={15} /> : <UserRound size={15} />}
             <strong>{a.name}</strong>
+            {a.username && <span>@{a.username}</span>}
             {a.type === 'agent' && <Badge value="Agent" />}
+            {a.type === 'bot' && <Badge value="Bot" />}
             {actor.id === a.id && t('我', 'You')}
             <Badge value={a.status} />
             <span className="o-grow" />
-            <Membership member={a} />
+            {a.type === 'bot' ? <Badge value={a.role} /> : <Membership member={a} />}
           </div>
         ))}
       </div>
@@ -101,7 +140,7 @@ function Members() {
                 .filter((a) => a.id !== actor.id)
                 .map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name}
+                    {actorLabel(a)}
                   </option>
                 ))}
             </select>

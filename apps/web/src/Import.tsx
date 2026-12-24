@@ -1,3 +1,4 @@
+import { idempotencyKey } from './idempotency.ts'
 import { useEffect, useState, type FormEvent } from 'react'
 import { ArrowRight, FileUp, History, ShieldCheck } from 'lucide-react'
 import type { Client, Project } from '../../../packages/sdk/index.ts'
@@ -35,6 +36,8 @@ type Job = {
   conflicts: number
   error: string | null
   enabledAt: string | null
+  draftBots?: Record<string, { name: string; username: string }>
+  identities?: Record<string, string>
   rows: Row[]
 }
 export default function Import(props: Props) {
@@ -56,6 +59,10 @@ function Migration({ client, project, lang, refresh }: Props) {
     [email, setEmail] = useState(''),
     [token, setToken] = useState('')
   const [mapping, setMapping] = useState('')
+  const [approvedJob, setApprovedJob] = useState('')
+  const drafts = Object.entries(job?.draftBots ?? {})
+  const bindings = Object.entries(job?.identities ?? {})
+  const needsDraftApproval = !!job && job.status === 'preview' && drafts.length > 0
   const names: Record<string, string> = {
     reading: '读取中',
     preview: '预览',
@@ -116,6 +123,7 @@ function Migration({ client, project, lang, refresh }: Props) {
     setBusy(true)
     try {
       const result = await load()
+      setApprovedJob('')
       setJob(result)
       setOffset(start)
       setToken('')
@@ -139,7 +147,7 @@ function Migration({ client, project, lang, refresh }: Props) {
       return client.post<Job>(
         '/imports',
         { source, mode, url, projectId: project.id, mapping: config, ...details },
-        crypto.randomUUID(),
+        idempotencyKey(),
       )
     })
   }
@@ -148,14 +156,18 @@ function Migration({ client, project, lang, refresh }: Props) {
     <button
       type="button"
       className={primary ? 'ji-primary' : ''}
-      disabled={busy}
+      disabled={busy || (path === 'confirm' && needsDraftApproval && approvedJob !== job?.id)}
       data-testid={`import-${path}`}
       onClick={() =>
         run(() =>
           client.post<Job>(
             `/imports/${job?.id}/${path}`,
-            path === 'retry' && token ? { token, email: email || undefined } : {},
-            crypto.randomUUID(),
+            path === 'confirm' && needsDraftApproval && approvedJob === job?.id
+              ? { createDraftBots: true }
+              : path === 'retry' && token
+                ? { token, email: email || undefined }
+                : {},
+            idempotencyKey(),
           ),
         )
       }
@@ -297,7 +309,17 @@ function Migration({ client, project, lang, refresh }: Props) {
                       'Map only confirmed identity IDs. Unmatched users retain historical attribution only.',
                     )}
                   </p>
+                  {client.version === 'v2' && (
+                    <p>
+                      {t(
+                        '如需保留旧机器人署名，可另填草稿映射。确认前不会创建 Bot。',
+                        'Use a separate draft map for retired identities. No Bot is created during preview.',
+                      )}{' '}
+                      <code>{'{"draftBots":{"old-id":{"name":"Legacy","username":"legacy"}}}'}</code>
+                    </p>
+                  )}
                   <textarea
+                    data-testid="import-mapping"
                     aria-label={t('映射', 'Mappings')}
                     rows={6}
                     value={mapping}
@@ -344,6 +366,36 @@ function Migration({ client, project, lang, refresh }: Props) {
                 {job.mode === 'api' &&
                   (job.status === 'failed' || (job.status === 'completed' && job.failed > 0)) &&
                   auth}
+                {(bindings.length > 0 || drafts.length > 0) && (
+                  <section className="ji-attribution" data-testid="import-attribution">
+                    <strong>{t('身份映射', 'Identity mapping')}</strong>
+                    {bindings.map(([source, id]) => (
+                      <p key={source}>
+                        {source} → {id}
+                      </p>
+                    ))}
+                    {drafts.map(([source, draft]) => (
+                      <p key={source}>
+                        {source} → {draft.name} · @{draft.username} · {t('草稿 Bot', 'Draft Bot')}
+                      </p>
+                    ))}
+                    {needsDraftApproval && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          data-testid="import-drafts"
+                          checked={approvedJob === job.id}
+                          disabled={busy}
+                          onChange={(e) => setApprovedJob(e.target.checked ? job.id : '')}
+                        />
+                        {t(
+                          '为导入记录中实际引用的账号创建无权限的草稿 Bot',
+                          'Create unprivileged draft Bots for referenced accounts',
+                        )}
+                      </label>
+                    )}
+                  </section>
+                )}
                 <div className="ji-actions">
                   {job.status === 'preview' && action('confirm', t('确认导入', 'Confirm import'), true)}
                   {active && action('pause', t('暂停', 'Pause'))}

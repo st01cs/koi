@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Issue, Page } from '../packages/sdk/index.ts'
 assert(['127.0.0.1', 'localhost'].includes(new URL(baseUrl).hostname))
-const { admin, project } = await fixture('CSV-10k', 'DST')
+const { admin, project } =
+  process.env.KOI_LOAD === 'import' ? await (await import('./bot-flow.ts')).setup() : await fixture('CSV-10k', 'DST')
 const csv = [
   'Issue key,Issue id,Summary,Issue Type,Status,Parent id',
   ...Array.from(
@@ -59,6 +60,7 @@ for (const round of [1, 2]) {
     JSON.stringify({
       round,
       source: 'synthetic cloud CSV',
+      version: admin.version,
       rows: count,
       relationships: relations,
       created: job.created,

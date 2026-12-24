@@ -4,6 +4,8 @@
 
 ## 选择工作范围
 
+Bot 重构以[九轮设计](docs/product.md#bot-设计索引)、[B0–B9 切片](docs/roadmap/implementation-plan.md#bot-重构切片)和[专项验收](docs/prd/bot-acceptance.md)为准。旧代码中的 Agent 可能是业务身份，目标模型只有人类与 Bot 可承担工作，Agent 仅代表所属 Bot 执行。升级前读[身份映射与 v2 边界](docs/bot-migration.md)，不要全局替换名称或把旧版证据当成新模型验证。
+
 1. 从[实施计划](docs/roadmap/implementation-plan.md)定位任务，阅读对应的[验收编号](docs/prd/acceptance-criteria.md)。首版取舍看 [MVP](docs/prd/MVP.md)，不要把长期设计全部算作首版。
 2. 按改动范围从[领域与 ADR 索引](docs/product.md)选读相关规则。命名遵循[术语表](GLOSSARY.md)。修改关键取舍时同步决策依据、范围及验收，不把实现细节写进术语表。
 3. 修改前检查工作树，保留无关改动。按可验收行为交付纵向切片，包含拒绝、重试和恢复路径。新建工程或更改依赖前读[技术选型](docs/technology-stack.md)与[模块边界](docs/architecture.md)。
@@ -17,7 +19,7 @@
 
 ## 验证与交接
 
-- 验证看板、Jira 导入、Agent 交付或移动评审时，使用仓库技能 [$verify-koi](.agents/skills/verify-koi/SKILL.md)，按[功能地图](.agents/skills/verify-koi/features/README.md)选择场景，在隔离实例取证。
+- 验证看板、Jira 导入、Bot 协作、Agent 执行或移动评审时，使用仓库技能 [$verify-koi](.agents/skills/verify-koi/SKILL.md)，按[功能地图](.agents/skills/verify-koi/features/README.md)选择场景，在隔离实例取证。
 - 文档变更：检查相对链接、锚点、编号及任务到验收的关联。发现需求冲突时说明冲突与影响，不自行缩减硬性要求。
 - 按[运行手册](docs/runbook.md)配置专用库。使用 `pnpm install --frozen-lockfile`、`pnpm db:migrate`。先跑相关模块测试，再执行 `pnpm check`，检查跳过数。`pnpm verify`、`pnpm browser`、`pnpm screenshots` 需要运行中的 API 和 Worker；RLS、锁、事务、租约与迁移使用专用真实 PostgreSQL，不以 SQLite 或生产库替代。
 - 报告变更、任务与验收编号、实际执行的检查、结果和未验证事项。外部环境缺失标为受阻，不能用模拟结果宣告真实验收通过。

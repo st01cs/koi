@@ -2,10 +2,10 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { pgTable, text } from 'drizzle-orm/pg-core'
 import { eq } from 'drizzle-orm'
 import { Pool } from 'pg'
-import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { getMigrations } from 'better-auth/db/migration'
+import { migrations, migrationSql } from './migrations.ts'
 import { env, authConfig } from '../apps/api/config.ts'
 const pool = new Pool({ connectionString: env('ADMIN_DATABASE_URL') })
 const url = new URL(env('DATABASE_URL'))
@@ -26,18 +26,10 @@ try {
   )
   const { runMigrations } = await getMigrations({ ...authConfig, database: pool })
   await runMigrations()
-  for (const mod of [
-    'apps/api',
-    'modules/execution',
-    'modules/migration',
-    'modules/automation',
-    'apps/api/hardening',
-    'apps/api/identity',
-    'apps/api/documents',
-  ]) {
+  for (const mod of migrations) {
     const file = mod + '/schema.sql'
     if (!existsSync(file)) throw Error(`Missing migration ${file}`)
-    const sql = await readFile(file, 'utf8'),
+    const sql = await migrationSql(file),
       hash = createHash('sha256').update(sql).digest('hex')
     const [prev] = await orm.select().from(history).where(eq(history.name, file))
     if (prev) {
@@ -54,6 +46,11 @@ try {
   await db.query(
     `begin;grant usage on schema public to app; grant select,insert,update,delete on all tables in schema public to app; grant usage on all sequences in schema public to app; revoke all on migrations from app; revoke delete on agent_profiles from app; revoke update,delete on events from app; revoke insert,update,delete on audit,document_versions from app; revoke update,delete on spaces from app;`,
   )
+  await db.query(`revoke update,delete on bots,agent_configs from app;
+                  revoke update,delete on bot_home_versions from app; revoke delete on bot_home_proposals from app;
+ revoke update,delete on agent_config_revisions from app; revoke delete on routing_devices, routing_connections, routing_bindings, routing_budgets from app;
+ revoke update,delete on bot_memory_erasures,bot_memory_history from app;
+ grant update(state,username,description,maintainer_ids,version) on bots to app; revoke insert,update,delete on legacy_identity_map from app`)
   const { rows } = await db.query(
     `select table_name from information_schema.columns where table_schema='public' and column_name='workspace_id'`,
   )

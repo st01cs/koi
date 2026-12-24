@@ -1,6 +1,7 @@
+import { idempotencyKey } from './idempotency.ts'
 import { useEffect, useState } from 'react'
 import { Copy, Maximize2, Minimize2, Paperclip, Send, Plus, Trash2, FileText, Clock, Check } from 'lucide-react'
-import { product, type Issue, type Page, type RecordItem, type Run } from '../../../packages/sdk/index.ts'
+import type { Issue, Page, RecordItem, Run } from '../../../packages/sdk/index.ts'
 import { useText, useLabel, ActorOptions, Avatar, Modal, Notice, useGet, useAction, useScope, split } from './ui.tsx'
 import { issueTypes, priorities } from './model.ts'
 import { Editor, Description } from './Editor.tsx'
@@ -34,7 +35,7 @@ export function CreateIssue({ initial, close }: { initial: Partial<Issue>; close
                 description,
                 labels: split(String(fields.labels)),
               },
-              crypto.randomUUID(),
+              idempotencyKey(),
             )
             refresh()
             if (again) {
@@ -91,7 +92,7 @@ export function CreateIssue({ initial, close }: { initial: Partial<Issue>; close
           </label>
           <label>
             {t('负责人', 'Assignee')}
-            <select name="assigneeId">
+            <select name="assigneeId" data-testid="create-assignee" defaultValue={initial.assigneeId ?? ''}>
               <option value="">{t('未指派', 'Unassigned')}</option>
               <ActorOptions actors={actors} />
             </select>
@@ -127,7 +128,7 @@ export function Detail() {
       title={query.data?.key ?? t('工作项', 'Issue')}
       kind={'w-detail ' + (full ? 'full' : '')}
       id="issue-detail"
-      close={() => go({ issue: '' })}
+      close={() => go({ issue: '', record: '' })}
     >
       <button
         type="button"
@@ -152,6 +153,7 @@ function IssueBody({ issue: i }: { issue: Issue }) {
   const records = useGet<Page<RecordItem>>(client, `/records?issueId=${i.id}`),
     runs = useGet<Page<Run>>(client, `/runs?issueId=${i.id}`)
   const children = issues.filter((x) => x.parentId === i.id)
+  const assignedBot = actors.find((a) => a.id === i.assigneeId && a.type === 'bot')
   async function patch(changes: Partial<Issue>) {
     try {
       await client.patch(`/issues/${i.id}`, { version: i.version, ...changes })
@@ -240,6 +242,24 @@ function IssueBody({ issue: i }: { issue: Issue }) {
           </select>
         </label>
       </fieldset>
+      {assignedBot && (
+        <p className="w-small" data-testid="issue-bot-assignment">
+          {t(
+            '已指派给 Bot。未配置执行方式时，Bot 无法自动开工。',
+            'Assigned to a Bot. Without an execution configuration, it cannot start automatically.',
+          )}
+        </p>
+      )}
+      {client.version === 'v2' && assignedBot && (
+        <button
+          type="button"
+          data-testid="issue-bot-profile"
+          className="w-btn"
+          onClick={() => go({ view: 'bots', bot: assignedBot.id, botTab: 'overview', issue: '', record: '' })}
+        >
+          {t('查看 Bot 与执行状态', 'View Bot and execution status')}
+        </button>
+      )}
       <EditDescription issue={i} />
       <div className="w-row">
         <h3>
@@ -420,6 +440,7 @@ function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[]
       data: { sprintMove?: { from: string | null; to: string | null } }
       action: string
       actorId: string
+      managedActor?: string | null
       createdAt: string
     }>
   >(client, `/events?issueId=${i.id}`)
@@ -439,12 +460,9 @@ function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[]
     refresh()
   }
   async function download(r: RecordItem) {
-    const response = await fetch(`${product.api}/files/${r.id}`, {
-      headers: { 'X-Workspace-Id': client.workspace ?? '' },
-    })
-    if (!response.ok) throw Error(response.statusText)
+    const bytes = await client.download(r.id)
     const link = document.createElement('a')
-    link.href = URL.createObjectURL(await response.blob())
+    link.href = URL.createObjectURL(new Blob([bytes]))
     link.download = String(r.data.name)
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
@@ -488,7 +506,7 @@ function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[]
             <article key={r.id}>
               <div className="w-row">
                 <Avatar actor={actor} />
-                {actor?.name}
+                {r.managedActor ? `@${r.managedActor}` : actor?.name}
                 <span className="w-small">{new Date(r.createdAt).toLocaleString()}</span>
                 <button type="button" className="w-btn flat" onClick={() => to(r)}>
                   {t('回复', 'Reply')}
@@ -553,7 +571,8 @@ function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[]
         <Notice error={events.error} />
         {events.data?.items.map((r) => (
           <p key={r.id}>
-            {new Date(r.createdAt).toLocaleString()} · {actors.find((x) => x.id === r.actorId)?.name} · {r.action}
+            {new Date(r.createdAt).toLocaleString()} ·{' '}
+            {r.managedActor ? `@${r.managedActor}` : actors.find((x) => x.id === r.actorId)?.name} · {r.action}
             {r.data.sprintMove && (
               <>
                 {' '}

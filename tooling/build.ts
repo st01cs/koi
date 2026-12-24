@@ -5,6 +5,8 @@ await build({
       .map((name) => [name, `apps/${name}/index.ts`])
       .concat([
         ['migrate', 'tooling/migrate.ts'],
+        ['preflight', 'tooling/preflight.ts'],
+        ['bot-upgrade', 'tooling/bot-upgrade.ts'],
         ['backup', 'tooling/backup.ts'],
         ['sdk', 'packages/sdk/index.ts'],
       ]),

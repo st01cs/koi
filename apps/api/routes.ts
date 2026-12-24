@@ -24,7 +24,7 @@ const id = z.uuid()
 const states = ['Backlog', 'To Do', 'In Progress', 'In Review', 'Done', 'Canceled']
 const page = <T>(items: T[]) => ({ items, total: items.length })
 export const actorColumns = 'actor_id as id,name,type,role,status,capabilities,capacity'
-async function grant(c: Context, actorId: string) {
+export async function grant(c: Context, actorId: string) {
   const { scope, days } = z
     .object({ scope: z.enum(['read', 'write']).default('write'), days: z.int().min(1).max(365).default(90) })
     .parse(c.body)
@@ -67,10 +67,16 @@ function pagination(c: Context) {
       .parse(c.query.offset ?? 0),
   ]
 }
+// Read-only attribution is not membership or permission to assign work.
+function managedActor(table: 'records' | 'events', c: Context) {
+  return c.workspace.botModel
+    ? `,(select username from bots where actor_id=${table}.actor_id and kind<>'ordinary') as managed_actor`
+    : ''
+}
 async function records(c: Context, inbox = false) {
   const q = c.query
   const { rows } = await c.db.query(
-    `select *,count(*) over()::int as total from records where ($1::text is null or kind=$1) and ($2::uuid is null or issue_id=$2) and ($3::uuid is null or project_id=$3) and (kind<>'notification' or data->>'toId'=$4) and (kind not in ('memory','filter') or actor_id=$4::uuid or data->>'shared'='true') and ($5::text is null or data::text ilike '%'||$5||'%') order by id desc limit $6 offset $7`,
+    `select *${managedActor('records', c)},count(*) over()::int as total from records where ($1::text is null or kind=$1) and ($2::uuid is null or issue_id=$2) and ($3::uuid is null or project_id=$3) and (kind<>'notification' or data->>'toId'=$4) and (kind not in ('memory','filter') or actor_id=$4::uuid or data->>'shared'='true') and ($5::text is null or data::text ilike '%'||$5||'%') order by id desc limit $6 offset $7`,
     [inbox ? 'notification' : q.kind, q.issueId, q.projectId, c.actor.id, q.q, ...pagination(c)],
   )
   return { items: rows.map(camel), total: rows[0]?.total ?? 0 }
@@ -124,7 +130,8 @@ export function register(add: Register) {
     page(
       (
         await c.db.query(
-          `select ${actorColumns} from members where actor_id<>(select system_id from spaces where id=tenant()) order by created_at`,
+          `select ${actorColumns} from members where actor_id<>(select system_id from spaces where id=tenant()) and (not $1 or type='human' or actor_id in(select actor_id from bots where kind='ordinary')) order by created_at`,
+          [!!c.workspace.botModel],
         )
       ).rows,
     ),
@@ -141,6 +148,10 @@ export function register(add: Register) {
         )
       ).rows[0]
       if (!row) fail(404, 'USER_NOT_FOUND')
+      if (c.workspace.botModel)
+        await c.db.query(`insert into actor_handles(actor_id,username) values ($1,'user-'||left($1::uuid::text,12))`, [
+          row.id,
+        ])
       await c.event('member.added', null, { actorId: row.id })
       return row
     },
@@ -197,6 +208,18 @@ export function register(add: Register) {
         )
       ).rows[0]
       if (!actor) fail(404, 'ACTOR_NOT_FOUND')
+      if (c.workspace.botModel && actor.type !== 'human') fail(403, 'USE_BOT_LIFECYCLE')
+      if (
+        c.workspace.botModel &&
+        (actor.status !== 'active' || !['member', 'admin'].includes(actor.role)) &&
+        (
+          await c.db.query(
+            `select from bots b where b.kind='ordinary' and $1=any(maintainer_ids) and state<>'archived' and not exists(select from members m where m.actor_id=any(b.maintainer_ids) and m.type='human' and m.status='active' and m.role in ('member','admin'))`,
+            [actor.id],
+          )
+        ).rowCount
+      )
+        fail(409, 'LAST_MAINTAINER')
       if (actor.status === 'suspended' || ['none', 'viewer'].includes(actor.role)) {
         await c.db.query(
           `update runs set status='canceled',updated_at=now() where actor_id=$1 and status in ('running','suspended')`,
@@ -277,6 +300,16 @@ export function register(add: Register) {
     async (c) => {
       const { actorId, role } = z.object({ actorId: id, role: z.enum(['member', 'none']) }).parse(c.body)
       if (actorId === c.actor.id) fail(403, 'SELF_CHANGE')
+      if (
+        c.workspace.botModel &&
+        !(
+          await c.db.query(
+            `select from members where actor_id=$1 and (type='human' or (type='bot' and actor_id in(select actor_id from bots where kind='ordinary'))) and status='active'`,
+            [actorId],
+          )
+        ).rowCount
+      )
+        fail(422, 'INVALID_MEMBER')
       await project(c, c.params.id!)
       if (role === 'member')
         await c.db.query(`update members set project_only=true,role='member' where actor_id=$1 and role='none'`, [
@@ -486,7 +519,7 @@ export function register(add: Register) {
     page(
       (
         await c.db.query(
-          'select * from events where ($1::uuid is null or issue_id=$1) and seq>$2 order by seq ' +
+          `select *${managedActor('events', c)} from events where ($1::uuid is null or issue_id=$1) and seq>$2 order by seq ` +
             (c.query.after ? 'asc' : 'desc') +
             ' limit $3 offset $4',
           [c.query.issueId, c.query.after ?? 0, ...pagination(c)],

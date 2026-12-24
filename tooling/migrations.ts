@@ -1,0 +1,33 @@
+import { readFile } from 'node:fs/promises'
+export const legacyModules = [
+  'apps/api',
+  'modules/execution',
+  'modules/migration',
+  'modules/automation',
+  'apps/api/hardening',
+  'apps/api/identity',
+  'apps/api/documents',
+]
+export const migrations = [
+  ...legacyModules,
+  'apps/api/bot-foundation',
+  'apps/api/preflight',
+  'apps/api/bots',
+  'apps/api/bots/home',
+  'apps/api/bots/routing',
+  'apps/api/bots/delivery',
+  'apps/api/bots/dispatch',
+  'apps/api/bots/chat',
+  'apps/api/bots/memory',
+  'apps/api/bots/activity',
+  'apps/api/bots/lifecycle',
+  'modules/automation/permissions',
+]
+
+export const legacyFacts = () => readFile('apps/api/preflight/identity-facts.sql', 'utf8')
+export async function migrationSql(file: string) {
+  const sql = await readFile(file, 'utf8')
+  if (file !== 'apps/api/preflight/schema.sql') return sql
+  const facts = await legacyFacts()
+  return sql.replace('{{identity-facts.sql}}', () => facts)
+}

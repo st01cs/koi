@@ -47,11 +47,14 @@ export async function project(c: Context, projectId: string) {
   if (!(await c.db.query('select 1 from projects where id=$1', [projectId])).rowCount) fail(404, 'PROJECT_NOT_FOUND')
 }
 export async function member(c: Context, actorId: string, agent = false) {
-  const result = await c.db.query(`select type,role,capabilities from members where actor_id=$1 and status='active'`, [
-    actorId,
-  ])
+  const result = await c.db.query(
+    `select type,role,capabilities from members where actor_id=$1 and status='active'
+      and (not $2 or type='human' or actor_id in (select actor_id from bots where kind='ordinary' and state='active'))`,
+    [actorId, !!c.workspace.botModel],
+  )
   const m = result.rows[0]
-  if (!m || (agent && (m.type !== 'agent' || !['member', 'admin'].includes(m.role)))) fail(403, 'INELIGIBLE_ACTOR')
+  if (!m || (agent && (m.type !== (c.workspace.botModel ? 'bot' : 'agent') || !['member', 'admin'].includes(m.role))))
+    fail(403, 'INELIGIBLE_ACTOR')
   return m as { type: string; role: string; capabilities: string[] }
 }
 export async function unpaused(c: Context, projectId: string) {

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import { createContext, lazy, Suspense, useContext, useState, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useInfiniteQuery } from '@tanstack/react-query'
 import {
@@ -29,7 +29,7 @@ import {
   type Page,
   type RecordItem,
 } from '../../../packages/sdk/index.ts'
-import type { LocationState } from './model.ts'
+import type { LocationState, Member } from './model.ts'
 
 export type Lang = 'zh' | 'en'
 export const Language = createContext<Lang>('zh')
@@ -69,9 +69,11 @@ export function errorText(error: unknown) {
     ? `${error.message} · ${error.code}`
     : String(error instanceof Error ? error.message : error)
 }
-export function useAction() {
+export const Recovery = createContext<(() => void) | undefined>(undefined)
+const RecoveryHint = lazy(() => import('./bots/RecoveryHint.tsx'))
+export function useAction(message = errorText) {
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState('')
+    [error, setError] = useState<string | ClientError>('')
   async function run(task: () => Promise<void>) {
     if (busy) return
     setBusy(true)
@@ -79,7 +81,7 @@ export function useAction() {
     try {
       await task()
     } catch (e) {
-      setError(errorText(e))
+      setError(message === errorText && e instanceof ClientError ? e : message(e))
     } finally {
       setBusy(false)
     }
@@ -88,7 +90,17 @@ export function useAction() {
 }
 export function Notice({ error, retry }: { error: unknown; retry?: () => void }) {
   const t = useText()
+  const refresh = useContext(Recovery)
   if (!error) return null
+  if (refresh && error instanceof ClientError)
+    return (
+      <div role="alert" className="w-error w-row wrap">
+        {errorText(error)}
+        <Suspense fallback={null}>
+          <RecoveryHint error={error} refresh={retry ?? refresh} />
+        </Suspense>
+      </div>
+    )
   return (
     <div className="w-error" role="alert">
       {errorText(error)}{' '}
@@ -145,16 +157,21 @@ const colors = ['purple', 'blue', 'orange', 'green', 'pink', 'teal']
 export function tone(s: string) {
   return colors[Array.from(s).reduce((a, c) => a + c.charCodeAt(0), 0) % colors.length]
 }
+export function actorLabel(actor: Member) {
+  const name = actor.username ? `${actor.name} · @${actor.username}` : actor.name
+  if (actor.type === 'bot') return `${name} · Bot`
+  return name + (actor.type === 'agent' ? ' · Agent' : '')
+}
 export function Avatar({ actor, size = 23 }: { actor?: Actor | undefined; size?: number }) {
   const t = useText()
   return (
     <span
-      title={actor ? actor.name + (actor.type === 'agent' ? ' · Agent' : '') : t('未指派', 'Unassigned')}
+      title={actor ? actorLabel(actor) : t('未指派', 'Unassigned')}
       className={`w-avatar ${actor ? tone(actor.name) : 'unknown'} ${actor?.type}`}
       style={{ width: size, height: size, fontSize: size * 0.48 }}
     >
       {actor ? (
-        actor.type === 'agent' ? (
+        actor.type !== 'human' ? (
           <Bot size={size * 0.71} />
         ) : (
           actor.name.slice(0, 1).toUpperCase()
@@ -169,9 +186,12 @@ export function ActorOptions({ actors }: { actors: Actor[] }) {
   return (
     <>
       {actors.map((a) => (
-        <option key={a.id} value={a.id} disabled={a.status === 'suspended'}>
-          {a.name}
-          {a.type === 'agent' ? ' · Agent' : ''}
+        <option
+          key={a.id}
+          value={a.id}
+          disabled={a.status === 'suspended' || (a.type === 'bot' && a.role !== 'member')}
+        >
+          {actorLabel(a)}
         </option>
       ))}
     </>
@@ -264,13 +284,13 @@ export const split = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean)
 
-export function useIssues(client: Client, projectId: string | undefined, params = '') {
+export function useIssues(client: Client, scope: string | { assigneeId: string } | undefined, params = '') {
+  const filter = typeof scope === 'object' ? `assigneeId=${encodeURIComponent(scope.assigneeId)}` : `projectId=${scope}`
   return useInfiniteQuery({
-    queryKey: [client.workspace, 'issues', projectId, params],
+    queryKey: [client.workspace, 'issues', scope, params],
     initialPageParam: 0,
-    enabled: !!projectId,
-    queryFn: ({ pageParam }) =>
-      client.get<Page<Issue>>(`/issues?projectId=${projectId}&${params}&limit=500&offset=${pageParam}`),
+    enabled: !!scope,
+    queryFn: ({ pageParam }) => client.get<Page<Issue>>(`/issues?${filter}&${params}&limit=500&offset=${pageParam}`),
     getNextPageParam: (last, _pages, offset) =>
       last.items.length && last.total > offset + last.items.length ? offset + last.items.length : undefined,
   })

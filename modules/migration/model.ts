@@ -13,12 +13,25 @@ export const mapping = z
     identities: z.record(text, z.uuid()).default({}),
   })
   .strict()
-export type Mapping = z.infer<typeof mapping>
+export const botMapping = mapping
+  .extend({
+    identities: z.record(text, z.uuid().toLowerCase()).default({}),
+    draftBots: z.record(text, z.strictObject({ name: text.max(140), username: text })).optional(),
+  })
+  .refine(
+    ({ identities, draftBots }) => !Object.keys(draftBots ?? {}).some((id) => Object.hasOwn(identities, id)),
+    'Cannot map and create a Bot for the same Jira identity',
+  )
+export type Mapping = z.infer<typeof botMapping>
 export type Source = 'cloud' | 'dc'
-export type Options = { url: string; mapping: Mapping; statuses: string[] }
+export type Options = { url: string; mapping: Mapping; statuses: string[]; botModel?: boolean; draftIds?: string[] }
 export type Fields = Record<string, unknown>
-export type Origin = { id: string; name: string; actorId: string | null }
-export type Related = { kind: 'comment' | 'history' | 'worklog' | 'release' | 'sprint'; id: string; data: Fields }
+export type Origin = { id: string; name: string; actorId: string | null; draft?: true }
+export type Related = {
+  kind: 'comment' | 'history' | 'worklog' | 'release' | 'sprint'
+  id: string
+  data: Fields & { author?: Origin | null }
+}
 export type Attachment = {
   id: string
   name: string
@@ -168,6 +181,38 @@ function column(raw: string, config: Mapping) {
   const lower = name.toLowerCase()
   return get(aliases, lower) ?? (known.has(lower) ? lower : name)
 }
+function identity(options: Options, value: unknown, id?: unknown): Origin | null {
+  const user = object(value)
+  const ref = str(id) || str(user.accountId ?? user.key ?? user.name ?? value)
+  if (!ref) return null
+  const name = str(user.displayName ?? value) || ref
+  const displayOnly = typeof value === 'object' && !str(id) && !str(user.accountId ?? user.key ?? user.name)
+  if (options.botModel && (displayOnly || user.active === false || user.deleted === true))
+    return { id: ref, name, actorId: null }
+  const actorId = get(options.mapping.identities, ref) ?? null
+  if (
+    options.botModel &&
+    (Object.hasOwn(options.mapping.draftBots ?? {}, ref) || (actorId && options.draftIds?.includes(actorId)))
+  )
+    return { id: ref, name, actorId, draft: true }
+  return { id: ref, name, actorId }
+}
+
+export function origins(t: Ticket) {
+  return [t.reporter, t.assignee, ...t.records.map((r) => r.data.author), ...t.files.map((f) => f.author)].filter(
+    (o): o is Origin => !!o,
+  )
+}
+
+export function attributionConflict(previous: Ticket, next: Ticket) {
+  const confirmed = new Map(
+    origins(previous)
+      .filter((o) => o.actorId)
+      .map((o) => [o.id, o.actorId]),
+  )
+  return origins(next).some((o) => confirmed.has(o.id) && confirmed.get(o.id) !== o.actorId)
+}
+
 export function ticket(fields: Fields, options: Options): Ticket {
   const { mapping: config, statuses } = options
   const warnings: string[] = [],
@@ -175,13 +220,6 @@ export function ticket(fields: Fields, options: Options): Ticket {
     files: Attachment[] = []
   const key = str(fields.key),
     title = str(fields.title)
-  const identity = (value: unknown, id?: unknown): Origin | null => {
-    const user = object(value)
-    const ref = str(id) || str(user.accountId ?? user.key ?? user.name ?? value)
-    if (!ref) return null
-    const name = str(user.displayName ?? value) || ref
-    return { id: ref, name, actorId: get(config.identities, ref) ?? null }
-  }
   function date(v: unknown, field: string) {
     if (!v) {
       warnings.push(`${field}: missing`)
@@ -249,11 +287,11 @@ export function ticket(fields: Fields, options: Options): Ticket {
     const data = {
       body: body(raw).trim(),
       original: typeof raw === 'object' ? raw : undefined,
-      author: identity(parts?.[2] ?? comment.author),
+      author: identity(options, parts?.[2] ?? comment.author),
       created: date(parts?.[1] ?? comment.created, 'comment'),
     }
     if (!data.body) warnings.push('comment: missing or unsupported body')
-    const hash = digest(data),
+    const hash = digest(options.botModel ? { ...data, author: data.author?.id } : data),
       count = (comments.get(hash) ?? 0) + 1
     comments.set(hash, count)
     add('comment', str(comment.id) || `${hash}:${count}`, data)
@@ -292,7 +330,7 @@ export function ticket(fields: Fields, options: Options): Ticket {
       name: name.replace(/[\\/\p{Cc}]/gu, '_'),
       mime: str(file.mimeType) || 'application/octet-stream',
       size: typeof file.size === 'number' ? file.size : null,
-      author: identity(file.author),
+      author: identity(options, file.author),
       created: date(file.created, 'attachment'),
     })
   }
@@ -323,8 +361,8 @@ export function ticket(fields: Fields, options: Options): Ticket {
     blocks,
     created: date(fields.created, 'created'),
     updated: date(fields.updated, 'updated'),
-    reporter: identity(fields.reporter, fields.reporterid),
-    assignee: identity(fields.assignee, fields.assigneeid),
+    reporter: identity(options, fields.reporter, fields.reporterid),
+    assignee: identity(options, fields.assignee, fields.assigneeid),
     extra,
     records,
     files,
@@ -392,11 +430,13 @@ export function apiTicket(item: Fields, names: Fields, options: Options) {
     for (const record of list(values).map(object)) {
       const user = object(record.author),
         id = str(user.accountId ?? user.key ?? user.name)
-      const author = {
-        id,
-        name: str(user.displayName) || id,
-        actorId: get(options.mapping.identities, id) ?? null,
-      }
+      const author = options.botModel
+        ? identity(options, record.author)
+        : {
+            id,
+            name: str(user.displayName) || id,
+            actorId: get(options.mapping.identities, id) ?? null,
+          }
       const changes = list(record.items)
         .map(object)
         .filter((x) => x.field === 'status')

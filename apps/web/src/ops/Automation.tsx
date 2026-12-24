@@ -1,4 +1,6 @@
+import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { type AutomationAction, type AutomationSettings, automationAction } from '../../../../packages/sdk/index.ts'
 import { issueTypes, priorities } from '../model.ts'
 import {
   ActorOptions,
@@ -16,9 +18,10 @@ import {
 
 type Toggleable = { id: string; projectId: string; enabled: boolean }
 type Rule = Toggleable & {
+  archived?: boolean
   name: string
   trigger: string
-  action: string
+  action: AutomationAction
   value: string | null
   targetId: string | null
   version: number
@@ -43,6 +46,15 @@ type Attempt = {
   error: string | null
   eventId: string
 }
+type RuleAttempt = Attempt & {
+  ruleId: string
+  ruleName?: string | null
+  version: number
+  issueId: string
+  rootId: string
+  initiatorId: string
+  actorId: string | null
+}
 const triggers: Record<string, string> = {
   'issue.created': '创建工作项',
   'issue.assigned': '指派工作项',
@@ -56,19 +68,23 @@ const triggers: Record<string, string> = {
   'review.completed': '完成评审',
   'run.lost': '执行失联',
 }
-const actions: Record<string, string> = {
-  notify: '通知',
-  wake: '唤醒',
-  assign: '指派',
-  review: '请求评审',
-  comment: '添加评论',
-  priority: '修改优先级',
-  transition: '转换状态',
-  title: '修改标题',
+const actions: Record<AutomationAction, [string, string]> = {
+  notify: ['通知', 'Send notification'],
+  wake: ['唤醒', 'Wake Bot'],
+  assign: ['指派', 'Assign issue'],
+  review: ['请求评审', 'Request review'],
+  comment: ['添加评论', 'Add comment'],
+  priority: ['修改优先级', 'Change priority'],
+  transition: ['转换状态', 'Change status'],
+  title: ['修改标题', 'Change title'],
+}
+function useAutomationAdmin() {
+  const { admin, client, actor } = useOps()
+  return admin && (client.version === 'v1' || (actor.type === 'human' && actor.status === 'active'))
 }
 export function Automation() {
-  const { t, admin } = useOps()
-  if (!admin) return <Rules />
+  const { t, admin, client } = useOps()
+  if (client.version === 'v2' || !admin) return <Rules />
   return (
     <Tabs
       tabs={{
@@ -79,32 +95,152 @@ export function Automation() {
     />
   )
 }
-function Toggle({ item, base }: { item: Toggleable; base: string }) {
-  const { save, t, admin } = useOps()
+function Toggle({ item, base, blocked = false }: { item: Toggleable; base: string; blocked?: boolean }) {
+  const { save, t } = useOps()
+  const admin = useAutomationAdmin()
   return (
     <>
       <Badge value={item.enabled ? 'enabled' : 'disabled'} />
       {admin && (
-        <button type="button" onClick={() => void save(`${base}/${item.id}`, { enabled: !item.enabled }, 'PATCH')}>
+        <button
+          type="button"
+          disabled={blocked && !item.enabled}
+          onClick={() => void save(`${base}/${item.id}`, { enabled: !item.enabled }, 'PATCH')}
+        >
           {item.enabled ? t('禁用', 'Disable') : t('启用', 'Enable')}
         </button>
       )}
     </>
   )
 }
+function Permissions({ settings }: { settings: AutomationSettings }) {
+  const { t, project, save } = useOps()
+  const admin = useAutomationAdmin()
+  const { bot, projectId, version, allowed, projectAccess } = settings
+  return (
+    <section className="o-card o-stack" data-testid="automation-permissions">
+      <div className="o-row" data-testid="automation-actor">
+        <h2>{bot.name}</h2>
+        <span>@{bot.username}</span>
+        <Badge value={bot.role} />
+        <span>{t('平台管理的自动化 Bot', 'Platform-managed Automation Bot')}</span>
+      </div>
+      <p>
+        {t(
+          '规则由此 Bot 执行，不继承创建者或触发者的权限。只有人类空间管理员可以更改自动化设置。',
+          'Rules run as this Bot without inheriting permissions from the creator or initiator. Only human workspace admins can change automation settings.',
+        )}
+      </p>
+      <form
+        className="o-stack"
+        key={`${projectId}:${version}`}
+        onSubmit={(e) => {
+          const f = fields(e)
+          if (admin)
+            void save('/automation/permissions', {
+              projectId,
+              version,
+              allowed: f.getAll('allowed'),
+              reason: text(f, 'reason'),
+            })
+        }}
+      >
+        <fieldset disabled={!admin}>
+          <legend>
+            {project.key} · {t('允许的规则动作', 'Allowed rule actions')}
+          </legend>
+          <p>
+            {t(
+              '仅适用于本项目的规则。未勾选的动作将被拒绝，包括已启用规则中的动作。',
+              'These permissions apply only to rules in this project. Unchecked actions are denied, even for enabled rules.',
+            )}
+          </p>
+          {!projectAccess && (
+            <p className="o-alert">
+              {t(
+                '此 Bot 无法访问本项目，所有规则动作均被拒绝。',
+                'This Bot lacks project access. All rule actions are denied.',
+              )}
+            </p>
+          )}
+          <div className="o-rule-actions">
+            {automationAction.options.map((action) => (
+              <label key={action}>
+                <input
+                  type="checkbox"
+                  data-testid={`permission-${action}`}
+                  name="allowed"
+                  value={action}
+                  defaultChecked={allowed.includes(action)}
+                />
+                {t(...actions[action])}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        {admin && (
+          <div className="o-form">
+            <label>
+              {t('权限变更理由', 'Reason for permission change')}
+              <input data-testid="permission-reason" name="reason" required pattern=".*\S.*" maxLength={512} />
+            </label>
+            <button type="submit" className="o-primary" data-testid="permission-save">
+              {t('保存权限', 'Save permissions')}
+            </button>
+          </div>
+        )}
+      </form>
+    </section>
+  )
+}
 function Rules() {
-  const { t, admin, who, project, date, save } = useOps()
+  const { t, client, who, project, date, save } = useOps()
+  const admin = useAutomationAdmin()
+  const v2 = client.version === 'v2'
+  const path = `/automation/settings?projectId=${project.id}`
+  const settings = useQuery({ queryKey: [path], queryFn: () => client.get<AutomationSettings>(path), enabled: v2 })
+  const bot = settings.data?.bot
+  const allowed = !v2 ? automationAction.options : settings.data?.projectAccess ? settings.data.allowed : []
   const rules = useRows<Rule>('/automations')
-  const items = rules.items.filter((r) => r.projectId === project.id)
-  const history = useRows<Attempt & { ruleId: string; version: number; issueId: string; rootId: string }>(
-    '/automations/history',
+  const [editing, edit] = useState<Rule>()
+  const scoped = rules.items.filter((r) => r.projectId === project.id)
+  const items = scoped.filter((r) => !r.archived)
+  const archived = scoped.filter((r) => r.archived)
+  const history = useRows<RuleAttempt>(
+    v2 ? `/automations/history?projectId=${project.id}` : '/automations/history',
     true,
   )
   const controls = useRows<{ projectId: string | null; paused: boolean; reason: string }>('/automation/control', true)
-  const attempts = history.items.filter((h) => items.some((i) => i.id === h.ruleId))
+  const workspacePaused = controls.items.some((c) => c.projectId === null && c.paused)
+  const projectPaused = controls.items.some((c) => c.projectId === project.id && c.paused)
+  const attempts = v2 ? history.items : history.items.filter((h) => items.some((i) => i.id === h.ruleId))
+  function identity(id: string | null) {
+    if (!id) return t('未记录', 'Not recorded')
+    return id === bot?.id ? `${bot.name} @${bot.username}` : who(id)
+  }
   return (
     <>
+      {v2 && (
+        <Results query={settings} empty={false}>
+          {settings.data && <Permissions settings={settings.data} />}
+        </Results>
+      )}
       <Results query={controls} empty={false}>
+        {v2 && (
+          <div>
+            <div className="o-row" data-testid="automation-effective">
+              <h2>{t('当前项目自动化', 'Project automation')}</h2>
+              <Badge value={workspacePaused || projectPaused ? 'paused' : 'active'} />
+              {workspacePaused && t('工作空间暂停优先于项目设置', 'Workspace pause overrides project settings')}
+            </div>
+            <p>
+              {t(
+                '暂停同时影响规则和已有的计划活动。恢复后可能补处理暂停期间的事件。',
+                'Pausing affects rules and existing scheduled activities. Unprocessed events may run when automation resumes.',
+              )}
+            </p>
+          </div>
+        )}
         <div className="o-grid">
           {[project.id, null].map((id) => {
             const current = controls.items.find((c) => c.projectId === id)
@@ -113,7 +249,11 @@ function Rules() {
               <div key={id ?? 'all'} className="o-card">
                 <div className="o-row">
                   <strong>{target}</strong>
-                  <Badge value={current?.paused ? 'paused' : 'active'} />
+                  {v2 && !current?.paused ? (
+                    <Badge value="active" label={t('未暂停', 'Not paused')} />
+                  ) : (
+                    <Badge value={current?.paused ? 'paused' : 'active'} />
+                  )}
                   <span className="o-grow" />
                   {admin && (
                     <ReasonButton
@@ -132,39 +272,78 @@ function Rules() {
           })}
         </div>
       </Results>
-      {admin && <RuleForm />}
+      {admin && (
+        <RuleForm key={editing?.id ?? 'create'} allowed={allowed} editing={editing} close={() => edit(undefined)} />
+      )}
       <h2>{t('项目规则', 'Project rules')}</h2>
       <Results query={rules} empty={!items.length}>
         {items.map((r) => (
           <div key={r.id} className="o-card">
             <div className="o-row">
               <strong>{r.name}</strong> v{r.version} <span className="o-grow" />
-              <Toggle item={r} base="/automations" />
+              {settings.data && !allowed.includes(r.action) && (
+                <Badge value="blocked" label={t('动作未授权', 'Action denied')} />
+              )}
+              {v2 && admin && (
+                <>
+                  <button type="button" disabled={!!editing || !allowed.includes(r.action)} onClick={() => edit(r)}>
+                    {t('编辑', 'Edit')}
+                  </button>
+                  <ReasonButton
+                    path={`/automations/${r.id}/archive`}
+                    target={r.name}
+                    label={t('归档规则', 'Archive rule')}
+                    body={{ version: r.version }}
+                  />
+                </>
+              )}
+              <Toggle item={r} base="/automations" blocked={!allowed.includes(r.action)} />
             </div>
             <p>
               {t(triggers[r.trigger] ?? r.trigger, r.trigger)} · {Object.values(r.condition).join(', ')} →{' '}
-              {t(actions[r.action] ?? r.action, r.action)} · {r.targetId ? who(r.targetId) : r.value}
+              {t(actions[r.action][0], v2 ? actions[r.action][1] : r.action)} · {r.targetId ? who(r.targetId) : r.value}
             </p>
           </div>
         ))}
       </Results>
+      {archived.length > 0 && (
+        <details>
+          <summary>
+            {t('已归档规则', 'Archived rules')} · {archived.length}
+          </summary>
+          {archived.map((r) => (
+            <p key={r.id}>
+              {r.name} · v{r.version}
+            </p>
+          ))}
+        </details>
+      )}
       <h2>{t('执行历史', 'Rule history')}</h2>
       <Results query={history} empty={!attempts.length}>
         {attempts.map((h) => {
-          const rule = items.find((r) => r.id === h.ruleId)
-          if (!rule) return null
+          const rule = scoped.find((r) => r.id === h.ruleId)
           return (
             <div key={h.id} className="o-line">
               <div className="o-row">
-                <strong>{rule.name}</strong> v{h.version} <IssueLink id={h.issueId} />
+                <strong>{h.ruleName ?? rule?.name ?? h.ruleId}</strong> v{h.version} <IssueLink id={h.issueId} />
                 <Badge value={h.status} />
                 {date(h.createdAt)} · ×{h.attempts} {h.error}
-                {admin && h.status === 'failed' && rule.enabled && h.version === rule.version && (
-                  <button type="button" onClick={() => void save(`/automations/history/${h.id}/retry`, {})}>
+                {admin && h.status === 'failed' && rule?.enabled && h.version === rule.version && (
+                  <button
+                    type="button"
+                    disabled={!allowed.includes(rule.action)}
+                    onClick={() => void save(`/automations/history/${h.id}/retry`, {})}
+                  >
                     {t('重试', 'Retry')}
                   </button>
                 )}
               </div>
+              {v2 && (
+                <p>
+                  {t('触发者', 'Initiator')} · {identity(h.initiatorId)} · {t('执行者', 'Actor')} ·{' '}
+                  {identity(h.actorId)}
+                </p>
+              )}
               <p>
                 {t('根事件', 'Root event')} {h.rootId} · {h.eventId}
               </p>
@@ -175,9 +354,20 @@ function Rules() {
     </>
   )
 }
-function RuleForm() {
-  const { t, save, project } = useOps()
-  const [action, setAction] = useState('notify')
+function RuleForm({
+  allowed,
+  editing,
+  close,
+}: {
+  allowed: AutomationAction[]
+  editing: Rule | undefined
+  close: () => void
+}) {
+  const { t, save, project, client } = useOps()
+  const [selected, setAction] = useState<AutomationAction | undefined>(editing?.action)
+  const action = selected ?? allowed[0]
+  if (!action) return null
+  const existing = editing?.action === action ? editing : undefined
   const target = ['notify', 'wake', 'assign', 'review'].includes(action)
   const options = action === 'priority' ? priorities : action === 'transition' ? project.statuses : null
   return (
@@ -190,28 +380,31 @@ function RuleForm() {
           ['type', 'status', 'priority'].filter((k) => text(f, k)).map((k) => [k, text(f, k)]),
         )
         if (
-          await save('/automations', {
+          await save(editing ? `/automations/${editing.id}/revise` : '/automations', {
             name: text(f, 'name'),
-            projectId: project.id,
+            ...(editing ? { version: editing.version } : { projectId: project.id }),
             trigger: text(f, 'trigger'),
             action,
             condition,
-            ...(target ? { targetId: text(f, 'targetId') } : { value: text(f, 'value') }),
+            ...(target
+              ? { targetId: text(f, 'targetId'), value: existing?.value ?? undefined }
+              : { value: text(f, 'value') }),
           })
         ) {
+          if (editing) return close()
           form.reset()
-          setAction('notify')
+          setAction(undefined)
         }
       }}
     >
       <div className="o-form">
         <label>
           {t('规则名称', 'Rule name')}
-          <input data-testid="rule-name" name="name" required />
+          <input data-testid="rule-name" name="name" defaultValue={editing?.name} required />
         </label>
         <label>
           {t('触发事件', 'Trigger')}
-          <select data-testid="rule-trigger" name="trigger">
+          <select data-testid="rule-trigger" name="trigger" defaultValue={editing?.trigger}>
             {Object.entries(triggers).map(([v, s]) => (
               <option key={v} value={v}>
                 {t(s, v)}
@@ -221,10 +414,14 @@ function RuleForm() {
         </label>
         <label>
           {t('动作', 'Action')}
-          <select data-testid="rule-action" value={action} onChange={(e) => setAction(e.target.value)}>
-            {Object.entries(actions).map(([v, s]) => (
-              <option key={v} value={v}>
-                {t(s, v)}
+          <select
+            data-testid="rule-action"
+            value={action}
+            onChange={(e) => setAction(automationAction.parse(e.target.value))}
+          >
+            {automationAction.options.map((v) => (
+              <option key={v} value={v} disabled={!allowed.includes(v)}>
+                {t(actions[v][0], client.version === 'v2' ? actions[v][1] : v)}
               </option>
             ))}
           </select>
@@ -232,7 +429,8 @@ function RuleForm() {
         {target ? (
           <label>
             {t('目标参与者', 'Recipient')}
-            <select name="targetId" required>
+            <select name="targetId" key={action} defaultValue={existing?.targetId ?? ''} required>
+              {client.version === 'v2' && <option value="">{t('选择参与者', 'Select recipient')}</option>}
               <ActorOptions agents={action === 'wake'} />
             </select>
           </label>
@@ -240,19 +438,36 @@ function RuleForm() {
           <label htmlFor="rule-value">
             {t('新值', 'Value')}
             {options ? (
-              <select id="rule-value" name="value" key={action}>
+              <select id="rule-value" name="value" defaultValue={existing?.value ?? undefined} key={action}>
                 {options.map((v) => (
                   <option key={v}>{v}</option>
                 ))}
               </select>
             ) : (
-              <input id="rule-value" name="value" required maxLength={1000} />
+              <input
+                id="rule-value"
+                name="value"
+                defaultValue={existing?.value ?? undefined}
+                key={action}
+                required
+                maxLength={1000}
+              />
             )}
           </label>
         )}
-        <button type="submit" className="o-primary" data-testid="rule-create">
-          {t('创建规则', 'Create rule')}
+        <button
+          type="submit"
+          className="o-primary"
+          disabled={!allowed.includes(action)}
+          data-testid={editing ? 'rule-save' : 'rule-create'}
+        >
+          {editing ? t('保存修改', 'Save changes') : t('创建规则', 'Create rule')}
         </button>
+        {editing && (
+          <button type="button" onClick={close}>
+            {t('取消编辑', 'Cancel edit')}
+          </button>
+        )}
       </div>
       <details>
         <summary>{t('限定触发条件', 'Limit by issue fields')}</summary>
@@ -266,7 +481,7 @@ function RuleForm() {
           ).map(([key, title, values]) => (
             <label key={key}>
               {title}
-              <select name={key}>
+              <select name={key} defaultValue={editing?.condition[key] ?? ''}>
                 <option value="">{t('不限', 'Any')}</option>
                 {values.map((v) => (
                   <option key={v}>{v}</option>

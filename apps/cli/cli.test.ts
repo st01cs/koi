@@ -35,6 +35,24 @@ api.patch('/api/v1/issues/:ref', async (req, reply) => {
 })
 api.post('/api/v1/imports', async (req) => req.body)
 api.post('/api/v1/imports/:id/confirm', async () => ({ status: 'running' }))
+const botId = '95d68798-7b6e-4769-ac53-0ffc05e04771'
+api.get('/api/v2/capabilities', async () => ({
+  apiVersion: 'v2',
+  identityModel: 'bot',
+  stage: 'live',
+  capabilities: ['bots', 'upgrade-preview'],
+  legacyWrites: true,
+}))
+api.get('/api/v2/projects', async () => ({ items: [] }))
+api.all('/api/v2/*', async (req) => ({
+  path: req.url,
+  method: req.method,
+  input: req.body,
+  key: req.headers['idempotency-key'],
+  version: req.headers['x-koi-api-version'],
+  model: req.headers['x-koi-identity-model'],
+  workspace: req.headers['x-workspace-id'],
+}))
 beforeAll(async () => {
   url = await api.listen({ host: '127.0.0.1', port: 0 })
 })
@@ -132,4 +150,58 @@ test('CSV import previews a local file and needs explicit confirmation', async (
   ])
   expect(JSON.parse(preview.stdout)).toEqual({ projectId: 'p', source: 'dc', csv, mode: 'csv' })
   expect(JSON.parse((await run(['import', 'confirm', 'job', '--json'])).stdout)).toEqual({ status: 'running' })
+})
+
+test('Bot commands always use v2 and keep targets and idempotency keys out of the body', async () => {
+  const invoke = async (...args: string[]) => JSON.parse((await run(['bot', ...args, '--json'])).stdout)
+  const base = { version: 'v2', model: 'bot', workspace: 'ws' }
+  expect(await invoke('list')).toEqual({ ...base, method: 'GET', path: '/api/v2/bots' })
+  expect(await invoke('get', botId)).toEqual({ ...base, method: 'GET', path: `/api/v2/bots/${botId}` })
+  expect(await invoke('create', '--name', 'Atlas', '--username', 'atlas', '--state', 'draft')).toEqual({
+    ...base,
+    method: 'POST',
+    path: '/api/v2/bots',
+    input: { name: 'Atlas', username: 'atlas', state: 'draft' },
+  })
+  expect(await invoke('update', botId, '--version', '2', '--state', 'active', '--idempotency-key', 'edit')).toEqual({
+    ...base,
+    method: 'PATCH',
+    path: `/api/v2/bots/${botId}`,
+    key: 'edit',
+    input: { version: 2, state: 'active' },
+  })
+  expect(await invoke('token', '--bot-id', botId, '--days', '7', '--scope', 'read')).toEqual({
+    ...base,
+    method: 'POST',
+    path: `/api/v2/bots/${botId}/token`,
+    input: { days: 7, scope: 'read' },
+  })
+  expect(await invoke('revoke', botId)).toEqual({
+    ...base,
+    method: 'DELETE',
+    path: `/api/v2/bots/${botId}/token`,
+    input: {},
+  })
+  const result = await run(['--v2', 'discover', '--operation', 'bot_update', '--json'])
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    tier: 'cli',
+    capabilities: { apiVersion: 'v2' },
+    inputSchema: { required: ['botId', 'version'] },
+  })
+})
+
+test('issue assignment, claim and action discovery opt into v2 without translating legacy credentials', async () => {
+  const edit = await run(['--v2', 'issue', 'update', 'A-1', '--assignee-id', botId, '--version', '3', '--json'])
+  expect(JSON.parse(edit.stdout)).toMatchObject({
+    method: 'PATCH',
+    path: '/api/v2/issues/A-1',
+    input: { version: 3, assigneeId: botId },
+  })
+  const claim = await run(['issue', 'claim', 'A-1', '--json', '--idempotency-key', 'mine'], { KOI_API_VERSION: 'v2' })
+  expect(JSON.parse(claim.stdout)).toMatchObject({ method: 'POST', path: '/api/v2/issues/A-1/claim', key: 'mine' })
+  const actions = await run(['issue', 'actions', 'A-1', '--v2', '--json'])
+  expect(JSON.parse(actions.stdout)).toMatchObject({ method: 'GET', path: '/api/v2/issues/A-1/actions' })
+  const legacy = await run(['agent', 'create', '--name', 'Atlas', '--v2', '--json'])
+  expect(JSON.parse(legacy.stderr)).toMatchObject({ error: { code: 'API_VERSION_UNSUPPORTED' } })
+  expect((await run(['issue', 'get', 'A-1'], { KOI_API_VERSION: 'v3' })).code).toBe(2)
 })

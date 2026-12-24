@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { fail, project, type Context, type Register } from '../../apps/api/core.ts'
+import { confirmAttribution, targets } from './attribution.ts'
 import { baseUrl, reader, seal, search } from './jira.ts'
-import { csvTickets, digest, ImportError, mapping, type Ticket } from './model.ts'
+import { botMapping, csvTickets, digest, ImportError, mapping, type Ticket } from './model.ts'
 import { batch, type Job } from './worker.ts'
 
 const credentials = z.object({ token: z.string().regex(/^[\x21-\x7e]{1,4096}$/), email: z.email().optional() })
@@ -20,12 +21,16 @@ const input = z.object({
     .optional(),
   mapping: mapping.prefault({}),
 })
+const botInput = input.extend({ mapping: botMapping.prefault({}) })
 function encrypt(c: Context, job: Job) {
   const parsed = credentials.safeParse(c.body)
   if (!parsed.success || (job.source === 'cloud' && !parsed.data.email)) fail(422, 'JIRA_CREDENTIALS_REQUIRED')
   return seal(`${c.workspace.id}:${job.id}:${job.origin}`, parsed.data.token, parsed.data.email)
 }
-const summary = `select j.id,j.project_id "projectId",j.source,j.mode,j.status,j.phase,j.error,j.created_at "createdAt",j.updated_at "updatedAt",j.enabled_at "enabledAt",j.options->>'url' url,j.options->>'projectKey' "projectKey",stats.*
+const summary = (
+  attribution = false,
+) => `select j.id,j.project_id "projectId",j.source,j.mode,j.status,j.phase,j.error,j.created_at "createdAt",j.updated_at "updatedAt",j.enabled_at "enabledAt",j.options->>'url' url,j.options->>'projectKey' "projectKey",stats.*
+ ${attribution ? `,j.options->'mapping'->'identities' identities,j.options->'mapping'->'draftBots' "draftBots"` : ''}
  from jira_jobs j join projects p on j.project_id=p.id cross join lateral (
  select count(*)::int total,count(*) filter(where status in ('created','updated','skipped','conflict','failed'))::int processed,
  count(*) filter(where status='created')::int created,count(*) filter(where status='updated')::int updated,
@@ -33,7 +38,7 @@ const summary = `select j.id,j.project_id "projectId",j.source,j.mode,j.status,j
  count(*) filter(where status='conflict')::int conflicts,count(*) filter(where cardinality(warnings)>0)::int warnings
  from jira_rows where job_id=j.id) stats`
 async function report(c: Context, id: string) {
-  const job = (await c.db.query(summary + ' where j.id=$1', [id])).rows[0]
+  const job = (await c.db.query(summary(c.workspace.botModel === true) + ' where j.id=$1', [id])).rows[0]
   if (!job) fail(404, 'IMPORT_NOT_FOUND')
   const offset = z.coerce
       .number()
@@ -109,19 +114,20 @@ async function preview(c: Context, job: Job) {
   ])
 }
 async function start(c: Context) {
-  const data = input.parse(c.body),
+  const botModel = c.workspace.botModel === true
+  const data = (botModel ? botInput : input).parse(c.body),
     p = await project(c, data.projectId)
   const url = data.url ? baseUrl(data.url) : ''
   if (data.mode === 'api' && (!url || !data.projectKey)) fail(422, 'JIRA_URL_AND_PROJECT_REQUIRED')
   if (data.mode === 'csv' && !data.csv) fail(422, 'CSV_REQUIRED')
-  const options = { url, mapping: data.mapping, statuses: p.statuses, projectKey: data.projectKey ?? '' }
-  const ids = [...new Set(Object.values(data.mapping.identities))]
-  if (
-    ids.length &&
-    (await c.db.query(`select actor_id from members where actor_id=any($1) and status='active'`, [ids])).rowCount !==
-      ids.length
-  )
-    fail(422, 'INVALID_IMPORT_IDENTITY')
+  const draftIds = await targets(c, data.mapping)
+  const options = {
+    url,
+    mapping: data.mapping,
+    statuses: p.statuses,
+    projectKey: data.projectKey ?? '',
+    ...(botModel ? { botModel, draftIds } : {}),
+  }
   const job = (
     await c.db.query<Job>(
       `insert into jira_jobs(project_id,actor_id,source,mode,origin,options,status,phase)
@@ -161,6 +167,7 @@ async function control(c: Context, action: string) {
     phase = job.phase,
     credential = job.credential
   if (action === 'confirm' && status === 'preview') {
+    if (c.workspace.botModel === true) await confirmAttribution(c, job)
     status = 'running'
     phase = 'write'
   } else if (action === 'pause' && ['reading', 'running'].includes(status)) status = 'paused'
@@ -191,7 +198,7 @@ async function control(c: Context, action: string) {
 }
 export function register(add: Register) {
   const safe = (run: (c: Context) => Promise<unknown>) => async (c: Context) => {
-    if (!c.admin) fail(403, 'ADMIN_REQUIRED')
+    if (!c.admin || (c.workspace.botModel === true && c.actor.type !== 'human')) fail(403, 'ADMIN_REQUIRED')
     try {
       return await run(c)
     } catch (e) {
@@ -206,7 +213,7 @@ export function register(add: Register) {
     safe(async (c) => {
       const projectId = z.uuid().optional().parse(c.query.projectId)
       const { rows } = await c.db.query(
-        summary + ' where ($1::uuid is null or j.project_id=$1) order by j.created_at desc',
+        summary() + ' where ($1::uuid is null or j.project_id=$1) order by j.created_at desc',
         [projectId],
       )
       return { items: rows, total: rows.length }
@@ -242,20 +249,27 @@ export function register(add: Register) {
 
 export async function tick(c: Context) {
   const { db } = c
-  if (!c.admin) return
+  const botModel = c.workspace.botModel === true
+  if (!c.admin || (botModel && c.actor.type !== 'human')) return
   const job = (
-    await db.query<Job>(`select j.* from jira_jobs j join projects p on p.id=j.project_id
-    where j.status in ('reading','running') and j.available_at<=now() order by j.updated_at,j.id limit 1 for update of j skip locked`)
+    await db.query<Job>(
+      `select j.* from jira_jobs j join projects p on p.id=j.project_id
+    where j.status in ('reading','running') and j.available_at<=now() ${botModel ? 'and j.actor_id=$1' : ''}
+    order by j.updated_at,j.id limit 1 for update of j skip locked`,
+      botModel ? [c.actor.id] : [],
+    )
   ).rows[0]
   if (!job) return
   const previous = c.migrating
   await db.query('savepoint migration_batch')
   try {
     const allowed = await db.query(
-      `select from members where actor_id=$1 and status='active' and role='admin' and not exists(select from project_roles where actor_id=$1 and project_id=$2 and role='none') for share`,
+      `select from members where actor_id=$1 and status='active' and role='admin' ${botModel ? "and type='human'" : ''}
+       and not exists(select from project_roles where actor_id=$1 and project_id=$2 and role='none') for share`,
       [job.actor_id, job.project_id],
     )
     if (!allowed.rowCount) throw new ImportError('Import administrator access revoked')
+    if (botModel && !job.options.botModel) throw new ImportError('A new v2 import preview is required')
     const read =
       job.mode === 'api'
         ? reader(job.options.url, `${c.workspace.id}:${job.id}:${job.origin}`, job.credential ?? '')
@@ -271,7 +285,7 @@ export async function tick(c: Context) {
       const done = await batch(c, job, read)
       c.migrating = previous
       if (done) {
-        const totals = (await db.query(summary + ' where j.id=$1', [job.id])).rows[0]
+        const totals = (await db.query(summary() + ' where j.id=$1', [job.id])).rows[0]
         await c.event('import.completed', null, {
           projectId: job.project_id,
           jobId: job.id,

@@ -1,14 +1,30 @@
 # 产品定位
 
-面向人类与 Agent 共同工作的软件研发团队，复用 Jira 的核心项目管理概念，不追求逐项复制功能或界面。协作模型也应适用于独立开发者带多个 Agent、以 Agent 为主的团队，以及非研发工作。
+面向人类与 Bot 共同工作的团队，复用 Jira 的核心项目管理概念。人类和 Bot 平等承担业务责任，Agent 代表所属 Bot 执行工作。
+
+**首版设计变更（Q202–Q360）**：以下是已确认的目标设计，不是当前产品能力。旧代码、历史 ADR 与旧验收记录中的 Agent 可能指业务主体；新模型分别追踪承担责任的 Bot 与实际执行的 Agent。
+
+## Bot 设计索引
+
+| 轮次 | 需求 | 设计与验收增量 |
+| --- | --- | --- |
+| 1 | Q202–Q210 | [身份与业务责任](bots.md) |
+| 2 | Q211–Q223 | [Bot Home 文件与多端同步](bot-home.md) |
+| 3 | Q224–Q239 | [人格、记忆、技能与上下文](bot-memory.md) |
+| 4 | Q240–Q257 | [执行路由与接续](bot-execution.md) |
+| 5 | Q258–Q275 | [生命周期与自主活动](bot-lifecycle.md) |
+| 6 | Q276–Q294 | [会话、消息与代办](bot-communication.md) |
+| 7 | Q295–Q314 | [运行端与执行安全](bot-runtime.md) |
+| 8 | Q315–Q337 | [四入口体验](bot-interfaces.md) |
+| 9 | Q338–Q360 | [升级与兼容](bot-migration.md) · [实施切片](roadmap/implementation-plan.md#bot-重构切片) · [专项验收](prd/bot-acceptance.md) |
 
 ## 核心场景
 
-人类提出一个需求后，Agent 可以拆分工作、分配给人类或其他 Agent、提交成果并接受评审。人类和 Agent 可以互相安排和评审工作；当权限与工作流允许时，项目可以在没有额外人工干预的情况下推进。
+人类和 Bot 都可以按授权拆分、分配、承担和评审工作。Atlas 接受一件工作后，即使换用另一个 Agent 接续，负责人仍是 Atlas。只有交给其他参与者才改变责任归属。
 
 ## 首版交付基线
 
-第十二轮已确认首版范围与交付顺序。以下文档分别回答做什么、如何验收、何时交付及从哪里开始。领域专题包含后续能力，不能替代首版范围表。
+首版基线包含第十二轮的既有要求和 Q202–Q360 的 Bot 变更。以下文档分别回答做什么、如何验收、何时交付及从哪里开始。领域专题包含后续能力，不能替代首版范围表。
 
 - [MVP 产品需求、入口矩阵和延期范围](prd/MVP.md)
 - [发布验收标准与性能门槛](prd/acceptance-criteria.md)
@@ -23,7 +39,7 @@
 
 以上是两项跨领域硬性要求，完整清单及验收范围见 [MVP 产品需求](prd/MVP.md)。
 
-## 首要 Agent 验收路径
+## 首要 Bot 验收路径
 
 [CLI、MCP 与公开 API](client-interfaces.md) 均须能独立完成从工作发现、认领、执行、阻塞恢复到提交与请求评审的协作流程，并支持跨入口接续，不依赖 Web。
 
@@ -31,7 +47,7 @@
 
 - 开工前：发现合适的工作，了解上下文与依赖，认领时避免重复劳动。
 - 执行中：通过事件感知变化，遇阻时求助，必要时将未完成的工作交接给另一名参与者。
-- 交付时：提交可核验的证据，由人类或 Agent 评审。
+- 交付时：提交可核验的证据，由独立的人类或 Bot 评审。
 
 这些能力同时面向两类参与者。术语见 [领域术语表](../GLOSSARY.md)。
 
@@ -41,8 +57,11 @@
 
 [协作规则](collaboration.md) · [身份、认证与授权](identity-and-access.md)
 
-- [ADR-0001：人类与 Agent 共享参与者模型，权限不由类型决定](adr/0001-actor-parity.md)
-- [ADR-0005：全局参与者身份与空间成员关系分离](adr/0005-global-actor-local-membership.md)
+- [ADR-0035：旧 Agent 按空间拆分，以映射保留历史责任](adr/0035-bot-identity-migration.md)
+- [ADR-0028：Bot Home 由 koi 托管，执行端按授权取得工作副本](adr/0028-bot-home.md)
+- [ADR-0027：人类和 Bot 承担业务责任，Agent 代表 Bot 执行](adr/0027-bot-assignment.md)
+- [ADR-0001（软件主体已由 ADR-0027 修订）：人类与 Agent 共享参与者模型，权限不由类型决定](adr/0001-actor-parity.md)
+- [ADR-0005（全局身份仅保留给人类）：全局参与者身份与空间成员关系分离](adr/0005-global-actor-local-membership.md)
 - [ADR-0015：执行权限受多层范围限制，不随指派传递](adr/0015-execution-access.md)
 
 ### 工作项与工作流
@@ -59,15 +78,22 @@
 
 - [ADR-0002：平台负责协作和调度，外部环境负责运行 Agent](adr/0002-external-execution.md)
 - [ADR-0009：协作协议不绑定特定客户端或常驻运行端](adr/0009-portable-agent-protocol.md)
+- [ADR-0033：设备配对与 Bot 业务授权分离](adr/0033-runner-authorization.md)
+- [ADR-0030：分离 Bot 的责任、Agent 的选择与单次执行权](adr/0030-bot-execution-routing.md)
+- [ADR-0029：Bot 的人格和记忆跨引擎延续，执行上下文按需授权组装](adr/0029-bot-context.md)
 - [ADR-0010：工作记忆归工作项，而非某次会话](adr/0010-issue-owned-memory.md)
 - [ADR-0011：评审默认针对具体提交，而非工作项本身](adr/0011-versioned-submissions.md)
 - [ADR-0016：分别报告平台撤权与外部执行状态](adr/0016-external-enforcement.md)
 
 ### 通信与自动化
 
+- [ADR-0032：Bot 受托代办与独立履职使用不同的授权依据](adr/0032-bot-authority.md)
+- [ADR-0031：Bot 持续存在，不靠常驻模型进程维持身份](adr/0031-bot-activities.md)
+
 [事件、讨论与收件箱](events-and-communication.md) · [唤醒与自动化](automation.md)
 
-- [ADR-0012：自动化规则以独立受限的 Agent 身份执行](adr/0012-automation-identity.md)
+- [ADR-0036：自动化 Bot 与技术服务主体分离](adr/0036-system-principal.md)
+- [ADR-0034：声明式规则由平台管理的自动化 Bot 执行](adr/0034-automation-bot.md)（取代旧模型的 [ADR-0012](adr/0012-automation-identity.md)）
 - [ADR-0013：审计日志独立于事件和活动历史](adr/0013-independent-audit-log.md)
 
 ### 规划与度量
@@ -88,6 +114,7 @@
 
 [Web 界面与人类协作体验](web-experience.md) · [CLI、MCP 与公开 API](client-interfaces.md)
 
+- [ADR-0037：用 v2 切换身份契约，不兼容旧 Agent 写入](adr/0037-bot-contract-v2.md)
 - [ADR-0003：以 API 为先，核心操作不依赖 Web 界面](adr/0003-api-first.md)
 - [ADR-0004：优先交付自托管，领域模型兼容 SaaS](adr/0004-self-hosted-first.md)
 - [ADR-0020：高风险操作的确认由服务端校验](adr/0020-server-side-confirmation.md)

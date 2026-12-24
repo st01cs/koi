@@ -1,3 +1,4 @@
+import { idempotencyKey } from './idempotency.ts'
 import { useEffect, useRef, useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Bot, ChartColumn, Copy, Inbox as InboxIcon, RefreshCw, Settings2, Workflow, Activity, X } from 'lucide-react'
@@ -20,15 +21,17 @@ export default function Ops(props: OpsProps) {
 function Panel(props: OpsProps) {
   const { client, project, actor, lang, page, actors } = props
   const t = (zh: string, en: string) => (lang === 'zh' ? zh : en)
+  const settings = client.version === 'v2' ? t('空间设置', 'Workspace settings') : t('设置', 'Settings')
   const pages = {
     agents: [Bot, t('Agent 运维', 'Agents'), Agents],
     runs: [Activity, t('执行记录', 'Runs'), Runs],
-    settings: [Settings2, t('设置', 'Settings'), Settings],
+    settings: [Settings2, settings, Settings],
     inbox: [InboxIcon, t('收件箱', 'Inbox'), Inbox],
     automation: [Workflow, t('自动化与集成', 'Automation & integrations'), Automation],
     reports: [ChartColumn, t('项目报表', 'Project reports'), Reports],
-  } as const satisfies Record<OpsProps['page'], readonly [typeof Bot, string, () => React.ReactNode]>
-  const [Icon, title, Section] = pages[page]
+  } as const satisfies Record<OpsProps['page'], readonly [typeof Bot, string, React.ComponentType]>
+  const automation = client.version === 'v2' && page === 'automation'
+  const [Icon, title, Section] = pages[automation ? 'settings' : page]
   const [queries] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0, gcTime: 0 } } }),
   )
@@ -53,7 +56,7 @@ function Panel(props: OpsProps) {
   const save: OpsContext['save'] = async (path, body, method = 'POST') => {
     if (pending.current?.busy) return false
     const input = JSON.stringify([method, path, body])
-    const key = pending.current?.input === input ? pending.current.key : crypto.randomUUID()
+    const key = pending.current?.input === input ? pending.current.key : idempotencyKey()
     pending.current = { input, key, busy: true }
     setBusy(true)
     setNotice(null)
@@ -111,7 +114,7 @@ function Panel(props: OpsProps) {
               </div>
             )}
             <fieldset className="o-stack" disabled={busy} aria-busy={busy}>
-              <Section />
+              {automation ? <Settings automation /> : <Section />}
             </fieldset>
           </div>
           {secret && (

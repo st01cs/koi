@@ -15,7 +15,7 @@ import {
   type Run,
 } from '../../packages/sdk/index.ts'
 import { execute, operations } from '../../packages/operations/index.ts'
-import { defaultUrl } from './config.ts'
+import { apiVersion, defaultUrl } from './config.ts'
 
 type Input = Record<string, unknown>
 export type Driver = (name: string, params: Input) => Promise<unknown>
@@ -25,7 +25,12 @@ export async function workflow(mode: 'cli' | 'mcp' | 'rest' | 'mixed', mcp?: Dri
     API_TOKEN && WORKSPACE_ID && PROJECT_ID,
     'Set API_TOKEN, WORKSPACE_ID and PROJECT_ID for a disposable test project',
   )
-  const rest = new Client({ baseUrl: API_URL ?? defaultUrl, workspace: WORKSPACE_ID, token: API_TOKEN })
+  const rest = new Client({
+    version: apiVersion(),
+    baseUrl: API_URL ?? defaultUrl,
+    workspace: WORKSPACE_ID,
+    token: API_TOKEN,
+  })
   const directory = mkdtempSync(join(tmpdir(), 'ac28-'))
   const entry = fileURLToPath(new URL('./index.ts', import.meta.url))
   const key = randomUUID()

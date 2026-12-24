@@ -58,7 +58,17 @@ export function trust() {
   save(trustFile, hash(contents))
   return target
 }
-export type Options = { server?: string; profile?: string; workspace?: string; project?: string; session?: string }
+export function apiVersion(v2 = false) {
+  return v2 ? 'v2' : z.enum(['v1', 'v2']).parse(env.KOI_API_VERSION ?? 'v1')
+}
+export type Options = {
+  v2?: boolean
+  server?: string
+  profile?: string
+  workspace?: string
+  project?: string
+  session?: string
+}
 export function settings(options: Options = {}) {
   const profile = identifier.parse(options.profile ?? env.CLI_PROFILE ?? 'default')
   const file = join(home, 'profiles', profile + '.json')
@@ -73,12 +83,17 @@ export function settings(options: Options = {}) {
   const project = options.project ?? env.PROJECT_ID ?? trustedTarget?.project ?? stored?.project
   // An inherited credential is valid only for the origin to which the environment bound it.
   const token = (origin(env.API_URL ?? defaultUrl) === baseUrl ? env.API_TOKEN : undefined) ?? stored?.token
-  const client = new Client({ baseUrl, ...(workspace ? { workspace } : {}), ...(token ? { token } : {}) })
-  const current = { baseUrl, workspace, project, profile, trusted, authenticated: Boolean(token) }
+  const version = apiVersion(options.v2)
+  const client = new Client({ baseUrl, version, ...(workspace ? { workspace } : {}), ...(token ? { token } : {}) })
+  const current = { baseUrl, version, workspace, project, profile, trusted, authenticated: Boolean(token) }
   const slot = identifier.parse(
     options.session ?? env.WORK_SESSION ?? `terminal-${process.stdin.isTTY ? fstatSync(0).rdev : process.ppid}`,
   )
-  const sessions = join(home, 'sessions', hash(JSON.stringify([root, profile, baseUrl, workspace, token])))
+  const sessions = join(
+    home,
+    'sessions',
+    hash(JSON.stringify([root, profile, baseUrl, workspace, token, ...(version === 'v2' ? [version] : [])])),
+  )
   const selected = join(sessions, slot + '.json')
   return {
     client,

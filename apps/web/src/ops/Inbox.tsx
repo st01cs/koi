@@ -17,11 +17,11 @@ import {
 } from './shared.tsx'
 
 export function Inbox() {
-  const { t, writable } = useOps()
+  const { t, writable, pending, client } = useOps()
   return (
     <Tabs
       tabs={{
-        pending: { label: t('待处理', 'Pending'), content: <Requests /> },
+        pending: { label: t('待处理', 'Pending'), content: client.version === 'v2' ? pending : <Requests /> },
         notifications: { label: t('通知', 'Notifications'), content: <Notifications /> },
         history: { label: t('处理历史', 'History'), content: <Requests history /> },
         ...(writable ? { permission: { label: t('申请权限', 'Request access'), content: <Permission /> } } : {}),

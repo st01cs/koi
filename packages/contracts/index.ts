@@ -1,15 +1,17 @@
 import { z } from 'zod'
-export const product = { name: 'koi', api: '/api/v1' }
+export * from './upgrade.ts'
+export * from './bots.ts'
+export const product = { name: 'koi', api: '/api/v1', apiV2: '/api/v2' }
 export const actorSchema = z.object({
   id: z.uuid(),
   name: z.string(),
-  type: z.enum(['human', 'agent']),
+  type: z.enum(['human', 'agent', 'bot']),
   role: z.string(),
   capabilities: z.array(z.string()),
   status: z.string(),
 })
 export type Actor = z.infer<typeof actorSchema>
-export type Workspace = { id: string; name: string; role: string }
+export type Workspace = { botModel?: boolean; id: string; name: string; role: string }
 export type Me = { actor: Actor; workspace: Workspace | null; workspaces: Workspace[] }
 export type Project = {
   id: string
@@ -45,6 +47,7 @@ export const issueSchema = z.object({
 })
 export type Issue = z.infer<typeof issueSchema>
 export type RecordItem = {
+  managedActor?: string | null
   id: string
   kind: string
   issueId: string | null

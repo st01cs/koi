@@ -1,6 +1,6 @@
 # 在终端处理工作 / CLI
 
-Run from the repository root with the workspace toolchain. Pick an existing workspace, project and bearer credential. Use an agent token or a personal access token. Do not put credentials in the repository or command arguments.
+Run from the repository root with the workspace toolchain. Pick an existing workspace, project and bearer credential. Use a personal access token, a v2 Bot token, or a legacy v1 Agent token. Do not put credentials in the repository or command arguments.
 
 ```sh
 cli() { pnpm exec tsx apps/cli/index.ts "$@"; }
@@ -24,6 +24,26 @@ Target precedence is flags `--server`, `--workspace`, `--project`, then environm
 ```
 
 Inspect that file before `cli config trust`. Changing the file invalidates trust. Project files cannot contain credentials. Saved tokens stay on their original server. Environment tokens require a matching `API_URL`, which defaults to the local origin above. Use TLS outside loopback.
+
+## Bot 工作空间 / Bot workspaces
+
+Create a workspace with `POST /api/v2/workspaces` and `{"name":"Example"}` in a human REST session. The CLI uses bearer tokens and does not import cookies. Select the resulting workspace and its credential before running these commands.
+
+`bot` commands always use v2. Shared commands default to v1. Use `--v2` or set `KOI_API_VERSION=v2` for a Bot workspace. The CLI keeps v1 and v2 work sessions separate. It never translates `agent create` into a Bot or an execution configuration.
+
+```sh
+cli --v2 capabilities --json
+cli bot create --name Atlas --username atlas --state draft --json
+cli bot list --json
+cli bot get "$BOT_ID" --json
+cli bot update "$BOT_ID" --version 1 --state active --json
+cli --v2 member list --json
+cli --v2 discover --operation issue_update --json
+cli --v2 issue update ABC-1 --version 3 --assignee-id "$BOT_ID" --json
+cli --v2 issue actions ABC-1 --json
+```
+
+Use the returned Bot ID and current versions. Creation does not issue a credential. An authorized human administrator can rotate a credential with `cli bot token "$BOT_ID" --scope read --days 7` or revoke it with `cli bot revoke "$BOT_ID"`. Send token output only to a protected secret store. Use an authorized write credential for `cli --v2 issue accept ABC-1` as the assignee or `cli --v2 issue claim ABC-2` on unassigned work. Neither command starts an execution.
 
 ## 工作流程 / Work on an issue
 

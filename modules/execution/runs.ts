@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { camel, fail, type Context, type Register } from '../../apps/api/core.ts'
+import { type Context, camel, fail, type Register } from '../../apps/api/core.ts'
 import type { Issue, Run } from '../../packages/contracts/index.ts'
 import {
   capable,
@@ -15,8 +15,10 @@ import {
   uuid,
   version,
 } from './common.ts'
-import { claim, eligible, expire } from './responsibility.ts'
 import { submit } from './delivery.ts'
+import { checkpoint, controlLock, snapshot, validate } from './leased.ts'
+import { acknowledge, consume, oversight, reconcile, request } from './oversight.ts'
+import { claim, eligible, expire } from './responsibility.ts'
 
 const lease = `clock_timestamp()+interval '120 seconds'`
 const startInput = z.object({
@@ -45,16 +47,19 @@ async function reserveCapacity(c: Context, issue: Issue, take = false) {
   if (issue.assigneeId !== c.actor.id || issue.assignment !== 'accepted') fail(403, 'NOT_ACCEPTED')
   eligible(m, issue)
   if (!(await ready(c, issue))) fail(409, 'NOT_READY')
-  if ((await load(c)) >= m.capacity) fail(409, 'AT_CAPACITY')
+  if (!(c.workspace.botModel && c.actor.type === 'bot') && (await load(c)) >= m.capacity) fail(409, 'AT_CAPACITY')
   return issue
 }
-async function start(c: Context) {
-  const { claim: take, version, ...data } = parse(startInput, c.body)
+export async function start(c: Context) {
+  const { claim: take, version, ...legacy } = parse(startInput, c.body)
+  const bot = c.workspace.botModel && c.actor.type === 'bot'
+  if (bot) await controlLock(c)
   let issue = await c.issue(parse(z.string().min(1), c.params.ref), true)
   checkVersion(issue, version)
   issue = await reserveCapacity(c, issue, take)
-  await runner(c, issue, data)
   await expire(c, issue.id)
+  const data = bot ? await snapshot(c, issue, legacy.scope) : legacy
+  if (!bot) await runner(c, issue, legacy)
   const row = (
     await c.db.query(
       `insert into runs(issue_id,actor_id,status,lease_until,revision,data)
@@ -63,7 +68,11 @@ async function start(c: Context) {
     )
   ).rows[0]
   if (!row) fail(409, 'RUN_ACTIVE')
-  await c.event('run.started', issue.id, { runId: row.id, revision: issue.revision, ...data })
+  await c.event('run.started', issue.id, {
+    runId: row.id,
+    revision: issue.revision,
+    ...(bot ? { agentId: row.data.agentId, activityId: row.data.activityId, primaryId: row.data.primaryId } : legacy),
+  })
   return camel<Run>(row)
 }
 
@@ -75,9 +84,44 @@ const transitions = {
   finish: 'succeeded',
 } as const
 const actions = ['heartbeat', 'suspend', 'resume', 'cancel', 'finish', 'checkpoint', 'memory', 'submit'] as const
-type Action = (typeof actions)[number]
+const additional = { acknowledge, 'tool-request': request, 'tool-use': consume, reconcile }
+export function deliveryActions(add: Register) {
+  oversight(add)
+  for (const name of Object.keys(additional) as (keyof typeof additional)[])
+    add('POST', `/runs/:id/${name}`, (c) => mutate(c, name))
+}
+type Action = (typeof actions)[number] | keyof typeof additional
+function progressRecord(kind: 'checkpoint' | 'memory') {
+  return async (c: Context, issue: Issue, run: Run) =>
+    c.record(
+      kind,
+      {
+        ...parse(progress, c.body),
+        ...(c.workspace.botModel && c.actor.type === 'bot' && kind === 'checkpoint'
+          ? await checkpoint(c, issue, run)
+          : {}),
+        shared: true,
+        runId: run.id,
+        revision: run.revision,
+        currentRevision: issue.revision,
+      },
+      issue.id,
+    )
+}
+const recordActions = {
+  ...additional,
+  submit,
+  checkpoint: progressRecord('checkpoint'),
+  memory: progressRecord('memory'),
+}
+function recordAction(action: Action): action is keyof typeof recordActions {
+  return action in recordActions
+}
 async function mutate(c: Context, action: Action) {
   const id = parse(uuid, c.params.id)
+  const bot = c.workspace.botModel && c.actor.type === 'bot'
+  if (bot) await controlLock(c)
+  else if (action in additional) fail(403, 'BOT_REQUIRED')
   const args = [c.workspace.id, id]
   const issueId = (await c.db.query('select issue_id from runs where workspace_id=$1 and id=$2', args)).rows[0]
     ?.issue_id
@@ -98,28 +142,21 @@ async function mutate(c: Context, action: Action) {
   const suspended = run.status === 'suspended'
   if (suspended ? !['resume', 'cancel'].includes(action) : run.status !== 'running' || action === 'resume')
     fail(409, 'STALE_RUN')
+  if (bot) await validate(c, issue, run)
+  if (run.data?.primaryId && ['submit', 'reconcile', 'memory'].includes(action)) fail(403, 'PRIMARY_REQUIRED')
   if (action !== 'cancel') {
     if (issue.assigneeId !== run.actorId || issue.assignment !== 'accepted' || terminal(issue)) fail(409, 'STALE_RUN')
     if (!capable(m, issue)) fail(403, 'CAPABILITY_REQUIRED')
-    if (run.data?.scope !== 'write' && action !== 'heartbeat') fail(403, 'RUN_READ_ONLY')
-    if (action === 'resume') await reserveCapacity(c, issue)
-    await runner(c, issue, run.data)
+    if (run.data?.scope !== 'write' && action !== 'heartbeat' && !(bot && action === 'finish'))
+      fail(403, 'RUN_READ_ONLY')
+    if (action === 'resume') {
+      await reserveCapacity(c, issue)
+      if (bot && (await load(c)) >= m.capacity) fail(409, 'AT_CAPACITY')
+    }
+    if (!bot) await runner(c, issue, run.data)
   }
-  if (action === 'submit' || action === 'checkpoint' || action === 'memory') {
-    const record =
-      action === 'submit'
-        ? await submit(c, issue, run)
-        : await c.record(
-            action,
-            {
-              ...parse(progress, c.body),
-              shared: true,
-              runId: id,
-              revision: run.revision,
-              currentRevision: issue.revision,
-            },
-            issue.id,
-          )
+  if (recordAction(action)) {
+    const record = await recordActions[action](c, issue, run)
     if (
       !(
         await c.db.query(
@@ -134,6 +171,7 @@ async function mutate(c: Context, action: Action) {
   const input = parse(
     z.object({
       summary: text.optional(),
+      artifacts: references.optional(),
       reason: text.optional(),
       status: z.enum(['succeeded', 'failed']).optional(),
     }),
@@ -145,14 +183,34 @@ async function mutate(c: Context, action: Action) {
       `update runs set status=$3,lease_until=${status === 'running' ? lease : 'clock_timestamp()'},
     updated_at=clock_timestamp(),data=data||$4::jsonb where workspace_id=$1 and id=$2 and status=$5
     and (status='suspended' or lease_until>clock_timestamp()) returning *`,
-      [...args, status, { summary: input.summary, reason: input.reason }, run.status],
+      [
+        ...args,
+        status,
+        {
+          summary: input.summary,
+          reason: input.reason,
+          ...(bot && action === 'finish' ? { artifacts: input.artifacts } : {}),
+          ...(c.workspace.botModel && action === 'cancel' ? { deviceStop: 'unconfirmed' } : {}),
+        },
+        run.status,
+      ],
     )
   ).rows[0]
   if (!updated) fail(409, 'LEASE_EXPIRED')
   const event = action === 'heartbeat' ? 'heartbeat' : action === 'resume' ? 'resumed' : status
   await c.event(`run.${event}`, issue.id, { runId: id, reason: input.reason })
+  const guidance =
+    bot && action === 'heartbeat'
+      ? (
+          await c.db.query(
+            `select * from records where issue_id=$1 and kind='guidance' and data->>'runId'=$2 and data->>'status'='sent' order by id`,
+            [issue.id, id],
+          )
+        ).rows.map(camel)
+      : undefined
   return {
     ...camel<Run>(updated),
+    guidance,
     currentRevision: issue.revision,
     revisionChanged: issue.revision !== run.revision,
   }
