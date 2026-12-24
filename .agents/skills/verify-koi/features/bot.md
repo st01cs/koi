@@ -15,7 +15,8 @@
 2. `bot-bot-flow.ts.stdout` 覆盖 B1–B8。检查同名跨空间隔离、草稿和自动化身份不可指派、MCP 接受后 REST 回读、无配置拒绝、暂停撤权、目录版本冲突及符号链接拒绝。核对并发设备仅有一次领取、Run 限权与撤销、检查点接续、评审返工、聊天转单、私有记忆排除、技能审批回滚、调度、两个辅助执行、待处理的本地和 HTTP MCP 回读、版本不匹配与重复决策拒绝。这里的设备报告与引擎为合成输入。
 3. `bot-bot-jira.ts.stdout` 应有 `historicalEffects: 0`、`ruleActions: 1`。确认前不能创建草稿身份。REST、CLI、扩展 MCP 的规则历史应只包含新建工作项。不是 Cloud 或 Data Center 在线认证。
 4. [Chromium 路径](../../../../tooling/bot-browser.ts) 用人类新建模板 Bot，启用并审批 `SOUL.md`，从看板指派，核对尚未开工。经路由、聊天、消息、记忆和立即检查，打开「我的工作」，保存引导进度，刷新后核对待处理。390 × 844 下从收件箱打开工具授权，选择「仅一次」，独立回读批准记录和队列移除。不是执行真实工具的证据。
-5. 对照 `bot-bot-browser.ts.stdout` 和 `bot-{profile,home,board,routing,chat,memory,activity,pending,approval,mobile,jira-preview,jira-completed}.png`。Jira 图核对预演时按钮禁用且未创建草稿，确认后 REST 回读草稿无权限、负责人为原 Bot。审批图显示点击前的目标、风险与范围；批准后结果由 HTTP 断言证明。拒绝把登录表单、授权码、私有目录或令牌截图留作证据。
+5. 在工作项「讨论与附件」先发表评论。保持详情打开，Bot 提交第一版，要求修改后提交第二版，并用相同摘要结束执行。核对提交者、两版评审状态和手机宽度；重载后仍只显示两个结果，REST 回读仍只有一条评论。回复第二版，检查引用摘要及 `replyTo` 等于第二版交付记录 ID。对照 `bot-thread.png`、`bot-thread-mobile.png`（M2.3、B4，AC-10、26 子项）。
+6. 对照 `bot-bot-browser.ts.stdout` 和 `bot-{profile,home,board,routing,chat,memory,activity,pending,approval,mobile,jira-preview,jira-completed}.png`。Jira 图核对预演时按钮禁用且未创建草稿，确认后 REST 回读草稿无权限、负责人为原 Bot。审批图显示点击前的目标、风险与范围；批准后结果由 HTTP 断言证明。拒绝把登录表单、授权码、私有目录或令牌截图留作证据。
 
 ### 空间设置 → 自动化（M6.3、AC-33、AC-36、AC-BOT-29 部分）
 

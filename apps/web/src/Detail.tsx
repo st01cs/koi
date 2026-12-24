@@ -1,7 +1,7 @@
 import { idempotencyKey } from './idempotency.ts'
 import { useEffect, useState } from 'react'
 import { Copy, Maximize2, Minimize2, Paperclip, Send, Plus, Trash2, FileText, Clock, Check } from 'lucide-react'
-import type { Issue, Page, RecordItem, Run } from '../../../packages/sdk/index.ts'
+import type { Actor, Issue, Page, RecordItem, Run } from '../../../packages/sdk/index.ts'
 import { useText, useLabel, ActorOptions, Avatar, Modal, Notice, useGet, useAction, useScope, split } from './ui.tsx'
 import { issueTypes, priorities } from './model.ts'
 import { Editor, Description } from './Editor.tsx'
@@ -430,13 +430,66 @@ function EditDescription({ issue: i }: { issue: Issue }) {
     </section>
   )
 }
+function ThreadResult({ data, text }: { data: RecordItem['data']; text: string }) {
+  const t = useText()
+  const status = {
+    open: t('待评审', 'Pending review'),
+    approved: t('已批准', 'Approved'),
+    changes: t('需修改', 'Changes requested'),
+    superseded: t('已取代', 'Superseded'),
+  }[String(data.status)]
+  const references = new Set<string>()
+  for (const list of [data.evidence, data.artifacts]) {
+    if (!Array.isArray(list)) continue
+    for (const item of list) if (typeof item === 'string' && item.trim()) references.add(item)
+  }
+  return (
+    <>
+      <div className="w-row wrap w-result-meta">
+        <strong>
+          {t('Bot 工作结果', 'Bot result')} v{String(data.version)}
+        </strong>
+        <span>{status}</span>
+      </div>
+      <div className="w-prose">{text}</div>
+      {typeof data.limitations === 'string' && data.limitations && (
+        <div className="w-prose w-result-limits">
+          <strong>{t('限制', 'Limitations')}</strong> {data.limitations}
+        </div>
+      )}
+      {references.size > 0 && (
+        <details>
+          <summary>
+            {t('证据与成果物', 'Evidence and artifacts')} · {references.size}
+          </summary>
+          {Array.from(references, (item) => (
+            <div key={item}>{item}</div>
+          ))}
+        </details>
+      )}
+    </>
+  )
+}
 function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[] }) {
   const { actors, client, refresh, sprints } = useScope(),
     t = useText(),
     a = useAction()
   const files = useAction()
   const [body, set] = useState(''),
-    [reply, to] = useState<RecordItem | null>(null)
+    [replyId, to] = useState('')
+  const authors = new Map(actors.map((actor) => [actor.id, actor]))
+  const thread = new Map<string, { record: RecordItem; actor: Actor | undefined; text: string }>()
+  for (const record of records) {
+    if (record.issueId !== i.id) continue
+    const actor = authors.get(record.actorId)
+    const result = client.version === 'v2' && record.kind === 'submission' && actor?.type === 'bot'
+    if (record.kind !== 'comment' && !result) continue
+    const text = result ? record.data.summary : record.data.body
+    thread.set(record.id, { record, actor, text: String(text ?? '') })
+  }
+  const entries = Array.from(thread.values()).reverse()
+  if (client.version === 'v2') entries.sort((a, b) => Date.parse(a.record.createdAt) - Date.parse(b.record.createdAt))
+  const reply = thread.get(replyId)
   const sprintName = (id: string | null) =>
     id ? String(sprints.find((s) => s.id === id)?.data.name ?? id) : t('待办清单', 'Backlog')
   const events = useGet<
@@ -501,30 +554,37 @@ function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[]
             {String(r.data.name)}
           </button>
         ))}
-      {records
-        .filter((r) => r.kind === 'comment')
-        .reverse()
-        .map((r) => {
-          const actor = actors.find((x) => x.id === r.actorId),
-            parent = records.find((x) => x.id === r.data.replyTo)
-          return (
-            <article key={r.id}>
-              <div className="w-row">
-                <Avatar actor={actor} />
-                {r.managedActor ? `@${r.managedActor}` : actor?.name}
-                <span className="w-small">{new Date(r.createdAt).toLocaleString()}</span>
-                <button type="button" className="w-btn flat" onClick={() => to(r)}>
-                  {t('回复', 'Reply')}
-                </button>
-              </div>
-              {parent && <blockquote>{String(parent.data.body)}</blockquote>}
-              <div className="w-prose">{String(r.data.body)}</div>
-            </article>
-          )
-        })}
+      {entries.map(({ record: r, actor, text }) => {
+        const result = r.kind === 'submission'
+        const parent = !result && typeof r.data.replyTo === 'string' ? thread.get(r.data.replyTo) : undefined
+        return (
+          <article
+            key={r.id}
+            className={result ? 'w-thread-result' : undefined}
+            data-testid={result ? `thread-result-${r.id}` : undefined}
+          >
+            <div className={result ? 'w-row wrap' : 'w-row'}>
+              <Avatar actor={actor} />
+              {result ? (
+                <strong className="w-grow">{actor?.name}</strong>
+              ) : r.managedActor ? (
+                `@${r.managedActor}`
+              ) : (
+                actor?.name
+              )}
+              <span className="w-small">{new Date(r.createdAt).toLocaleString()}</span>
+              <button type="button" className="w-btn flat" onClick={() => to(r.id)}>
+                {t('回复', 'Reply')}
+              </button>
+            </div>
+            {parent && <blockquote>{parent.text}</blockquote>}
+            {result ? <ThreadResult data={r.data} text={text} /> : <div className="w-prose">{text}</div>}
+          </article>
+        )
+      })}
       {reply && (
-        <button type="button" className="w-btn" onClick={() => to(null)}>
-          × {String(reply.data.body).slice(0, 40)}
+        <button type="button" className="w-btn" onClick={() => to('')}>
+          × <span className="w-trunc">{reply.text.slice(0, 40)}</span>
         </button>
       )}
       <textarea
@@ -557,13 +617,13 @@ function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[]
                 kind: 'comment',
                 data: {
                   body,
-                  replyTo: reply?.id,
+                  replyTo: reply?.record.id,
                   mentions: actors.filter((x) => body.includes('@' + x.name)).map((x) => x.id),
                 },
               })
               refresh()
               set('')
-              to(null)
+              to('')
             })
           }
         >

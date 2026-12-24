@@ -963,6 +963,36 @@ p.w-small, .b-header .w-small {
   font-size: 14px;
   padding: 6px 0;
 }
+.w-thread-result {
+  padding: 8px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+.w-thread-result .w-grow {
+  flex-basis: 6em;
+}
+.w-result-meta {
+  margin-top: 4px;
+  font-size: 13px;
+}
+.w-result-meta span {
+  padding: 1px 7px;
+  border-radius: 6px;
+  color: var(--accent);
+  background: var(--tint);
+  font-size: 12px;
+}
+.w-result-limits,
+.w-thread-result details {
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.w-thread-result details > div {
+  white-space: pre-wrap;
+  padding-block: 3px;
+}
 .w-execution {
   padding: 15px 0;
   border-block: 1px solid var(--line);

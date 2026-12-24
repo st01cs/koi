@@ -1,5 +1,13 @@
 # 本地交付与验收记录
 
+## 工作项讨论中的 Bot 工作结果
+
+2026 年 12 月 24 日，M2.3、B4（AC-10、AC-26 子项）。[复验步骤](../../.agents/skills/verify-koi/features/bot.md#bot-自动路径)。
+
+- Chromium 配合安装包解出的 Runner 1.1.7 和合成 Codex 子进程。相同指派流程下，旧版 `submissions=1 threadResults=0`，修复后 `submissions=1 threadResults=1`。改派后仍显示原 Bot，其他工作项不显示该结果，人类交付不标为 Bot。对照 `.audit/thread/` 中的 `red.log`、`green.log`、`red/thread.png` 和 `green/thread.png`。未调用外部模型。
+- `verify-koi` 的 `run-FgYkjt` 完成 `doctor`、`drive bot`、`drive board` 和清理。打开详情时收到两版交付，第一版需修改，第二版待评审。结束执行和刷新均未增加结果或评论。回复第二版后核对引用内容和 REST 回读的交付 ID。桌面与 390 × 844 截图见 `.audit/verify-koi/run-FgYkjt/` 中的 `bot-thread.png`、`bot-thread-mobile.png`。
+- 专项 35 项通过。隔离 PostgreSQL 上 `pnpm check` 通过，35 个文件、214 项、0 跳过。
+
 ## 指派后的单次执行
 
 2026 年 12 月 24 日，B4、R3、R5、R7（Q326，AC-BOT-08、11 和 AC-RUN-09、14、21 子项）。[复验步骤](../../.agents/skills/verify-koi/features/runner.md)。

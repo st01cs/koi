@@ -172,9 +172,63 @@ try {
   const records = await admin.get<Page<RecordItem>>(`/records?kind=tool_request&issueId=${issue.id}`)
   assert.equal(records.items.find((r) => r.id === permission.id)?.data.status, 'approved')
   assert(!(await admin.get<Page<Pending>>('/pending')).items.some((p) => p.id === permission.id))
-  await self.post(`/runs/${run.id}/finish`, { credential: route.credential, summary: '本地审批验证完成' })
-  phase = 'jira'
+  phase = 'issue thread'
+  await page.goto(`${baseUrl}/?space=${workspace.id}&project=${project.id}&view=board&issue=${issue.id}`)
+  const posts = id('issue-detail').getByRole('article')
+  const question = '未匹配账号如何处理？'
+  await id('comment-body').fill(question)
+  await id('comment-submit').click()
+  await posts.getByText(question, { exact: true }).waitFor()
+  const submit = (summary: string) =>
+    self.post<RecordItem>(`/runs/${run.id}/submit`, {
+      credential: route.credential,
+      summary,
+      artifacts: ['mapping.csv'],
+      evidence: ['check.txt'],
+      limitations: '仅检查合成样本。',
+    })
+  const first = await submit('已整理未匹配的账号。')
+  const firstResult = id(`thread-result-${first.id}`)
+  await firstResult.getByText('待评审', { exact: false }).waitFor()
+  await admin.post(`/submissions/${first.id}/review`, { decision: 'changes', comment: '请补充处理建议。' })
+  const summary = '已核对负责人映射。\n未匹配的账号已单独列出，请管理员确认后再导入。'
+  const submission = await submit(summary)
+  await self.post(`/runs/${run.id}/finish`, { credential: route.credential, summary })
+  const result = id(`thread-result-${submission.id}`)
+  await result.getByText(summary, { exact: true }).waitFor()
+  assert.match(await result.innerText(), /Atlas/)
+  assert.match(await firstResult.innerText(), /需修改/)
+  assert.match(await result.innerText(), /待评审/)
+  assert.match(await result.innerText(), /仅检查合成样本/)
+  await result.getByText('证据与成果物', { exact: false }).click()
+  await result.getByText('mapping.csv', { exact: true }).waitFor()
+  await result.getByText('check.txt', { exact: true }).waitFor()
+  await result.scrollIntoViewIfNeeded()
+  assert(await result.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await shot('thread-mobile')
   await page.setViewportSize({ width: 1440, height: 960 })
+  await page.reload()
+  await result.waitFor()
+  const comments = () => admin.get<Page<RecordItem>>(`/records?kind=comment&issueId=${issue.id}`)
+  assert.equal((await comments()).total, 1)
+  assert.deepEqual(await posts.evaluateAll((nodes) => nodes.map((node) => node.dataset.testid ?? 'comment')), [
+    'comment',
+    `thread-result-${first.id}`,
+    `thread-result-${submission.id}`,
+  ])
+  await result.getByRole('button', { name: '回复' }).click()
+  const reply = '收到，先保留原始账号。'
+  await id('comment-body').fill(reply)
+  await id('comment-submit').click()
+  await posts.getByText(reply, { exact: true }).waitFor()
+  const posted = await comments()
+  assert.equal(posted.total, 2)
+  assert.equal(posted.items[0]?.data.replyTo, submission.id)
+  assert.match(await id('issue-detail').locator('blockquote').innerText(), /已核对负责人映射/)
+  await id('comment-body').scrollIntoViewIfNeeded()
+  await shot('thread')
+
+  phase = 'jira'
   await page.goto(profile)
   await id('nav-import').click()
   await id('import-csv').fill('Issue key,Summary,Status,Assignee,Reporter\nWEB-41,核对历史缺陷记录,To Do,robot,retired')
