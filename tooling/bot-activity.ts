@@ -121,8 +121,11 @@ export async function verify(admin: Client, bot: Bot, self: Client, project: Pro
     share: true,
     slots,
   })
+  await admin.post(root + '/runners', { runnerId: station.id })
   async function agent(name: string) {
     const { agentId } = await admin.post<{ agentId: string }>(root + '/agents', {
+      runnerId: station.id,
+      manualProfile: name,
       connectionId,
       model: 'default',
       name,

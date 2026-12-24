@@ -1,5 +1,82 @@
 # 本地交付与验收记录
 
+## 指派后的单次执行
+
+2026 年 12 月 24 日，B4、R3、R5、R7（Q326，AC-BOT-08、11 和 AC-RUN-09、14、21 子项）。[复验步骤](../../.agents/skills/verify-koi/features/runner.md)。
+
+- Chromium、安装包解出的 Runner 1.1.7、合成 Codex 子进程。无项目时聊天可用，不能处理工作项。保存隔离临时目录，设备确认项目后，旧版对已就绪的待接受工作项仍拒绝执行。新版网页确认一次，Bot 领取后变为 `accepted`，仅一次主执行，结果 `succeeded`，交付待评审。未使用 Bot 令牌预接单。对照见 `.audit/assignment/red/result.png`、`verified/mapped.png`、`verified/delivery.png` 和 `verified.log`（均在 `.audit/assignment/`）。
+- `verify-koi` 的 `run-jWXjLv` 完成 `doctor`、`drive runner`、`drive bot` 和清理。验证取消、版本过期、设备撤回项目授权时均未接单，恢复后只领取一次。独立安装包探针覆盖既有已接受工作项的后台和手动执行。未调用外部模型。
+- 专项 31 项通过。首次全量检查的隔离源码副本没有 Git 基线，7 项工作树相关测试失败。保留 Git 基线后，在独立 PostgreSQL 上 `pnpm check` 通过，35 个文件、214 项、0 跳过。
+
+## Codex HTTPS 与诊断超时 · Runner 1.1.7
+
+2026 年 12 月 24 日，R3、R7（AC-RUN-08、21 子项）。macOS ARM64，Codex 0.173.0。[复验步骤](../../.agents/skills/verify-koi/features/runner.md#macos-https-与超时上报)。
+
+- 1.1.6 的回环 HTTP 验证未覆盖系统 TLS。用隔离 HOME、合成配置和只转发 TLS 握手的本机测试代理检查有效公共证书。旧策略和仅开放一个系统服务的两组对照均出现 `waiting for network`。Codex 同时能查询 `com.apple.SecurityServer` 和 `com.apple.trustd.agent` 后握手成功。代理不向外转发 HTTP 正文。独立测试确认不能读取工作区外的合成文件。1.1.7 安装包访问不可信本地 HTTPS 服务时没有发出 HTTP 请求，终端输出 `MODEL_NETWORK`。
+- Chromium 真实点击，安装包解出的 Runner 配合原生 Codex。模拟端点保持流未完成，另对结果上报注入三次 HTTP 503。1.1.6 显示已过期；1.1.7 在执行超时后报告失败。四次上报只对应一次模拟模型请求。恢复后手动发起第二次测试通过。503 是故障注入结果，不能据此推断原设备的错误码。
+- `pnpm check` 通过，35 个文件、214 项、0 跳过。`verify-koi` 的 `run-AAkA1f` 完成 `doctor`、`drive runner` 和清理。回环探针、四引擎模拟子进程探针、安装包校验通过。证据在 `.audit/timeout/` 的 `https-test.log`、`https-green.log`、`badcert.log`、`red.log`、`green.log`、`red-result.png`、`green-result.png`、`green-recovered.png`。未在目标 Mac 上安装或调用用户模型，未公证、未发布。
+
+## 配对心跳与 Codex 隔离测试 · Runner 1.1.6
+
+2026 年 12 月 24 日，R1、R2、R3、R7（AC-RUN-03、04、06、07、08、21 子项）。macOS ARM64，Codex 0.173.0，真实终端、Chromium、安装包解出的 Runner 和合成账号。[复验步骤](../../.agents/skills/verify-koi/features/runner.md#交互配对与-codex-真实测试)。
+
+- 保持服务提示未回答，在 Web 接入 Agent。123 秒后 1.1.4 进程仍在，但设备离线且无本机分配；1.1.6 在线、心跳推进并收到一个未批准的 Agent。批准后核对账号已确认。慢扫描的首次心跳不接单。
+- 1.1.4 的隔离执行在同步 macOS 托管偏好时退出，真实测试失败，回环端点零请求。1.1.6 在 Codex 沙箱下发出一次请求，纯文本 `OK` 和 JSON 摘要两组均通过。附加文本仍失败且终端不含正文。七种合成认证在隔离模式下分别通过回环请求核对。旧版服务端状态不含那台设备的具体退出原因。
+- `pnpm check` 通过，35 个文件、211 项、0 跳过。`verify-koi` 的 `run-zplSqW` 完成 `doctor`、`drive runner` 和清理。独立安装包探针通过四个模拟引擎、对话、派发、工作树保护、续期和撤销。未在目标 Mac 上安装、调用外部模型、安装用户服务、公证或发布。
+- 本机证据位于 `.audit/heartbeat/red2.log` 和 `.audit/live-test/`。对照 `red-result.png`、`green-result.png`、`negative-result.png`，另见 `heartbeat.log`、`confirmed.log`、`json.log`、`gate.log` 和 `packaged.log`。不提交运行产物。
+
+## 跨版本新建工作项
+
+2026 年 12 月 24 日，M1.3、M2.2（AC-04、AC-06、AC-07 子项）。局域网入口的 `Detail-U4iaY2T4.js` 曾返回 404。用旧构建清单复原资源，核对所有文件名及重复构建的 SHA-256。修复后，原地址返回 200，HTTPS 获取的旧版与当前资源都和本地文件一致。
+
+- 在 Chromium 隔离实例中先打开旧版，重建后才点击新建。清空目录的对照组复现相同文件的 404，未发送创建请求。默认构建保留旧文件后，无需刷新即可创建 `WEB-1`，仅一次 POST，REST 回读 ID、标题一致。刷新后使用新版模块。另移走当前模块验证刷新提示，无自动重载、无请求重放。
+- `pnpm check` 通过，35 个文件、206 项、0 跳过。新增构建回归测试覆盖失败构建、重复构建、旧模块内容和过期清理。`verify-koi` 的 `run-T9qfot` 通过 `doctor`、`drive board` 和清理。`ORB-8` 切到评审中后，REST 和 CLI 均回读版本 2。
+- 本机证据位于 `.audit/web-update/`，截图为 `exact-red.png`、`legacy-saved.png` 和 `fallback.png`。浏览器测试使用合成工作项，未向局域网业务库写入数据。
+
+## Codex 原生提供商选项 · Runner 1.1.4
+
+2026 年 12 月 24 日，R2、R3、R7（AC-RUN-05、06、07、08、20、21 子项）。macOS ARM64，Codex 0.173.0，隔离 HOME 与合成凭据。仅增加 `query_params` 即可使 1.1.3 从 `ready` 变成 `PROVIDER_OPTIONS`。同一设备配对和包含请求头、查询参数、未知选项的配置下，1.1.3 `connect` 被拒绝，1.1.4 安装包中的程序 `run` 后变为 `ready`，浏览器可选择并接入，未授予本机执行权限。
+
+- `pnpm check` 通过，34 个文件、205 项、0 跳过。`verify-koi` 的 `run-OkrSX2` 完成 `doctor`、`drive runner` 和清理。安装包校验及四种模拟子进程探针通过，未公证、未发布。
+- 真实 Codex CLI 仅可连接指定回环模拟服务。本机登录、专用环境变量、默认 API 密钥、内嵌令牌、认证命令、匿名和自定义授权头七组均匹配预期路径、查询、请求头和认证。交互拒绝无授权，地址更改后旧指纹被拒。未调用外部模型，未在目标 Mac 上实测。
+- 本机证据位于 `.audit/codex-native/`，截图为 `before.png`、`after.png`、`confirm.png`、`attached.png`。局域网入口及接入组件与新构建一致。未在当前入口复现旧版更新工具提示。
+
+## Codex 自定义提供商 · Runner 1.1.3
+
+2026 年 12 月 24 日，R2、R3、R7（AC-RUN-05、06、07、08、20、21 子项）。macOS ARM64，Codex 0.173.0，隔离 HOME 与合成凭据。使用同一份 Responses 提供商配置和设备配对，1.1.2 拒绝，1.1.3 重连后显示 `ready`。浏览器完成接入，未授予本机执行权限。交互审批仅展示服务来源，拒绝后无授权；更换服务路径后旧指纹失效。
+
+- `pnpm check` 通过，34 个文件、200 项、0 跳过。`verify-koi` 的 `run-KBoUT7` 完成 `doctor`、`drive runner` 和清理。安装包校验及四种模拟子进程探针通过，未公证、未发布。
+- 用外层网络沙箱限制为指定回环端口，运行真实 Codex CLI 和合成 Responses 服务。合成本机登录、专用 `env_key` 和 `CODEX_API_KEY` 均命中预期路径并匹配合成凭据。未访问外部模型或读取用户配置，未在目标 Mac 上实测。
+- [复验方法](../../.agents/skills/verify-koi/features/runner.md#codex-被标为-unsupported)。本机 `.audit/codex-provider/` 中的 `before.log`、`after.log`、`loop.log`、`approve.log`、`web.log`、`after.png`、`attached.png` 分别记录扫描对照、请求路由、审批与接入。
+
+## Codex 发现修复 · Runner 1.1.2
+
+2026 年 12 月 24 日，R2、R7（AC-RUN-05、06、07、21 子项）。macOS ARM64 上用同一 Codex CLI 0.173.0、隔离 HOME 与合成数据对照。Runner 1.1.1 将显式内置提供商和未选中的配置误报为 `unsupported`。1.1.2 下无凭据为 `login`，合成本机登录通过后可选择，仍需确认授权。自定义提供商、无效 TOML、过宽的登录文件权限分别给出不同本机原因。未读取用户配置，未调用模型，不能据此判定其他设备的失败原因。
+
+- `pnpm check` 通过，34 个文件、185 项、0 跳过。`verify-koi` 的 `run-88PS6U` 完成 `doctor`、`drive runner` 和清理。独立安装包校验及四种模拟子进程探针通过，未公证、未发布。
+- [复验方法](../../.agents/skills/verify-koi/features/runner.md#codex-被标为-unsupported)。本机 `.audit/codex-unsupported/` 的 `before.log`、`after.log` 记录扫描对照；`web.log`、`blocked.png`、`after.png`、`confirm.png` 记录复用配对后的状态和授权边界。
+
+## Runner 优先接入
+
+**2026 年 12 月 24 日。R0–R8 主流程已在隔离环境运行，R9 本地复验通过，AC-47 不放行。** 本节记录[接入切片](../roadmap/implementation-plan.md#runner-接入重构切片)中实际验证的子项，不表示 [AC-RUN-01–24](../prd/runner-acceptance.md) 整项签收。旧配置不自动转换，没有清空用户实例。
+
+- 使用独立 PostgreSQL 18 执行新增迁移。`pnpm check` 通过，34 个测试文件、157 项通过、0 跳过。工作树未提交，用构建摘要标识候选版本。
+- [verify-koi](../../.agents/skills/verify-koi/SKILL.md) 执行 `run upgrade bot recovery board jira delivery mobile runner`。`run-X2xT63` 八个场景全部通过，`audit` 核对 35 张 PNG（10 张接入流程）、恢复重启、业务回读和清理，输出 `localEvidence: true`、`release: false`。证据只在本机 `.audit/verify-koi/`。
+- `run-1kkV5t` 在另一临时实例上执行[独立 Runner 探针](../../.agents/skills/verify-koi/features/runner.md#独立-runner-探针)。两轮构建摘要均为 `d9cd86cf6160439f5cec36dc3b8adf109fb15bd6ff340bb8689d974beb13168d`。使用真实 macOS ARM64 独立可执行文件，四个引擎均为临时编写的模拟子进程。签名完整性、安装包和归档校验和通过，并非公证或正式发布。两轮临时实例均已清理。
+
+| 范围 | 实际验证 | 证据或复现入口 |
+| --- | --- | --- |
+| R0 · 01–02 | 单归属、跨空间拒绝、并发重复接入只有一个 Agent、分项批准、撤销账号不误伤另一个 Bot | [数据库约束](../../apps/api/bots/routing/onboarding/placement.test.ts)、[授权和队列](../../apps/api/bots/chat/queue/queue.test.ts) |
+| R1–R2 · 03–06 | 配对、重放拒绝、续期中断恢复、吊销、受限目录发现、配置变化及过期缓存拒绝；macOS 前台执行 | [CLI](../../apps/runner/cli.test.ts)、[发现](../../apps/runner/discovery.test.ts)、`runner-settings.png` |
+| R3–R4 · 07–12 | 本机批准前禁止执行；测试须主动确认；第 20 次后台 Run 后拒绝第 21 次，不影响主动聊天；默认、消息级选择、硬性指定和不同 Bot 隔离 | `runner-approval.png`、`runner-capabilities.png`、`runner-grants.png`、[队列与额度](../../apps/api/bots/chat/queue/queue.test.ts) |
+| R5 · 13–15 | 只同步已发布文件；专属指令仅送达目标 Agent；冲突不覆盖；非项目聊天；本地托管克隆、快照和隔离工作树保留原始修改；拒绝未授权或并发直写 | [工作区](../../apps/runner/workspace.test.ts)、[独立探针](../../tooling/packaged-onboarding.ts) |
+| R6 · 16–19 | 多级暂停、本机拒绝优先、等待解除和取消、拒绝迟到回复、失效凭证不能续期；导出及保守清理 | [设备控制](../../apps/runner/cli.test.ts)、[接入回读](../../tooling/runner-flow.ts) |
+| R7 · 20–21 | 桌面三步、移动唯一候选直达确认、草稿重载、过期审批拒绝、分场景就绪和设备详情 | `runner-select.png`、`runner-profiles.png`、`runner-confirm.png`、`runner-mobile*.png` |
+| R8 · 22–23 | CLI 交互和脚本、MCP stdio 按需申请、不能自批、REST 与 Web 回读、撤权后不得继续分配 | [CLI 测试](../../apps/cli/onboarding.test.ts)、[MCP 测试](../../apps/mcp/onboarding.test.ts)、`runner-runner-flow.ts.stdout` |
+| R9 · 24 | 同版合成回归与模拟进程通过；真实环境受阻 | Codex CLI、Claude Code、Gemini CLI、OpenCode 四者的真实登录、执行、提交和取消均没有单独授权；未用模拟替代 |
+
+**尚未覆盖或未完成**：没有安装用户后台服务，未实际运行 Linux AMD64/ARM64、Intel Mac 或容器，未实测两台物理设备切换、长时间断网后的接续与外部副作用去重。公开 HTTPS 克隆没有联网实测，未接入私有托管 Git 认证。当前自动策略限于已授权配置的可用模型；未实现跨提供方按任务优化、完整计费告警、自动换机向导或诊断日志保留期的全量核验。非空工作成果需人工交接。仍须独立的真实环境、授权及发布审查。
+
 ## 平台托管 Bot 与空间自动化
 
 **2026 年 12 月 24 日。B1、M6.3；AC-33、AC-36、AC-BOT-29 部分。** 见[统一规则](../automation.md#平台托管-bot-的统一规则)与[复现步骤](../../.agents/skills/verify-koi/features/bot.md#bot-自动路径)。

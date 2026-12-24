@@ -99,13 +99,17 @@ function registrar(base: string, routes: Record<string, Record<string, unknown>>
       method,
       url: base + path,
       handler: async (req, res) => {
-        if (v2 && method === 'POST' && ['/devices/:id/pair', '/devices/:id/report'].includes(path))
+        if (
+          v2 &&
+          method === 'POST' &&
+          ['/devices/:id/pair', '/devices/:id/report', '/devices/:id/renew'].includes(path)
+        )
           return transaction((db) =>
             device(
               db,
               req.headers['x-workspace-id'],
               (req.params as { id: string }).id,
-              path.endsWith('/pair') ? 'pair' : 'report',
+              path.endsWith('/pair') ? 'pair' : path.endsWith('/renew') ? 'renew' : 'report',
               req.body,
             ),
           )

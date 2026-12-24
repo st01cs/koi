@@ -21,6 +21,30 @@ node dist/worker.js
 
 本次开发机还可用 `./tooling/local.sh` 重启已停止的本机测试库和开发服务。该脚本依赖已有的 `.local` 环境，不能代替新机器安装。
 
+## Wi-Fi 测试 HTTPS（macOS）
+
+仅限可信测试网络、专用本机数据库。先完成上面的原生配置、迁移和构建，安装 Caddy（`brew install caddy`），停止原来的 API、Worker 和开发服务器。不需要 `brew services start caddy`，也不要使用 `sudo`。从仓库根执行：
+
+```sh
+pnpm lan:setup   # 检测 Wi-Fi IPv4、验证 Caddy 配置、初始化本地 CA 并导出公钥证书
+pnpm lan:start   # 前台运行。每次启动重新检测网卡、复用 CA，按需为当前 IP 签发证书
+# 另开一个终端
+pnpm lan:status  # 显示 URL 和 CA 指纹，以实际 HTTPS 来源验证 API、数据库和 Worker 状态
+pnpm lan:cert    # 重新导出 .local/lan/koi-test-ca.crt，不含私钥
+pnpm lan:stop    # 停止这一实例的代理、API 和 Worker，不停止 PostgreSQL
+```
+
+`lan:start` 使用已有 `dist` 和 `apps/web/dist`，不改 `.env`、不迁移或重置数据。仅对本机 `local.sh` 已有的 55432 集群尝试恢复运行。外部访问使用命令显示的 `https://<Wi-Fi IPv4>:8443`，Caddy 只绑定这个 IP，转发到 `127.0.0.1:4310`，API 和 Worker 统一使用该 HTTPS `APP_URL`。Wi-Fi 断开时不回退到所有接口。IP 变化后执行 `lan:stop`、`lan:start`，用新地址重新登录；Runner 绑定了原始地址，换地址前应核对并安排重新配对与授权。建议在路由器上保留租约。
+
+更新正在提供服务的 Web 时，在同一个工作目录执行 `pnpm build`，不要先清空 `apps/web/dist`。默认构建先写临时目录，再发布资源，最后原子替换 `index.html`。保留最近三组不同的带哈希资源，包括当前版本。全新容器或全新目录不含之前的资源。旧标签页如遇加载失败，点击**刷新页面**。如果已经提交过表单，先在列表中核对工作项，不要重复提交。
+
+在可信渠道分发 `.local/lan/koi-test-ca.crt`，用 `openssl x509 -in koi-test-ca.crt -noout -fingerprint -sha256` 与服务器的 `lan:cert` 输出核对。不要分发 `~/.koi-test-https` 中的任何私钥。工具不修改系统信任；仅在测试客户端为浏览器信任该 CA（macOS 可在“钥匙串访问”中导入登录钥匙串并为 SSL 设置信任），测试结束移除。信任根证书会影响其他站点，勿在不受控设备上导入。只运行 Runner 时使用[专用 CA 参数](../apps/runner/README.md#private-https-for-lan-tests)，不需要改系统信任。不要跳过 TLS 校验。
+
+```sh
+# 替换为 lan:status 输出的实际地址
+curl --noproxy '*' --cacert .local/lan/koi-test-ca.crt 'https://<Wi-Fi-IP>:8443/api/v1/health'
+```
+
 ## Compose
 
 配置独立的 `.env`，保留 `db` 主机名、`project` 库名和 `APP_URL=http://localhost:4310`，替换所有密钥占位符。执行 `docker compose config --quiet`，再执行 `docker compose up -d --build`。检查 `docker compose ps -a`，`migrate` 应以 0 退出，数据库和 API 应健康。用 `curl -fsS http://localhost:4310/api/v1/health` 检查。重启不移除数据卷。未在本机运行 Docker，以上是待检验的部署路径。外部 PostgreSQL 建议采用上面的原生进程配置；如调整 Compose，移除 `db` 及迁移对它的依赖，使用外部连接串。
@@ -49,7 +73,7 @@ node dist/cli.js home diff "$BOT_ID" --dir "$HOME_COPY" --json
 node dist/cli.js home push "$BOT_ID" --dir "$HOME_COPY" --json
 ```
 
-同步不跟随链接，不自动上传。审批后再 `pull`。新建、删除和原子移动文件用带 `baseVersion` 的 Home API。模型连接只登记元数据，API 密钥引用填 UUID，不填密钥。独立 [v2 Runner](../apps/runner/README.md#pair-a-v2-device-for-a-bot-workspace) 仅支持显式 API Key 与 `worktree`，凭证配置在受控设备。先用空绑定配对，再为项目绑定配置，设备侧批准相同绑定并检查路由预览。**未经授权不要启动真实模型。**
+同步不跟随链接，不自动上传。审批后再 `pull`。新建、删除和原子移动文件用带 `baseVersion` 的 Home API。模型连接只登记元数据，API 密钥引用填 UUID，不填密钥。使用[独立 Runner](../apps/runner/README.md#connect-a-runner)时，在空间设置配对设备，然后在「Bot → Agent」选择 Runner 和本机配置。向导接入后仍须设备所有者在本机批准；聊天无需项目，代码工作须另行核准项目和[仓库来源](../apps/runner/README.md#register-a-project-source)。配对码和账号凭证不得出现在证据中。**未经授权不要启动真实模型。**
 
 由已接受指派的 Bot 调用 `POST /api/v2/issues/:ref/dispatch`，提交 `bindingId` 和当前 `version`，有效期五分钟。`DELETE` 同路径撤回未领取的请求。设备凭证只能配对后上报环境和领取授权，不能当业务令牌。Run 凭证仅可用于该次执行的心跳、检查点、提交、完成和取消。停止后核实外部进程和本地工作树，不能将平台撤权当作设备已终止。
 

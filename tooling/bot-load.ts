@@ -89,13 +89,25 @@ async function run() {
       auth: 'local',
       models: ['sample'],
     })
+    const d = await admin.post<Id & { pairCode: string }>('/devices', {
+      name: `station-${i}`,
+      purpose: 'dedicated',
+      trust: 1,
+    })
+    await admin.post(root + '/runners', { runnerId: d.id })
     const configure = (name: string) =>
-      admin.post<{ agentId: string }>(root + '/agents', { connectionId: connection.id, name, model: 'sample' })
+      admin.post<{ agentId: string }>(root + '/agents', {
+        runnerId: d.id,
+        manualProfile: name,
+        connectionId: connection.id,
+        name,
+        model: 'sample',
+      })
     const { agentId } = await configure('Builder')
     await configure('Reviewer')
     await configure('Tester')
     const room = await admin.post<Id>('/conversations', { participantIds: [b.id], projectId })
-    return { self, root, agentId, id: b.id, messages: `/conversations/${room.id}/messages` }
+    return { self, root, device: d, agentId, id: b.id, messages: `/conversations/${room.id}/messages` }
   })
   // Only historical ballast is seeded in SQL. All sampled operations go through the running HTTP server.
   await db.query(`select set_config('app.workspace_id',$1,false),set_config('app.actor_id',$2,false)`, [
@@ -128,11 +140,7 @@ async function run() {
   out({ stage: 'seeded', history: 1000000 })
   const stations = await parallel(100, 6, async (i) => {
     const b = bots[i]!
-    const d = await admin.post<Id & { pairCode: string }>('/devices', {
-      name: `station-${i}`,
-      purpose: 'dedicated',
-      trust: 1,
-    })
+    const d = b.device
     const path = '/devices/' + d.id
     const { credential } = await device.post<{ credential: string }>(path + '/pair', { pairCode: d.pairCode })
     const binding = await admin.post<Id>(b.root + '/bindings', { agentId: b.agentId, projectId, runnerId: d.id })

@@ -6,6 +6,8 @@
 
 Bot 重构以[九轮设计](docs/product.md#bot-设计索引)、[B0–B9 切片](docs/roadmap/implementation-plan.md#bot-重构切片)和[专项验收](docs/prd/bot-acceptance.md)为准。旧代码中的 Agent 可能是业务身份，目标模型只有人类与 Bot 可承担工作，Agent 仅代表所属 Bot 执行。升级前读[身份映射与 v2 边界](docs/bot-migration.md)，不要全局替换名称或把旧版证据当成新模型验证。
 
+Runner 优先接入重构按[设计索引](docs/product.md#runner-接入设计索引)、[R0–R9 切片](docs/roadmap/implementation-plan.md#runner-接入重构切片)和 [AC-RUN 专项](docs/prd/runner-acceptance.md)执行。每个 Agent 只属于一个 Bot 和一个 Runner；旧接入配置不做兼容迁移，不等于允许清库。验证从[Runner 功能地图](.agents/skills/verify-koi/features/runner.md)选择场景，不把旧绑定驱动或模拟引擎当作新版实测。
+
 1. 从[实施计划](docs/roadmap/implementation-plan.md)定位任务，阅读对应的[验收编号](docs/prd/acceptance-criteria.md)。首版取舍看 [MVP](docs/prd/MVP.md)，不要把长期设计全部算作首版。
 2. 按改动范围从[领域与 ADR 索引](docs/product.md)选读相关规则。命名遵循[术语表](GLOSSARY.md)。修改关键取舍时同步决策依据、范围及验收，不把实现细节写进术语表。
 3. 修改前检查工作树，保留无关改动。按可验收行为交付纵向切片，包含拒绝、重试和恢复路径。新建工程或更改依赖前读[技术选型](docs/technology-stack.md)与[模块边界](docs/architecture.md)。

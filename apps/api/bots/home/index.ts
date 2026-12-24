@@ -89,6 +89,19 @@ type Submission = Pick<Proposal, 'actorId' | 'changes' | 'reason'> & { source: '
 async function submit(c: Context, id: string, input: Submission, proposalId?: string): Promise<HomeResult> {
   const { actorId, changes, reason, source } = input
   validate(c, changes, reason)
+  for (const file of changes) {
+    if (!file.path.startsWith('agents/')) continue
+    const agentId = file.path.split('/')[1]
+    if (
+      !(
+        await c.db.query("select from agent_placements where bot_id=$1 and agent_id=$2 and state<>'detached'", [
+          id,
+          agentId,
+        ])
+      ).rowCount
+    )
+      fail(404, 'AGENT_NOT_FOUND')
+  }
   for (const f of await compare(c, id, changes)) {
     if (f.conflict) conflict(f.path, f.version)
     if (f.nextDigest === null && f.digest === null) fail(404, 'HOME_FILE_NOT_FOUND')

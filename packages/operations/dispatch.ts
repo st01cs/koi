@@ -7,7 +7,13 @@ export function registerDispatch(add: AddOperation) {
     'Authorize one device lease / 授权一次设备接单',
     'POST',
     '/issues/:ref/dispatch',
-    { ref, bindingId: z.uuid(), version: z.int().positive() },
+    {
+      ref,
+      bindingId: z.uuid(),
+      version: z.int().positive(),
+      manual: z.boolean().optional(),
+      acceptPending: z.boolean().optional(),
+    },
     'extended',
   )
   add(

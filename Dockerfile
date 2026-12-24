@@ -12,6 +12,7 @@ COPY --from=build /app/apps/web/dist /app/apps/web/dist
 COPY --from=build /app/apps/api/schema.sql /app/apps/api/schema.sql
 COPY --from=build /app/apps/api/documents/schema.sql /app/apps/api/documents/schema.sql
 COPY --from=build /app/apps/api/bots/ /app/apps/api/bots/
+RUN test -s /app/apps/api/bots/routing/onboarding/schema.sql && test -s /app/apps/api/bots/chat/queue/schema.sql && test -s /app/apps/api/bots/dispatch/authorization/schema.sql
 COPY --from=build /app/apps/api/bot-foundation/schema.sql /app/apps/api/bot-foundation/schema.sql
 COPY --from=build /app/apps/api/preflight/*.sql /app/apps/api/preflight/
 COPY --from=build /app/apps/api/identity/schema.sql /app/apps/api/identity/schema.sql

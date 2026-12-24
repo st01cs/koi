@@ -1,20 +1,21 @@
-import { syncHome } from './home.ts'
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Command, CommanderError } from 'commander'
 import { z } from 'zod'
-import { ClientError, product, type Issue, type Run } from '../../packages/sdk/index.ts'
-import { invalid, parse, settings, trust, origin, defaultUrl, type Options } from './config.ts'
 import {
   botCapabilities,
   discover,
   discovery,
   execute,
   failure,
-  operations,
   type Operation,
+  operations,
 } from '../../packages/operations/index.ts'
+import { ClientError, type Issue, product, type Run } from '../../packages/sdk/index.ts'
+import { defaultUrl, invalid, type Options, origin, parse, settings, trust } from './config.ts'
+import { syncHome } from './home.ts'
+import { prepareOnboarding, profileArgs } from './onboarding.ts'
 
 const args = process.argv.slice(2)
 const machine = args.includes('--json') || args.includes('--jsonl')
@@ -38,7 +39,7 @@ const cli = new Command()
     writeErr: () => {},
     writeOut: (s) => process.stdout.write(machine ? JSON.stringify({ help: s }) + '\n' : s),
   })
-type Global = Options & { json?: boolean; jsonl?: boolean; fields?: string; lang: string }
+type Global = Options & { nonInteractive?: boolean; json?: boolean; jsonl?: boolean; fields?: string; lang: string }
 const opts = () => cli.opts<Global>()
 const context = (op?: Operation) => settings(op?.version === 'v2' ? { ...opts(), v2: true } : opts())
 function output(value: unknown, label = 'Result / 结果') {
@@ -161,6 +162,7 @@ function parameter(type: z.ZodType, value: string): unknown {
 }
 function register(op: Operation) {
   if (op.audience === 'rest') return
+  const onboarding = op.version === 'v2' && /^(bot (onboarding|runner |agent )|runner )/.test(op.name)
   const names = op.name.split(' ')
   const command = names.pop()!
   const parent = names.reduce((parent, name) => group(name, parent), cli)
@@ -170,8 +172,14 @@ function register(op: Operation) {
   cmd.option('--input <json>', 'Input object or - for stdin / 输入 JSON 或 -')
   for (const name of Object.keys(op.input.shape)) {
     if (['token', 'secret', 'credential', 'pairCode'].includes(name)) continue
-    cmd.option(`--${flag(name)} <value>`, name)
+    if (name === 'profile') cmd.option('--engine-profile <key>', 'Runner profile (alias --profile) / 引擎配置')
+    else if (onboarding && name === 'action' && op.input.shape.action instanceof z.ZodEnum)
+      cmd.option('--action <value>', op.input.shape.action.options.join(', '))
+    else cmd.option(`--${flag(name)} <value>`, name)
   }
+  if (onboarding && ('runnerId' in op.input.shape || 'id' in op.input.shape))
+    cmd.option('--runner <name-or-id>', 'Runner name or UUID / Runner 名称或 UUID')
+  if (op.name === 'bot agent add') cmd.option('--default', 'Make this the default Agent / 设为默认 Agent')
   if (op.name === 'import preview' || op.name === 'file upload')
     cmd.option('--file <path>', 'Read local file / 读取本地文件')
   if (/^home (pull|status|diff|push)$/.test(op.name))
@@ -184,8 +192,17 @@ function register(op: Operation) {
       ? z.record(z.string(), z.unknown()).parse(parse(options.input === '-' ? readFileSync(0, 'utf8') : options.input))
       : {}
     for (const [name, type] of Object.entries(op.input.shape)) {
-      const value = options[name === 'fields' ? 'customFields' : name]
+      const value = options[name === 'fields' ? 'customFields' : name === 'profile' ? 'engineProfile' : name]
       if (value !== undefined) input[name] = parameter(type as z.ZodType, value)
+    }
+    if (onboarding && options.runner) {
+      const key = 'id' in op.input.shape ? 'id' : 'runnerId'
+      if (input[key] !== undefined && input[key] !== options.runner) invalid('Conflicting Runner targets / 目标冲突')
+      input[key] = options.runner
+    }
+    if (onboarding && options.default) {
+      if (input.makeDefault === false) invalid('Conflicting default settings / 默认设置冲突')
+      input.makeDefault = true
     }
     for (const [index, target] of targets.entries()) {
       const positional = values[index]
@@ -194,7 +211,8 @@ function register(op: Operation) {
       input[target] ??=
         positional ?? (target === 'ref' ? session()?.issueId : target === 'runId' ? session()?.runId : undefined)
     }
-    if ('projectId' in op.input.shape && current.project && !input.issueId) input.projectId ??= current.project
+    const project = onboarding ? opts().project : current.project
+    if ('projectId' in op.input.shape && project && !input.issueId) input.projectId ??= project
     if (op.name === 'import preview') {
       if (options.file) {
         input.csv = readFileSync(options.file, 'utf8')
@@ -215,6 +233,16 @@ function register(op: Operation) {
       input.content = readFileSync(options.file).toString('base64')
     }
     if (client.version === 'v2' && op.name !== 'capabilities' && op.version !== 'v1') await botCapabilities(client)
+    if (onboarding) {
+      const interactive =
+        !machine &&
+        !opts().nonInteractive &&
+        !options.input &&
+        process.stdin.isTTY &&
+        process.stdout.isTTY &&
+        process.stderr.isTTY
+      await prepareOnboarding(client, op, input, interactive)
+    }
     if (options.dir) return output(await syncHome(client, command, options.dir, input))
     if (options.follow) {
       if (!opts().jsonl) invalid('Use events --follow --jsonl / 需要 --jsonl')
@@ -250,7 +278,7 @@ try {
     if (opts().json && opts().jsonl) invalid('Choose --json or --jsonl / 请仅选一种输出格式')
     if (!['en', 'zh'].includes(opts().lang)) invalid('Choose --lang zh or en')
   })
-  await cli.parseAsync()
+  await cli.parseAsync(profileArgs(args), { from: 'user' })
 } catch (e) {
   if (e instanceof CommanderError && e.exitCode === 0) process.exitCode = 0
   else {
@@ -265,6 +293,8 @@ try {
     console.error(
       machine ? JSON.stringify({ error }) : `${prefix} [${error.code}] ${error.message} (${error.recovery})`,
     )
+    if (!machine && error.next)
+      console.error('Next / 下一步', error.next.operation?.replaceAll('_', ' ') ?? error.next.action)
     process.exitCode =
       error.status === 400
         ? 2

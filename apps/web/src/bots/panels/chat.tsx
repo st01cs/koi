@@ -1,8 +1,15 @@
-import { idempotencyKey } from '../../idempotency.ts'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
-import type { Card, Chat, ChatFeed, ChatMessage, ChatPreview } from '../../../../../packages/operations/chat.ts'
+import type {
+  Card,
+  Chat,
+  ChatAgent,
+  ChatFeed,
+  ChatMessage,
+  ChatPreview,
+} from '../../../../../packages/operations/chat.ts'
 import type { Page, RecordItem } from '../../../../../packages/sdk/index.ts'
+import { idempotencyKey } from '../../idempotency.ts'
 import { Notice, useAction } from '../../ui.tsx'
 import type { BotPanel, BotPanelProps } from '../panel.ts'
 
@@ -91,8 +98,8 @@ function Conversations(props: BotPanelProps) {
         {temporary && (
           <small className="b-note">
             {t(
-              '闲置 24 小时后清除正文，不写入记忆。保留必要审计和已确认的业务记录。此入口不调用外部模型。',
-              'Text expires after 24 hours idle. No memory writes. Audit and confirmed records remain. This panel calls no external model.',
+              '闲置 24 小时后清除正文，不写入记忆。保留必要审计和已确认的业务记录。普通发送不调用模型。',
+              'Text expires after 24 hours idle. No memory writes. Audit and confirmed records remain. Send alone does not call a model.',
             )}
           </small>
         )}
@@ -159,6 +166,26 @@ function Thread(props: ThreadProps) {
   })
   const [text, setText] = useState('')
   const [reply, setReply] = useState('')
+  const [mentions, setMentions] = useState<string[]>([])
+  const [choice, setChoice] = useState<ChatAgent>()
+  const parent = feed.data?.items.find((m) => m.id === reply && !m.resolved && m.state === 'complete')
+  const writable = actor.role !== 'viewer'
+  const bots = props.actors.filter((a) => a.type === 'bot' && chat.participantIds.includes(a.id))
+  const canAsk = writable && !chat.projectId && actor.type === 'human' && bots.length > 0
+  const addressed = bots.filter(
+    (a) => chat.participantIds.length === 2 || mentions.includes(a.id) || parent?.actorId === a.id,
+  )
+  const target = addressed.length === 1 ? addressed[0]?.id : undefined
+  const agents = useQuery({
+    queryKey: [...queryKey, 'agents', target],
+    enabled: canAsk && !!target,
+    queryFn: () => client.get<Page<ChatAgent>>(path + '/agents?botId=' + target),
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 10000,
+  })
+  const options = agents.isSuccess ? agents.data.items : []
+  const stale = !!choice && !options.some((o) => o.agentId === choice.agentId && o.model === choice.model)
   const [selected, setSelected] = useState<string[]>([])
   const [titles, setTitles] = useState('')
   const [preview, setPreview] = useState<ChatPreview>()
@@ -168,7 +195,13 @@ function Thread(props: ThreadProps) {
   if (!feed.isFetchedAfterMount || !feed.data) return <p role="status">{t('正在同步…', 'Syncing…')}</p>
   const { items, cursor } = feed.data
   const projectId = chat.projectId ?? project?.id
-  const writable = actor.role !== 'viewer'
+  const jobLabels = {
+    queued: t('等待 Runner', 'Waiting for Runner'),
+    running: t('正在回复', 'Generating reply'),
+    passed: t('已回复', 'Answered'),
+    failed: t('未能回复，请检查 Agent 授权后重新发送', 'No reply. Check Agent access before sending again.'),
+    expired: t('已超时，不会自动重试', 'Timed out. No automatic retry.'),
+  }
   const run = (task: () => Promise<unknown>) =>
     action.run(async () => {
       try {
@@ -200,7 +233,6 @@ function Thread(props: ThreadProps) {
       setTitles('')
       openIssue(issueIds[0]!)
     })
-  const parent = items.find((m) => m.id === reply && !m.resolved && m.state === 'complete')
   return (
     <div className="w-stack">
       <div className="w-row wrap">
@@ -218,6 +250,12 @@ function Thread(props: ThreadProps) {
         )}
         {items.map((m) => {
           const mine = m.actorId === actor.id
+          const jobStatus =
+            (m.jobStatus === 'queued' || m.jobStatus === 'running') &&
+            m.expiresAt &&
+            Date.parse(m.expiresAt) <= Date.now()
+              ? 'expired'
+              : m.jobStatus
           return (
             <article
               key={m.id}
@@ -235,6 +273,11 @@ function Thread(props: ThreadProps) {
                   #{m.position} · {m.state}
                   {m.resolved ? t(' · 已解决', ' · resolved') : ''}
                 </small>
+                {jobStatus && m.state !== 'withdrawn' && (
+                  <small role="status" data-testid="chat-job-status">
+                    {jobLabels[jobStatus]}
+                  </small>
+                )}
                 {m.wakeIds.length > 0 && <small>@{m.wakeIds.map(name).join(', ')}</small>}
               </div>
               {m.state === 'withdrawn' ? (
@@ -301,16 +344,25 @@ function Thread(props: ThreadProps) {
           onSubmit={(e) => {
             e.preventDefault()
             const data = new FormData(e.currentTarget)
+            const ask = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('name') === 'run'
+            if (ask && (!target || stale)) return
             const form = e.currentTarget
             run(async () => {
               const body = data.get('card')
                 ? { recordId: data.get('card') }
-                : { text, replyTo: parent?.id, mentionIds: data.getAll('mention') }
+                : {
+                    text,
+                    replyTo: parent?.id,
+                    mentionIds: mentions,
+                    ...(ask && { run: true, agentId: choice?.agentId, model: choice?.model }),
+                  }
               const input = JSON.stringify(body)
               if (attempt.current?.input !== input) attempt.current = { input, key: idempotencyKey() }
               await client.post(path + '/messages', body, attempt.current.key)
               attempt.current = null
               form.reset()
+              setChoice(undefined)
+              setMentions([])
               setText('')
               setReply('')
             })
@@ -335,7 +387,17 @@ function Thread(props: ThreadProps) {
                 .filter((id) => id !== actor.id)
                 .map((id) => (
                   <label className="w-row" key={id}>
-                    <input type="checkbox" name="mention" value={id} />@{name(id)}
+                    <input
+                      type="checkbox"
+                      name="mention"
+                      value={id}
+                      checked={mentions.includes(id)}
+                      onChange={(e) => {
+                        setMentions(e.target.checked ? [...mentions, id] : mentions.filter((m) => m !== id))
+                        setChoice(undefined)
+                      }}
+                    />
+                    @{name(id)}
                   </label>
                 ))}
             {chat.projectId && !text && !parent && (
@@ -364,7 +426,51 @@ function Thread(props: ThreadProps) {
             <button type="submit" data-testid="chat-send" className="w-btn primary" disabled={action.busy}>
               {t('发送', 'Send')}
             </button>
+            {canAsk && target && (options.length > 0 || choice) && (
+              <label className="w-row wrap">
+                {t('仅本条消息', 'This message only')}
+                <select
+                  data-testid="chat-agent"
+                  style={{ maxWidth: '100%' }}
+                  value={stale ? 'stale' : (choice?.agentId ?? '')}
+                  onChange={(e) => setChoice(options.find((a) => a.agentId === e.target.value))}
+                >
+                  <option value="">{t('自动选择 Agent', 'Auto-select Agent')}</option>
+                  {stale && (
+                    <option value="stale" disabled>
+                      {t('已不可用，请重选', 'Unavailable. Choose again.')}
+                    </option>
+                  )}
+                  {options.map((a) => (
+                    <option key={a.agentId} value={a.agentId}>
+                      {a.name} · {a.model}
+                      {a.isDefault ? t('（默认）', ' (default)') : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {canAsk && (
+              <button
+                type="submit"
+                name="run"
+                data-testid="chat-run"
+                className="w-btn"
+                disabled={action.busy || !target || stale || !text.trim()}
+              >
+                {t('发送并请 Bot 回复（可能计费）', 'Send and ask Bot (may incur charges)')}
+              </button>
+            )}
           </div>
+          {canAsk && (
+            <small className="b-note">
+              {chat.participantIds.length > 2 && t('请只 @ 一个 Bot。', 'Mention one Bot. ')}
+              {t(
+                '普通发送不调用模型。请 Bot 回复时，仅将本条消息交给获准的 Runner，不附带历史或项目内容。',
+                'Send alone does not call a model. Asking a Bot sends only this message to its authorized Runner, without history or project data.',
+              )}
+            </small>
+          )}
         </form>
       )}
       {messageIds.length > 0 && (

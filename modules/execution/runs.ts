@@ -18,7 +18,7 @@ import {
 import { submit } from './delivery.ts'
 import { checkpoint, controlLock, snapshot, validate } from './leased.ts'
 import { acknowledge, consume, oversight, reconcile, request } from './oversight.ts'
-import { claim, eligible, expire } from './responsibility.ts'
+import { assign, claim, eligible, expire } from './responsibility.ts'
 
 const lease = `clock_timestamp()+interval '120 seconds'`
 const startInput = z.object({
@@ -44,11 +44,14 @@ async function runner(c: Context, issue: Issue, data: Run['data']) {
 async function reserveCapacity(c: Context, issue: Issue, take = false) {
   const m = await member(c, c.actor.id, 'exclusive')
   if (take && !issue.assigneeId) issue = await claim(c, issue, m)
-  if (issue.assigneeId !== c.actor.id || issue.assignment !== 'accepted') fail(403, 'NOT_ACCEPTED')
+  // Only a version-locked manual dispatch can target a pending assignment. Accept as
+  // the Bot in the lease transaction so a failed reservation rolls back acceptance too.
+  const accepting = c.manualDispatch && c.actor.type === 'bot' && issue.assignment === 'pending'
+  if (issue.assigneeId !== c.actor.id || (!accepting && issue.assignment !== 'accepted')) fail(403, 'NOT_ACCEPTED')
   eligible(m, issue)
   if (!(await ready(c, issue))) fail(409, 'NOT_READY')
   if (!(c.workspace.botModel && c.actor.type === 'bot') && (await load(c)) >= m.capacity) fail(409, 'AT_CAPACITY')
-  return issue
+  return accepting ? assign(c, issue, c.actor.id, 'accept') : issue
 }
 export async function start(c: Context) {
   const { claim: take, version, ...legacy } = parse(startInput, c.body)

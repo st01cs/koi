@@ -1,5 +1,15 @@
 import { product, capabilitiesSchema, upgradePlanSchema, planIdSchema } from '../contracts/index.ts'
 export * from '../contracts/index.ts'
+import type { AttachInput, AttachResult, Link, Onboarding } from './onboarding.ts'
+export type {
+  AttachInput,
+  AttachResult,
+  Onboarding,
+  GrantRequest,
+  Agent as RunnerAgent,
+  Runner,
+  Link as RunnerLink,
+} from './onboarding.ts'
 export class ClientError extends Error {
   constructor(
     public status: number,
@@ -57,6 +67,15 @@ export class Client {
         response.error?.details,
       )
     return response as T
+  }
+  onboarding(botId: string) {
+    return this.v2<Onboarding>('GET', `/bots/${encodeURIComponent(botId)}/onboarding`)
+  }
+  linkRunner(botId: string, runnerId: string, key: string) {
+    return this.v2<Link>('POST', `/bots/${encodeURIComponent(botId)}/runners`, { runnerId }, key)
+  }
+  attachAgent(botId: string, input: AttachInput, key: string) {
+    return this.v2<AttachResult>('POST', `/bots/${encodeURIComponent(botId)}/onboarding`, input, key)
   }
   async capabilities() {
     const result = capabilitiesSchema.safeParse(await this.send('v2', 'GET', '/capabilities'))

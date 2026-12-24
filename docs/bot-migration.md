@@ -2,6 +2,12 @@
 
 首版设计（Q338–Q356），不是可在当前版本执行的升级手册。升级 koi 与[从 Jira 导入](data-migration.md)是两种独立操作；两者都不得把历史记录作为新请求投递。见 [ADR-0035](adr/0035-bot-identity-migration.md)、[ADR-0036](adr/0036-system-principal.md) 和 [ADR-0037](adr/0037-bot-contract-v2.md)。
 
+## 接入配置边界
+
+**Q431**：本次 [Runner 优先接入](bot-runtime.md#先关联-runner再接入-agent)不要求兼容或迁移既有 Agent、Runner、绑定和相关接入配置。不做旧配置匹配、自动转换、授权继承或新旧双轨运行；需要执行时按新流程重新接入。高级手动配置是新建方式，不是旧版兼容入口。
+
+这项取舍只针对接入配置，不取消下文的旧业务身份映射、Jira 导入或业务历史保护，也不授权清库、删除用户文件或改写已有 SQL。新版内部的[原设备重新配对与换机](bot-runtime.md#设备变化与文件保护)仍须支持。
+
 ## 身份与数据归属
 
 **Q338**：业务参与者仅有 Human 与 Bot。`botId` 是 Bot 的 `actorId`，不是另一个需要转换的业务 ID。报告人、负责人、协作者、评审者、关注者都引用 Actor。Human 可有多个空间成员关系；Bot 归属唯一空间，拥有 Home、记忆、技能、例行任务、Agent 配置与活动。`agentId` 独立于业务身份，关联配置版本、模型连接、Runner 绑定。Activity 可含多个 Run；Run 记录实际执行来源。平台内部服务、导入署名和执行资源均非 Actor。

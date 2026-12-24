@@ -14,6 +14,7 @@ export type Context = {
   params: Record<string, string>
   query: Record<string, string>
   admin: boolean
+  manualDispatch?: boolean
   migrating: boolean
   issue: (ref: string, lock?: boolean) => Promise<Issue>
   record: (kind: string, data: Json, issueId?: string | null, projectId?: string | null) => Promise<RecordItem>

@@ -18,6 +18,21 @@
 | 8 | Q315–Q337 | [四入口体验](bot-interfaces.md) |
 | 9 | Q338–Q360 | [升级与兼容](bot-migration.md) · [实施切片](roadmap/implementation-plan.md#bot-重构切片) · [专项验收](prd/bot-acceptance.md) |
 
+## Runner 接入设计索引
+
+**接入流程修订（Q361–Q443）**：本次访谈已确认的目标，非当前版本操作说明。
+
+| 决策 | 设计专题 |
+| --- | --- |
+| Q361–Q368 | [先关联 Runner，再接入 Agent](bot-runtime.md#先关联-runner再接入-agent) |
+| Q369–Q380 | [安装与配对](bot-runtime.md#runner-安装与配对) · [发现与选择](bot-runtime.md#agent-发现与选择) |
+| Q381–Q393 | [本地配置与账号授权](bot-runtime.md#本地配置与账号授权) |
+| Q394–Q405 | [本地工作副本](bot-home.md#runner-上的工作副本) · [工作区选择](bot-runtime.md#按任务选择工作区) · [仓库映射](development.md#仓库映射与原始目录保护) · [工作环境入口](bot-interfaces.md#工作环境入口) |
+| Q406–Q418 | [接入向导与能力检查](bot-interfaces.md#agent-接入向导) · [默认与路由](bot-execution.md#默认-agent-与选择策略) · [分项授权](identity-and-access.md#agent-接入授权) |
+| Q419–Q431 | [暂停与解除关联](bot-runtime.md#暂停与解除关联) · [设备变化与文件保护](bot-runtime.md#设备变化与文件保护) · [本机与空间维护入口](bot-interfaces.md#runner-维护入口) · [不迁移旧接入配置](bot-migration.md#接入配置边界) |
+| Q432–Q437 | [接入关系约束](bot-runtime.md#接入关系约束) · [个人设备、账号与有效期默认值](bot-runtime.md#接入默认策略) |
+| Q438–Q443 | [四入口接入操作](bot-interfaces.md#四入口接入操作) · [首版范围](prd/MVP.md#runner-接入交付边界) · [R0–R9](roadmap/implementation-plan.md#runner-接入重构切片) · [AC-RUN 专项验收](prd/runner-acceptance.md) |
+
 ## 核心场景
 
 人类和 Bot 都可以按授权拆分、分配、承担和评审工作。Atlas 接受一件工作后，即使换用另一个 Agent 接续，负责人仍是 Atlas。只有交给其他参与者才改变责任归属。
@@ -115,6 +130,8 @@
 [Web 界面与人类协作体验](web-experience.md) · [CLI、MCP 与公开 API](client-interfaces.md)
 
 - [ADR-0037：用 v2 切换身份契约，不兼容旧 Agent 写入](adr/0037-bot-contract-v2.md)
+- [ADR-0038：先关联 Runner，再为 Bot 接入 Agent](adr/0038-runner-first-onboarding.md)
+- [ADR-0039：复用本地引擎配置，不继承账号权限](adr/0039-local-engine-profiles.md)
 - [ADR-0003：以 API 为先，核心操作不依赖 Web 界面](adr/0003-api-first.md)
 - [ADR-0004：优先交付自托管，领域模型兼容 SaaS](adr/0004-self-hosted-first.md)
 - [ADR-0020：高风险操作的确认由服务端校验](adr/0020-server-side-confirmation.md)

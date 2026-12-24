@@ -363,8 +363,8 @@ function Delivery({ client, project, bot, actor, t, admin, refresh, openIssue }:
           </div>
           <small>
             {t(
-              '请求不代表已开工。执行仍需接受、就绪和授权。',
-              'Requests do not start a run. Acceptance, readiness and authorization are required.',
+              '请求不代表已开工。工作项就绪后，可在「Agent」中选择「手动执行一次」，授权 Bot 接受并执行。',
+              'Requests do not start a run. For a ready issue, use Agent → Run once to authorize the Bot to accept and run it.',
             )}
           </small>
         </form>

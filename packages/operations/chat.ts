@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { AddOperation } from './index.ts'
+import { modelName } from './onboarding.ts'
 
 const id = z.uuid().toLowerCase()
 const text = z
@@ -13,7 +14,36 @@ export const openChat = z.strictObject({
   topic: text.trim().min(1).max(120).optional(),
   temporary: z.boolean().optional(),
 })
+export const chatResultSchema = z.union([
+  z.strictObject({ id, text: text.trim().min(1) }),
+  z.strictObject({ id, error: z.enum(['denied', 'failed', 'timeout']) }),
+])
+export type ChatResult = z.infer<typeof chatResultSchema>
+export type ChatJob = {
+  id: string
+  botId: string
+  agentId: string
+  profile: string
+  fingerprint: string
+  engine: string
+  model: string
+  prompt: string
+  test: boolean
+  expiresAt: string
+}
+export const liveTestPrompt = 'Reply with exactly OK. Do not use any tools or access files.'
+export const testAgent = z.strictObject({
+  confirm: z.boolean().refine((confirmed) => confirmed, 'Explicit confirmation required'),
+})
+export type ChatJobStatus = 'queued' | 'running' | 'passed' | 'failed' | 'expired'
+export type ChatAgent = { agentId: string; name: string; model: string; isDefault: boolean }
 export const sendMessage = z.strictObject({
+  agentId: id.optional(),
+  model: modelName.optional(),
+  run: z
+    .boolean()
+    .optional()
+    .describe('Request one potentially billable reply for this message only. Requires explicit consent.'),
   text: text.optional(),
   replyTo: id.optional(),
   mentionIds: ids.optional(),
@@ -70,14 +100,36 @@ export type ChatMessage = {
   card: Card | null
   issueIds: string[]
   position: number
+  jobStatus?: ChatJobStatus | null
+  expiresAt?: string | null
 }
 export type ChatFeed = { items: ChatMessage[]; cursor: number; more: boolean }
 export type ChatPreview = { confirmation: string; audienceIds: string[]; duplicates: number }
 export function registerChat(add: AddOperation) {
+  const test = '/bots/:botId/onboarding/:agentId/test'
+  add('agent test-status', 'Read the last test without running a model / 查看最近测试，不调用模型', 'GET', test, {
+    botId: id,
+    agentId: id,
+  })
+  add(
+    'agent test',
+    'Request one isolated test only with explicit consent. May incur charges / 明确同意后执行一次隔离测试，可能计费',
+    'POST',
+    test,
+    { botId: id, agentId: id, ...testAgent.shape },
+    'rest',
+  )
   const room = { conversationId: id }
   const root = '/conversations'
   const messages = root + '/:conversationId/messages'
   const message = messages + '/:messageId'
+  add(
+    'chat agents',
+    'Available Agents for one message / 查看本条消息可用的 Agent',
+    'GET',
+    root + '/:conversationId/agents',
+    { ...room, botId: id },
+  )
   add('chat list', 'List your conversations / 查看参与的会话', 'GET', root)
   add(
     'chat open',
@@ -97,9 +149,21 @@ export function registerChat(add: AddOperation) {
     root + '/:conversationId/read',
     { ...room, cursor: z.int().nonnegative() },
   )
+  // OpenAPI uses the first matching operation. The CLI/MCP variant below cannot trigger model use.
+  add(
+    'chat request',
+    'Send a message. Only run:true requests a potentially billable Bot reply / 仅 run:true 调用模型，可能计费',
+    'POST',
+    messages,
+    {
+      ...room,
+      ...sendMessage.shape,
+    },
+    'rest',
+  )
   add('chat send', 'Send a message, reply or live card / 发送消息、回复或卡片', 'POST', messages, {
     ...room,
-    ...sendMessage.shape,
+    ...sendMessage.omit({ run: true, agentId: true, model: true }).shape,
   })
   add(
     'chat change',

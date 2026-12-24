@@ -4,6 +4,8 @@
 
 ## 版本选择
 
+[Runner 专项：AC-RUN-01–24](runner.md)按 R0–R9 选择场景、设备、账号和证据。`drive runner` 只验证合成设备接入和控制，不启动外部模型。
+
 [Bot 专项：AC-BOT-01–30](bot.md)按 v2 契约检查、独立环境、交叉回读及恢复证据执行，按需使用 `upgrade`、`bot` 和 `recovery`。另有两个独立的[容量命令](bot.md#合成负载预检)。四个旧版驱动只验证 v1，不能证明 Bot 通过。
 
 ## Baseline preconditions
@@ -12,7 +14,7 @@
 
 ## Driving conventions
 
-单项命令如 `.agents/skills/verify-koi/verify.mjs run board`。下文的 `drive …` 是 `launch` 后在同一 PTY 内发送的等效命令。UI 名称默认指 `getByTestId()`，方括号为 CSS；`bot` 和 `recovery` 使用 `/api/v2`，`upgrade` 跨版本，旧版场景使用 `/api/v1`。使用本轮动态 ID，不能硬编码上一次的 UUID。
+单项命令如 `.agents/skills/verify-koi/verify.mjs run board`。下文的 `drive …` 是 `launch` 后在同一 PTY 内发送的等效命令。UI 名称默认指 `getByTestId()`，方括号为 CSS；`runner`、`bot` 和 `recovery` 使用 `/api/v2`，`upgrade` 跨版本，旧版场景使用 `/api/v1`。使用本轮动态 ID，不能硬编码上一次的 UUID。
 
 ## Proof and skip reporting
 
@@ -22,6 +24,7 @@
 
 | 驱动 | 用户路径 | 相关验收 |
 | --- | --- | --- |
+| [runner](runner.md) | 移动和桌面向导、分项授权、能力、暂停与恢复、变更拒绝、设置、CLI 与 MCP 回读 | AC-RUN-01、02、04、06、10、16、20–23 部分；不代替 AC-RUN-24 |
 | [upgrade](upgrade.md) | 七份旧 SQL 预检、追加迁移、冻结拒绝、v2 设置页与 CLI/REST 核验、刷新过期计划 | AC-01、02、05、43、45；AC-BOT-21、24、26 部分 |
 | [bot](bot.md) | 七份旧迁移的批准副本演练、Bot 身份与 Home、空间设置 → 自动化的权限和历史、设备、交付、聊天、记忆、调度、Jira 署名、统一待处理与移动审批 | B1–B8 和 B9 部分，不能代替物理设备或外部模型 |
 | [recovery](bot.md#恢复演练) | 空闲设备配对、附件备份、旧副本恢复、删除重放、凭证失效、重启回读 | AC-43、AC-BOT-26 部分 |

@@ -1,85 +1,107 @@
-import { createRoot } from 'react-dom/client'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
-import { createRootRoute, createRouter, RouterProvider, useRouterState } from '@tanstack/react-router'
+import { createRootRoute, createRouter, ErrorComponent, RouterProvider, useRouterState } from '@tanstack/react-router'
 import {
+  Activity,
   ArrowRight,
-  Plus,
+  Bot,
+  ChartColumn,
+  Check,
   ChevronRight,
   ChevronsUpDown,
-  PanelLeft,
-  Search,
-  Inbox,
-  MessagesSquare,
-  Ellipsis,
-  SquareUserRound,
-  Bot,
-  Activity,
-  NotebookText,
-  Workflow,
-  Settings2,
-  FileInput,
-  ChartColumn,
   Columns3,
-  List,
-  Network,
-  Layers3,
-  Sun,
-  Moon,
-  Monitor,
-  Languages,
-  LogOut,
   Command,
+  Ellipsis,
+  FileInput,
   FolderKanban,
-  Check,
+  Inbox,
+  Languages,
+  Layers3,
+  List,
+  LogOut,
+  MessagesSquare,
+  Monitor,
+  Moon,
+  Network,
+  NotebookText,
+  PanelLeft,
+  Plus,
+  Search,
+  Settings2,
+  SquareUserRound,
   Star,
+  Sun,
+  Workflow,
 } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { createRoot } from 'react-dom/client'
 import {
+  type Bot as BotProfile,
   Client,
   ClientError,
-  product,
-  type Me,
-  type Workspace,
-  type Project,
-  type Page,
-  type Bot as BotProfile,
   type Issue,
+  type Me,
+  type Page,
+  type Project,
+  product,
   type RecordItem,
+  type Workspace,
 } from '../../../packages/sdk/index.ts'
+import MyWork, { PendingList, usePending } from './bots/MyWork.tsx'
 import {
-  route,
   defaults,
-  workspaceView,
-  workspaceMembers,
-  type Member,
   type LocationState,
+  type Member,
+  route,
   type View,
+  workspaceMembers,
+  workspaceView,
 } from './model.ts'
 import {
   Avatar,
   Current,
-  Recovery,
+  type Lang,
   Language,
   Modal,
   Notice,
+  Recovery,
   useAction,
   useGet,
   useIssues,
   useText,
-  type Lang,
 } from './ui.tsx'
 import { Work } from './Work.tsx'
-import MyWork, { PendingList, usePending } from './bots/MyWork.tsx'
+
 const Messages = lazy(() => import('./bots/Messages.tsx'))
 const CreateIssue = lazy(() => import('./Detail.tsx').then((m) => ({ default: m.CreateIssue })))
 const Detail = lazy(() => import('./Detail.tsx').then((m) => ({ default: m.Detail })))
 const Docs = lazy(() => import('./Detail.tsx').then((m) => ({ default: m.Docs })))
+
 import './style.css'
+
 const BotCenter = lazy(() => import('./bots/BotCenter.tsx'))
+const RunnerSettings = lazy(() => import('./runners/RunnerSettings.tsx'))
 const Ops = lazy(() => import('./Ops.tsx'))
 const Import = lazy(() => import('./Import.tsx'))
 const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 15000 } } })
-const router = createRouter({ routeTree: createRootRoute({ component: App }) })
+const preloadErrors = new WeakSet<Error>()
+window.addEventListener('vite:preloadError', ({ payload }) => {
+  if (payload instanceof Error) preloadErrors.add(payload)
+})
+const router = createRouter({ routeTree: createRootRoute({ component: App, errorComponent: RouteError }) })
+function RouteError({ error }: { error: unknown }) {
+  if (!(error instanceof Error && preloadErrors.has(error))) return <ErrorComponent error={error} />
+  const en = localStorage.lang === 'en'
+  return (
+    <main className="w-auth">
+      <section className="w-login w-stack">
+        <p role="alert">{en ? 'Part of this page failed to load.' : '部分页面内容加载失败。'}</p>
+        <button type="button" className="w-btn primary" data-testid="chunk-reload" onClick={() => location.reload()}>
+          {en ? 'Reload page' : '刷新页面'}
+        </button>
+      </section>
+    </main>
+  )
+}
 function go(changes: Partial<LocationState>, replace = false) {
   const state = { ...route.parse(router.state.location.search), ...changes }
   const search = Object.fromEntries(Object.entries(state).filter(([k, v]) => v && v !== Reflect.get(defaults, k)))
@@ -331,7 +353,8 @@ function WorkspaceView({
       : (actors.data?.items ?? []),
     actor = people.find((a) => a.id === me.actor.id) ?? (space.botModel ? { ...me.actor, role: space.role } : me.actor)
   const personal = space.botModel && loc.view === 'mine'
-  const workspacePage = personal || loc.view === 'messages' || loc.view === 'bots'
+  const standaloneSettings = space.botModel && !project && loc.view === 'settings'
+  const workspacePage = standaloneSettings || personal || loc.view === 'messages' || loc.view === 'bots'
   const data = useIssues(client, workspacePage && !loc.issue && !panel ? undefined : project?.id)
   const quick = useGet<Page<Issue>>(
     client,
@@ -492,6 +515,13 @@ function WorkspaceView({
       <div role="status" className="w-empty">
         …
       </div>
+    ) : standaloneSettings ? (
+      <section className="r-standalone">
+        <div className="w-stack" data-testid="tab-runners">
+          <h1>{t('空间设置', 'Workspace settings')}</h1>
+          <RunnerSettings {...shared} />
+        </div>
+      </section>
     ) : personal ? (
       <MyWork
         {...queue}
@@ -640,6 +670,7 @@ function WorkspaceView({
                 {stars.includes(p.id) && <Star size={12} />}
               </button>
             ))}
+        {!project && space.botModel && link('settings')}
         {project && (
           <>
             <div className="w-section">{t('工作空间', 'Workspace')}</div>

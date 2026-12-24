@@ -1,10 +1,9 @@
-import { idempotencyKey } from '../idempotency.ts'
-import { useState } from 'react'
 import {
   Archive,
   ArrowLeft,
   Bot as BotIcon,
   ChevronRight,
+  MessagesSquare,
   Pause,
   Pencil,
   Play,
@@ -12,9 +11,10 @@ import {
   RotateCcw,
   Search,
   Stethoscope,
-  MessagesSquare,
 } from 'lucide-react'
+import { useState } from 'react'
 import type { Bot, Page } from '../../../../packages/sdk/index.ts'
+import { idempotencyKey } from '../idempotency.ts'
 import { Notice, type Scope, tone, useGet, useText } from '../ui.tsx'
 import { BotForm } from './BotForm.tsx'
 import { roles, states, templates, useIdentityAction } from './identity.ts'
@@ -348,7 +348,7 @@ function Readiness({ client, project, bot, go }: Props & { bot: Bot }) {
   const fixes: Record<string, string> = {
     AGENT_DISABLED: t('启用 Agent。', 'Enable an Agent.'),
     CONNECTION_UNAVAILABLE: t('检查模型连接。', 'Check the model connection.'),
-    NO_BINDING: t('绑定获准的 Runner。', 'Bind an authorized Runner.'),
+    NO_BINDING: t('检查 Agent 的工作环境与项目授权。', 'Check the Agent environment and project access.'),
     BINDING_UNAVAILABLE: t('核对项目和绑定范围。', 'Check the project and binding scope.'),
     DEVICE_OFFLINE: t('重新连接 Runner。', 'Reconnect the Runner.'),
     DEVICE_REFUSED: t('请在设备上核准绑定。', 'Approve the binding on the device.'),
@@ -402,7 +402,7 @@ function Readiness({ client, project, bot, go }: Props & { bot: Bot }) {
           {t('检查文件', 'Inspect files')}
         </button>
         <button className="w-btn" type="button" onClick={() => go({ botTab: 'routing' })}>
-          {t('检查配置与环境', 'Check configuration and environment')}
+          {t('添加 Agent 或检查环境', 'Add Agent or check environment')}
         </button>
       </div>
     </section>

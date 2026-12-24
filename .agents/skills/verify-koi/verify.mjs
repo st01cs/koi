@@ -28,6 +28,7 @@ import { chromium } from 'playwright'
 const root = resolve(import.meta.dirname, '../../..')
 const [mode, ...features] = process.argv.slice(2)
 const recipes = {
+  runner: ['runner-flow.ts'],
   board: [],
   jira: ['browser.ts', 'scenarios.ts', 'migration-behavior.ts'],
   delivery: ['entries.ts'],
@@ -36,6 +37,18 @@ const recipes = {
   recovery: [],
   bot: ['bot-automation.ts', 'bot-flow.ts', 'bot-jira.ts', 'bot-browser.ts'],
 }
+const runnerImages = [
+  'runner-select',
+  'runner-profiles',
+  'runner-confirm',
+  'runner-approval',
+  'runner-capabilities',
+  'runner-settings',
+  'runner-grants',
+  'runner-mobile',
+  'runner-mobile-complete',
+  'runner-mobile-settings',
+]
 const botImages = [
   'bot-automation',
   'bot-automation-history',
@@ -51,6 +64,8 @@ const botImages = [
   'bot-activity',
   'bot-pending',
   'bot-approval',
+  'bot-thread',
+  'bot-thread-mobile',
 ]
 const names = Object.keys(recipes)
 const proofRoot = join(root, '.audit/verify-koi')
@@ -80,12 +95,15 @@ if (mode === 'audit') {
     events('restarted').some((r) => r.worker !== ready.worker && r.api !== ready.api),
     'Expected service restart',
   )
+  const hasRunner = clean.passed.includes('runner')
+  const expected = names.filter((name) => hasRunner || name !== 'runner').sort()
   for (const list of [clean.passed, events('drive').map((r) => r.name), events('PASS').map((r) => r.name)])
-    assert.deepEqual([...list].sort(), [...names].sort(), 'Need all seven scenarios on one build')
+    assert.deepEqual([...list].sort(), expected, 'Need all seven baseline scenarios on one build')
   for (const r of events('drive')) assert.equal(rows[rows.indexOf(r) - 1].event, 'doctor')
   for (const r of events('command')) assert.equal(r.exit, 0, r.command)
   const images = [
     ...botImages,
+    ...(hasRunner ? runnerImages : []),
     'board-before',
     'board-after',
     'board-reopened',
@@ -119,6 +137,7 @@ if (mode === 'audit') {
       snapshot.erased === 1 &&
       restart.restart,
   )
+  if (hasRunner) checkRunner(stdout('runner-runner-flow.ts'))
   const flow = stdout('bot-bot-flow.ts')
   for (let i = 1; i <= 8; i++) assert(flow.includes('B' + i), 'Missing Bot slice ' + i)
   const pending = summary('bot-bot-flow.ts')
@@ -143,7 +162,7 @@ if (mode === 'audit') {
       localEvidence: true,
       release: false,
       requires: [
-        'AC-01..46 + AC-BOT-01..30 same-build acceptance',
+        'AC-01..46 + AC-BOT-01..30 + AC-RUN-01..24 same-build acceptance',
         'Jira Cloud/DC CSV/API',
         'real engines and physical devices',
         'AC-46 load',
@@ -336,7 +355,7 @@ async function launch() {
   record('starting', { proof, cwd })
   mkdirSync(path('tmp'))
   for (const bin of ['initdb', 'postgres']) assert.match(run(bin, ['--version']), /PostgreSQL\) 18\./)
-  for (const folder of ['apps', 'modules', 'packages', 'tooling'])
+  for (const folder of ['apps', 'modules', 'packages', 'tooling', 'packaging'])
     cpSync(join(root, folder), path(folder), {
       recursive: true,
       filter: (src, dest) => !['node_modules', 'dist'].includes(basename(dest)) && !basename(src).startsWith('.'),
@@ -605,6 +624,21 @@ async function upgrade() {
     await verifyPreview(after, 'refreshed')
   })
 }
+function checkRunner(output) {
+  const result = JSON.parse(output.trim().split('\n').at(-1))
+  assert.deepEqual(result.entries, ['Web', 'REST', 'CLI', 'MCP stdio'])
+  assert(result.synthetic && result.agentId && result.paused && result.detached && result.release === false)
+  assert(result.mobile && result.localApproval && result.restored)
+  assert.equal(result.before, 'LOCAL_APPROVAL_REQUIRED')
+  assert.equal(result.rejected, 'PROFILE_CHANGED')
+  assert.equal(result.linkPaused, 'PAUSED')
+  assert.equal(result.localPause, 'DEVICE_REFUSED')
+  const { grants } = result
+  assert(grants.selfGrantRejected && grants.created && grants.resumed)
+  assert.deepEqual(grants.partial, ['device'])
+  assert.equal(grants.approval, 'approved')
+  assert(result.capabilities.chat && !result.capabilities.push)
+}
 function keepScreenshot(source, target = source) {
   const files = globSync(`.audit/screenshots/run-*/${source}.png`, { cwd })
   assert.equal(files.length, 1, `Expected one ${source} screenshot in the isolated run`)
@@ -629,6 +663,10 @@ async function drive(name) {
           .map((l) => JSON.parse(l).mode),
         ['rest', 'cli', 'mcp', 'mixed'],
       )
+    if (file === 'runner-flow.ts') {
+      checkRunner(output)
+      for (const image of runnerImages) keepScreenshot(image)
+    }
     if (file === 'bot-browser.ts') for (const image of botImages) keepScreenshot(image)
     if (file === 'browser.ts')
       for (const image of ['jira-preview', 'jira-completed', 'jira-agent']) keepScreenshot(image)

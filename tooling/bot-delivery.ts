@@ -29,8 +29,10 @@ async function secondDevice(admin: Client, root: string, projectId: string) {
     auth: 'local',
     models: ['default'],
   })
+  await admin.post(root + '/runners', { runnerId: station.id })
   const tools = ['inspect']
   const { agentId } = await admin.post<{ agentId: string }>(root + '/agents', {
+    runnerId: station.id,
     connectionId: connection.id,
     model: 'default',
     name: 'Recovery',

@@ -34,6 +34,17 @@ Example tool calls for an authorized human and an active Bot:
 
 Use the current issue version and returned Bot ID. Connect as the assignee for `issue_accept` or as an eligible actor for `issue_claim` on an unassigned issue. Both tools take `ref` and an optional `idempotencyKey`.
 
+## Runner onboarding
+
+Use `--v2 --extended`. Pass `{"operation":"bot_agent_add"}` to `discover` to inspect the permitted inputs.
+
+1. Read `bot_onboarding` with `botId`. Use `device_list` to inspect visible Runners and `runner_agents` with `runnerId` to get profile keys and fingerprints. Request a rescan with `runner_update` and `{"id":"<Runner UUID>","action":"scan"}`.
+2. Link the selected Runner with `bot_runner_link` and `botId`, `runnerId`. Save an optional draft with `bot_agent_draft`.
+3. Call `bot_agent_add` with `botId`, `runnerId`, `profile` and `fingerprint`. If `pending` is true, stop. The appropriate owners must review the request outside MCP. Check `bot_onboarding` before repeating the same request with a new `idempotencyKey` after approval.
+4. Use `bot_agent_update` to set the default, rename, pause, resume or detach an Agent. Use `bot_runner_update` for a Bot link. `runner_update` can request a scan, rename, pause, resume or revoke platform access. It cannot lift a local pause.
+
+MCP cannot issue or exchange device credentials, grant access, configure manual placements, bind projects directly, or authorize directory changes. It rejects `consent` and `directWrite`. A stale fingerprint returns `PROFILE_CHANGED` with `error.next.operation` set to `runner_agents`. Inspect the current profile before retrying.
+
 ## Verify the workflow
 
 Use a disposable test project with a member who can create and claim issues, available execution capacity, and another eligible reviewer. Set `API_URL`, `API_TOKEN`, `WORKSPACE_ID`, `PROJECT_ID` and `REVIEWER_ID`. Each command creates an issue and attachment, runs a synthetic Node test, checks a retried claim, suspends for a blocker, resumes, submits evidence, and finishes the run. The review stays open. The JSON result identifies the issue, actor, run, reviewer, submission, entry points and event history.

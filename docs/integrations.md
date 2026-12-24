@@ -46,7 +46,7 @@
 
 | 优先级 | 方向 |
 | --- | --- |
-| P0 | GitHub 仓库、提交、合并请求与检查；通用 Webhook；Claude Code 和 Codex 接入与执行 |
+| P0 | GitHub 仓库、提交、合并请求与检查；通用 Webhook；Codex CLI、Claude Code、Gemini CLI 和 OpenCode 接入与执行 |
 | P1 | GitLab、通用 CI/CD、Slack、飞书 |
 | P2 | Bitbucket、Notion、Confluence、更多 Agent 运行环境 |
 

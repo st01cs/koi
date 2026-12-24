@@ -6,7 +6,12 @@ import { bot } from '../access.ts'
 import { digest } from './devices.ts'
 
 type Choice = z.infer<typeof preference>
-type Candidate = {
+import { localBlock, placementFields, type Placement } from './availability.ts'
+type Candidate = Placement & {
+  isDefault: boolean
+  policy: string
+  dailyExceeded: boolean
+  background: boolean
   agentId: string
   version: number
   config: z.infer<typeof agent>
@@ -34,22 +39,25 @@ async function candidates(c: Context, botId: string, projectId?: string, binding
       `with configs as (
     select distinct on (agent_id) * from agent_config_revisions where bot_id=$1 and ($4::int is null or version=$4)
       order by agent_id,version desc
-  ) select a.agent_id as "agentId",a.version,a.config,
+  ) select a.agent_id as "agentId",a.version,a.config,${placementFields},p.background,
+    coalesce(p.daily_runs<=usage.daily,false) as "dailyExceeded",
     not exists(select from agent_config_revisions later where later.agent_id=a.agent_id and later.version>=a.version and later.config->>'enabled'='false') enabled,
     m.spec-'secretRef' spec,m.state='active' as "connectionActive",m.generation as "connectionGeneration",
-    b.id as "bindingId",b.runner_id as "runnerId",b.state='active' and b.valid_until>clock_timestamp() as "bindingActive",b.generation as "bindingGeneration",
+    b.id as "bindingId",p.runner_id as "runnerId",b.state='active' and b.valid_until>clock_timestamp() as "bindingActive",b.generation as "bindingGeneration",
     b.connection_id=a.connection_id and b.model=a.config->>'model' and b.mode=a.config->>'mode' as matches,
-    d.generation as "deviceGeneration",d.report,d.trust,
-    not d.revoked and d.valid_until>clock_timestamp() and d.last_seen>clock_timestamp()-interval '2 minutes' as online,
-    least(member.capacity-u.bot_load,limits.slots-u.bot_load,(a.config->>'slots')::int-u.agent_load,
+    d.generation as "deviceGeneration",
+    least(case when usage.busy and not p.manual then 0 end,member.capacity-u.bot_load,limits.slots-u.bot_load,(a.config->>'slots')::int-u.agent_load,
       (m.spec->>'slots')::int-u.connection_load,d.slots-u.device_load,(d.report->>'slots')::int-u.device_load,b.slots-u.binding_load) as free,
     limits.daily_runs-u.daily as remaining
     from configs a join routing_connections m on m.id=a.connection_id and m.bot_id=a.bot_id
+    join agent_placements p on p.agent_id=a.agent_id and p.bot_id=a.bot_id and p.state<>'detached'
+    join runner_links l on l.bot_id=p.bot_id and l.runner_id=p.runner_id
     join members member on member.actor_id=a.bot_id
     left join routing_budgets limits on limits.bot_id=a.bot_id
-    left join routing_bindings b on b.bot_id=a.bot_id and b.agent_id=a.agent_id and b.project_id in(select id from projects)
+    left join routing_bindings b on b.runner_id=p.runner_id and b.bot_id=a.bot_id and b.agent_id=a.agent_id and b.project_id in(select id from projects)
       and ($2::uuid is null or b.project_id=$2)
-    left join routing_devices d on d.id=b.runner_id
+    join routing_devices d on d.id=p.runner_id
+    cross join lateral profile_load(p.runner_id,p.fingerprint) usage
     cross join lateral routing_load(a.bot_id,a.agent_id,b.runner_id,b.id,a.connection_id) u
     where ($3::uuid is null or b.id=$3)`,
       [botId, projectId, bindingId, version],
@@ -62,9 +70,9 @@ function exclude(r: Candidate, issue?: Issue, existing = false) {
   if (!r.connectionActive) return 'CONNECTION_UNAVAILABLE'
   if (!r.bindingId) return 'NO_BINDING'
   if (!r.bindingActive || !r.matches) return 'BINDING_UNAVAILABLE'
-  if (!r.online || !r.report) return 'DEVICE_OFFLINE'
-  if (!r.report.accepting || !r.report.approved.includes(r.bindingId)) return 'DEVICE_REFUSED'
-  if (!r.trust || !r.report.isolated) return 'ISOLATION_REQUIRED'
+  const block = localBlock(r, existing)
+  if (block) return block
+  if (!r.report?.approved.includes(r.bindingId)) return 'DEVICE_REFUSED'
   if (
     !r.report.engines.includes(r.spec.engine) ||
     !r.report.modes.includes(r.config.mode) ||
@@ -81,12 +89,17 @@ function exclude(r: Candidate, issue?: Issue, existing = false) {
   return null
 }
 
+function selectedModel(r: Candidate) {
+  return r.policy === 'fixed'
+    ? r.config.model
+    : (r.report?.profiles?.find((p) => p.key === r.profile)?.model ?? 'local')
+}
 function rank(r: Candidate, choice: Choice, active: boolean, issue?: Issue) {
   const match =
     (!choice.agentId || choice.agentId === r.agentId) &&
     (!choice.runnerId || choice.runnerId === r.runnerId) &&
     (!choice.engine || choice.engine === r.spec.engine) &&
-    (!choice.model || choice.model === r.config.model)
+    (!choice.model || choice.model === selectedModel(r))
   const reason = !active
     ? 'BOT_UNAVAILABLE'
     : choice.mode === 'Required' && !match
@@ -99,9 +112,13 @@ function rank(r: Candidate, choice: Choice, active: boolean, issue?: Issue) {
     configVersion: r.version,
     name: r.config.name,
     engine: r.spec.engine,
-    model: r.config.model,
+    model: selectedModel(r),
     reason,
-    preferred: choice.mode === 'Preferred' && match,
+    preferred:
+      choice.mode === 'Preferred' &&
+      match &&
+      (!!choice.agentId || !!choice.runnerId || !!choice.engine || !!choice.model || r.isDefault),
+    isDefault: r.isDefault,
     priority: r.config.priority,
     free: r.free,
     rule:
@@ -123,6 +140,7 @@ export async function preview(c: Context) {
         Number(b.rule) - Number(a.rule) ||
         b.priority - a.priority ||
         b.free - a.free ||
+        Number(b.isDefault) - Number(a.isDefault) ||
         a.agentId.localeCompare(b.agentId) ||
         String(a.bindingId).localeCompare(String(b.bindingId)),
     )
@@ -160,7 +178,13 @@ export async function reserve(c: Context, issue: Issue): Promise<Record<string, 
     fail(409, 'NO_CONFIGURATION')
   const { agentId, bindingId } = z.object({ agentId: z.uuid(), bindingId: z.uuid() }).parse(c.body)
   const r = await authorized(c, issue, agentId, bindingId)
+  const background = !c.manualDispatch && !r.manual
+  if (background) {
+    if (!r.background) fail(403, 'BACKGROUND_DENIED')
+    if (r.dailyExceeded) fail(409, 'BUDGET_EXHAUSTED')
+  }
   return {
+    background,
     agentId: r.agentId,
     configVersion: r.version,
     bindingId: r.bindingId,
@@ -169,7 +193,7 @@ export async function reserve(c: Context, issue: Issue): Promise<Record<string, 
     bindingGeneration: r.bindingGeneration,
     deviceGeneration: r.deviceGeneration,
     connectionGeneration: r.connectionGeneration,
-    model: r.config.model,
+    model: selectedModel(r),
     tools: r.config.tools,
     engine: r.spec.engine,
     provider: r.spec.provider,
@@ -197,5 +221,6 @@ export async function revalidate(c: Context, run: Run): Promise<void> {
     r.connectionGeneration !== run.data.connectionGeneration
   )
     fail(403, 'ROUTE_REVOKED')
+  if (run.data?.background && !r.background) fail(403, 'BACKGROUND_DENIED')
   if (Date.now() >= Date.parse(run.createdAt) + r.config.timeoutMinutes * 60000) fail(409, 'RUN_TIMEOUT')
 }

@@ -93,7 +93,15 @@ export function registerHome(add: AddOperation) {
 }
 
 export const directives = ['SOUL.md', 'AGENTS.md', 'CLAUDE.md', 'IDENTITY.md', 'TOOLS.md', 'HEARTBEAT.md']
+// All Runner filenames are flat and closed. Only koi maps a scoped Home path to INSTRUCTIONS.md.
+export const runnerFiles = [...directives, 'Memory.md', 'INSTRUCTIONS.md']
+export const instructions = (agentId: string) => `agents/${z.uuid().parse(agentId)}/INSTRUCTIONS.md`
+export function runnerPaths(agentId: string, engine: string) {
+  return [...directives.filter((p) => p !== 'CLAUDE.md' || engine === 'claude'), 'Memory.md', instructions(agentId)]
+}
 export function homeAccess(path: string, admin: boolean) {
+  const agent = /^agents\/([0-9a-f-]{36})\/INSTRUCTIONS\.md$/.exec(path)
+  if (admin && agent && z.uuid().safeParse(agent[1]).success) return 'approval'
   if (directives.includes(path)) return 'approval'
   if (path === 'Memory.md') return 'index'
   const match =

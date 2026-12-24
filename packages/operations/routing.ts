@@ -1,18 +1,20 @@
 import { z } from 'zod'
+import { chatResultSchema } from './chat.ts'
 import type { AddOperation } from './index.ts'
 
 const id = z.uuid()
 const name = z.string().trim().min(1).max(100)
 const symbol = z.string().regex(/^[\w.:-]{1,100}$/)
 const slots = z.int().min(1).max(64)
-const engine = z.enum(['codex', 'claude'])
+import { engine, profile, repositoryAlias, deviceChange, modelName } from './onboarding.ts'
+export { deviceChange }
 const mode = z.enum(['scratch', 'worktree', 'checkout'])
 const list = z.array(symbol).max(100)
 const secret = z.string().min(32).max(128)
 export const connection = z.strictObject({
   provider: symbol,
   engine,
-  models: z.array(symbol).min(1).max(100),
+  models: z.array(modelName).min(1).max(100),
   auth: z.enum(['local', 'apiKey']),
   secretRef: id.optional(),
   endpoint: z
@@ -27,7 +29,7 @@ export const connectionState = z.strictObject({ state: z.enum(['active', 'expire
 const agentFields = {
   name,
   connectionId: id,
-  model: symbol,
+  model: modelName,
   enabled: z.boolean(),
   responsibility: z.string().max(500),
   capabilities: list,
@@ -54,6 +56,7 @@ export const agent = z.strictObject({
   slots: slots.default(1),
   timeoutMinutes: agentFields.timeoutMinutes.default(60),
 })
+export const manualAgent = agent.extend({ runnerId: id, manualProfile: repositoryAlias.optional() })
 export const revision = z.strictObject({
   ...z.object(agentFields).partial().shape,
   version: z.int().positive(),
@@ -66,13 +69,23 @@ export const deviceRegistration = z.strictObject({
   trust: z.int().min(0).max(4).default(0),
   slots: slots.default(1),
 })
-export const deviceChange = z.strictObject({ action: z.enum(['rotate', 'revoke']) })
 export const pair = z.strictObject({ pairCode: secret })
 export const report = z.strictObject({
   credential: secret,
   accepting: z.boolean(),
   isolated: z.boolean(),
-  engines: z.array(engine).max(2),
+  engines: z.array(engine).max(4),
+  chatResult: chatResultSchema.optional(),
+  homeSync: z
+    .array(z.strictObject({ agentId: id, revision: z.int().nonnegative(), state: z.enum(['synced', 'conflict']) }))
+    .max(200)
+    .optional(),
+  approvedAgents: z.array(id).max(200).optional(),
+  profiles: z.array(profile).max(100).optional(),
+  scannedAt: z.iso.datetime().optional(),
+  paused: z.boolean().optional(),
+  repositories: z.array(repositoryAlias).max(100).optional(),
+  runnerVersion: name.optional(),
   tools: list,
   modes: z.array(mode).max(3),
   approved: z.array(id).max(200),
@@ -92,7 +105,7 @@ export const preference = z.strictObject({
   mode: z.enum(['Auto', 'Preferred', 'Required']).default('Auto'),
   agentId: id.optional(),
   engine: engine.optional(),
-  model: symbol.optional(),
+  model: modelName.optional(),
   runnerId: id.optional(),
   projectId: id.optional(),
   ref: name.optional(),
@@ -138,7 +151,7 @@ export function registerRouting(add: AddOperation) {
     'Configure a Bot Agent / 新建执行配置',
     'POST',
     root + '/agents',
-    { ...bot, ...agent.shape },
+    { ...bot, ...manualAgent.shape },
     'extended',
   )
   add(

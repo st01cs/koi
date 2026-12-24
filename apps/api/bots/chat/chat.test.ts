@@ -1,7 +1,14 @@
 import { expect, test } from 'vitest'
 import { z } from 'zod'
-import { changeMessage, registerChat } from '../../../../packages/operations/chat.ts'
-import { operation } from '../../../../packages/operations/index.ts'
+import {
+  changeMessage,
+  chatResultSchema,
+  registerChat,
+  sendMessage,
+  testAgent,
+} from '../../../../packages/operations/chat.ts'
+import { catalog, operation } from '../../../../packages/operations/index.ts'
+import { describe } from '../../spec.ts'
 import { register, transition } from './index.ts'
 
 const live = {
@@ -36,7 +43,7 @@ test('withdrawal removes content, card and wake targets. It cannot be edited bac
   ).toThrow('CHAT_STALE')
   expect(() => transition(original, { action: 'resolve', version: 2 }, 'author')).toThrow('CHAT_INVALID_TRANSITION')
 })
-test('CLI/MCP expose the registered conversation endpoints with strict input schemas', () => {
+test('every chat route has a strict operation and only the REST message schema exposes execution', () => {
   const routes: string[] = []
   register((method, path) => {
     routes.push(method + ' ' + path)
@@ -47,7 +54,46 @@ test('CLI/MCP expose the registered conversation endpoints with strict input sch
     tools.push(op.method + ' ' + op.path)
     expect(z.toJSONSchema(op.input, { io: 'input' }).additionalProperties).toBe(false)
   })
-  expect(tools.sort()).toEqual(routes.sort())
+  const messages = '/conversations/:conversationId/messages'
+  expect(tools.sort()).toEqual([...routes, 'POST ' + messages].sort())
+  expect(describe('POST', messages).requestBody?.content['application/json'].schema.properties).toHaveProperty('run')
   expect(changeMessage.safeParse({ action: 'append', text: 'a' }).success).toBe(false)
   expect(changeMessage.safeParse({ action: 'approve', version: 1 }).success).toBe(false)
+})
+
+test('ordinary messages never opt into paid execution, and a test cannot carry a caller prompt', () => {
+  expect(sendMessage.parse({ text: 'hello' }).run).toBeUndefined()
+  expect(sendMessage.parse({ text: 'hello', run: true }).run).toBe(true)
+  expect(sendMessage.safeParse({ text: 'hello', run: 'true' }).success).toBe(false)
+  expect(testAgent.safeParse({}).success).toBe(false)
+  expect(testAgent.safeParse({ confirm: false }).success).toBe(false)
+  expect(testAgent.safeParse({ confirm: true, prompt: 'read a file' }).success).toBe(false)
+  expect(testAgent.safeParse({ confirm: true }).success).toBe(true)
+})
+
+test('device results accept one reply or a safe error code, not diagnostics or target overrides', () => {
+  const id = '0df166ab-9a9d-4c7f-aa60-5b1993bec95d'
+  expect(chatResultSchema.safeParse({ id, text: 'OK' }).success).toBe(true)
+  expect(chatResultSchema.safeParse({ id, error: 'denied' }).success).toBe(true)
+  for (const payload of [
+    { text: ' ' },
+    { text: 'x'.repeat(16001) },
+    { error: 'raw trace' },
+    { error: 'failed', text: 'OK' },
+    { text: 'OK', botId: id },
+  ]) {
+    expect(chatResultSchema.safeParse({ id, ...payload }).success).toBe(false)
+  }
+})
+
+test('MCP and CLI can send ordinary messages and inspect diagnostics, never authorize a model call', () => {
+  for (const tier of ['core', 'extended', 'cli'] as const) {
+    const tools = catalog('v2', tier)
+    expect(tools.find((t) => t.name === 'agent test' || t.name === 'chat request')).toBeUndefined()
+    expect(tools.find((t) => t.name === 'agent test-status')).toBeDefined()
+    const send = tools.find((t) => t.name === 'chat send')!
+    const input = { conversationId: '0df166ab-9a9d-4c7f-aa60-5b1993bec95d', text: 'hello' }
+    expect(send.input.safeParse(input).success).toBe(true)
+    expect(send.input.safeParse({ ...input, run: true }).success).toBe(false)
+  }
 })

@@ -5,7 +5,7 @@ import { type Context, camel, fail, type Json } from '../../apps/api/core.ts'
 import { read } from '../../apps/api/storage.ts'
 import type { Issue, Run } from '../../packages/contracts/index.ts'
 import { continuation, portable, switchPlan } from '../../packages/operations/delivery.ts'
-import { homeAccess, unsafeHomeText } from '../../packages/operations/home.ts'
+import { instructions, homeAccess, unsafeHomeText } from '../../packages/operations/home.ts'
 import { changeRecord, lockedRecord, parse, uuid } from './common.ts'
 
 function safePayload(c: Context) {
@@ -44,12 +44,14 @@ async function checkStops(c: Context, issue: Issue, data: Json, run?: Run) {
     fail(409, 'EXECUTION_STOPPED')
 }
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
-async function home(c: Context) {
+async function home(c: Context, agentId: string) {
   const { rows } = await c.db.query<{ path: string; version: number; content: string | null }>(
     `select distinct on (path) path,version,content from bot_home_versions where bot_id=principal() order by path,version desc`,
   )
   return rows.flatMap(({ path, version, content }) =>
-    content !== null && homeAccess(path, false) !== 'denied' ? [{ path, version, digest: digest(content) }] : [],
+    content !== null && (homeAccess(path, false) !== 'denied' || path === instructions(agentId))
+      ? [{ path, version, digest: digest(content) }]
+      : [],
   )
 }
 async function artifactManifest(c: Context, issue: Issue, ids: string[]) {
@@ -193,7 +195,7 @@ export async function snapshot(c: Context, issue: Issue, scope: string) {
     primaryId,
     activityId: parent?.data?.activityId ?? prior?.old.data?.activityId ?? randomUUID(),
     worktreeId: randomUUID(),
-    home: await home(c),
+    home: await home(c, parse(uuid, route.agentId)),
     manifest: await manifest(c, issue),
     previousRunId: prior?.old.id,
     checkpointId: prior?.checkpointId,

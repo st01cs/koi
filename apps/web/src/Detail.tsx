@@ -244,10 +244,15 @@ function IssueBody({ issue: i }: { issue: Issue }) {
       </fieldset>
       {assignedBot && (
         <p className="w-small" data-testid="issue-bot-assignment">
-          {t(
-            '已指派给 Bot。未配置执行方式时，Bot 无法自动开工。',
-            'Assigned to a Bot. Without an execution configuration, it cannot start automatically.',
-          )}
+          {i.assignment === 'pending'
+            ? t(
+                '待 Bot 接受。指派不会自动开工。管理员可在 Bot → Agent 中授权手动执行一次。',
+                'Awaiting Bot acceptance. Assignment does not start work. An admin can authorize one run in Bot → Agent.',
+              )
+            : t(
+                'Bot 已接受指派。执行进度请查看 Bot 的「交付」页。',
+                'Accepted by the Bot. Check the Bot’s Delivery tab for progress.',
+              )}
         </p>
       )}
       {client.version === 'v2' && assignedBot && (

@@ -1,0 +1,515 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { chromium, type Page } from 'playwright'
+import { connect } from '../apps/mcp/client.ts'
+import type { Profile } from '../packages/operations/onboarding.ts'
+import { type Bot, Client, ClientError, type Issue, type Run } from '../packages/sdk/index.ts'
+import { setup } from './bot-flow.ts'
+import { baseUrl } from './fixture.ts'
+import { screenshotPath } from './screenshots.ts'
+
+assert.match(baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/)
+assert.equal(realpathSync(process.env.HOME!), process.cwd(), 'Run with verify.mjs run runner')
+assert.match(process.cwd(), /\/koi-verify-\w{6}$/)
+const primary: Profile = {
+  key: 'codex-default',
+  engine: 'codex',
+  name: 'Codex Alpha',
+  status: 'ready',
+  auth: 'local',
+  fingerprint: 'alpha-v1',
+}
+const alternate: Profile = { ...primary, key: 'codex-studio', name: 'Codex Studio', fingerprint: 'studio-v1' }
+const capabilities = { chat: true, work: false, code: false, test: false, push: false, autonomous: false }
+type Agent = {
+  agentId: string
+  runnerId: string
+  profile: string
+  name: string
+  isDefault: boolean
+  paused: boolean
+  ready: boolean
+  reason: string | null
+  capabilities: typeof capabilities
+}
+type Request = { id: string; status: string; grants: string[]; required: string[] }
+type Pending = { pending: boolean; request: Request; next: { action: string } }
+type Snapshot = {
+  requests: Request[]
+  agents: Agent[]
+  draft: { runnerId: string; profile: string } | null
+  links: { runnerId: string; paused: boolean }[]
+}
+type Device = { id: string; online: boolean; scanRequested: boolean; paused: boolean; report: { profiles: Profile[] } }
+let phase = 'setup'
+async function verify() {
+  const { admin, owner, workspace, project } = await setup()
+  const bot = await admin.post<Bot>('/bots', { name: 'Orion', username: 'orion', template: 'engineer' })
+  const root = `/bots/${bot.id}`
+  await admin.patch(root, { version: bot.version, state: 'active' })
+  const onboarding = root + '/onboarding'
+  const snapshot = () => admin.get<Snapshot>(onboarding)
+  const runner = new Client({ baseUrl, workspace: workspace.id, version: 'v2' })
+  const secrets = [owner.email, owner.password, admin.token!]
+  const safe = (text: string) =>
+    assert(
+      !secrets.some((secret) => text.includes(secret)) && !/pairCode|credential|Bearer |koi-runner connect/i.test(text),
+    )
+  async function station(name: string, profiles: Profile[]) {
+    const { id, pairCode } = await admin.post<{ id: string; pairCode: string }>('/devices', {
+      name,
+      purpose: 'personal',
+      trust: 1,
+      slots: 1,
+    })
+    const path = '/devices/' + id
+    const pair = () => runner.post<{ credential: string }>(path + '/pair', { pairCode })
+    const { credential } = await pair()
+    secrets.push(credential, pairCode)
+    await assert.rejects(pair(), { code: 'PAIR_DENIED' })
+    const report = (approvedAgents: string[] = [], inventory = profiles, paused = false, approved: string[] = []) =>
+      runner.post<{ scanRequested: boolean; assignments: { agentId: string; bindingId?: string }[] }>(
+        path + '/report',
+        {
+          credential,
+          engines: ['codex'],
+          profiles: inventory,
+          scannedAt: new Date().toISOString(),
+          paused,
+          runnerVersion: 'synthetic',
+          repositories: [],
+          modes: ['scratch', 'worktree'],
+          approvedAgents,
+          isolated: true,
+          accepting: true,
+          tools: [],
+          slots: 1,
+          os: 'synthetic',
+          arch: 'synthetic',
+          approved,
+        },
+      )
+    await report()
+    const lease = async (bindingId: string) => {
+      const { job } = await runner.post<{ job: null | { run: Run; token: string } }>(path + '/lease', {
+        bindingId,
+        credential,
+      })
+      if (!job) return null
+      const api = new Client({ baseUrl, workspace: workspace.id, version: 'v2', token: job.token })
+      await api.post(`/runs/${job.run.id}/finish`, { credential, summary: 'verified' })
+      return job.run
+    }
+    return { id, path, report, lease }
+  }
+  phase = 'pair and tenant isolation'
+  const workshop = await station('Workshop', [primary])
+  const inventory = async () => {
+    const { items } = await admin.get<{ items: Device[] }>('/devices')
+    safe(JSON.stringify(items))
+    return items
+  }
+  assert.deepEqual((await inventory())[0]?.report.profiles, [primary])
+  const other = await setup()
+  await assert.rejects(other.admin.get(onboarding), { status: 404 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM! })
+  try {
+    async function open(mobile: boolean) {
+      const page = await browser.newPage({
+        locale: 'zh-CN',
+        viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 960 },
+      })
+      page.setDefaultTimeout(7500)
+      const id = (key: string) => page.getByTestId(key)
+      await page.goto(baseUrl)
+      await page.locator('[name=email]').fill(owner.email)
+      await page.locator('[name=password]').fill(owner.password)
+      await id('auth-submit').click()
+      await id(mobile ? 'mobile-bots' : 'nav-bots').click()
+      await id('bot-row-' + bot.id).click()
+      await id('bot-tab-routing').click()
+      return page
+    }
+    async function shot(page: Page, name: string) {
+      await page.evaluate(() => document.fonts.ready.then(() => undefined))
+      safe(await page.locator('body').innerText())
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+      await page.screenshot({ path: screenshotPath('runner-' + name), animations: 'disabled' })
+    }
+    phase = 'mobile login'
+    const mobile = await open(true)
+    const narrow = (key: string) => mobile.getByTestId(key)
+    const choice = { runnerId: workshop.id, profile: primary.key, fingerprint: primary.fingerprint }
+    async function singleCandidate() {
+      phase = 'mobile single candidate'
+      await narrow('agent-add').click()
+      await narrow('wizard-step-3').waitFor()
+      assert.equal(await narrow('agent-consent').isChecked(), false)
+      await shot(mobile, 'mobile')
+      assert(await narrow('agent-confirm').isDisabled())
+      await assert.rejects(admin.post(onboarding, choice), { code: 'LINK_REQUIRED' })
+      await narrow('agent-consent').check()
+      await narrow('agent-confirm').click()
+      await narrow('agent-complete').getByTestId('capability-chat').waitFor()
+      const first = (await snapshot()).agents[0]!
+      assert.equal(first.runnerId, workshop.id)
+      assert.equal(first.profile, primary.key)
+      assert.equal(first.reason, 'LOCAL_APPROVAL_REQUIRED')
+      await shot(mobile, 'mobile-complete')
+      await narrow('agent-done').click()
+      await admin.patch(`${onboarding}/${first.agentId}`, { action: 'detach' })
+      await narrow('agent-wizard').waitFor({ state: 'hidden' })
+      assert.deepEqual((await snapshot()).agents, [])
+      return first
+    }
+    const first = await singleCandidate()
+    phase = 'read inventory'
+    const device = await station('Studio', [primary, alternate])
+    const selected = async () => {
+      const row = (await inventory()).find((x) => x.id === device.id)
+      assert(row?.online)
+      return row
+    }
+    assert.deepEqual((await selected()).report.profiles, [primary, alternate])
+    phase = 'select device'
+    const page = await open(false)
+    const id = (key: string) => page.getByTestId(key)
+    async function onboard() {
+      await id('agent-add').click()
+      await id(`runner-pick-${device.id}`).waitFor()
+      await id(`runner-pick-${workshop.id}`).waitFor()
+      await shot(page, 'select')
+      await id(`runner-pick-${device.id}`).click()
+      phase = 'select profile'
+      await id('profile-pick-' + primary.key).waitFor()
+      await id('profile-pick-' + alternate.key).waitFor()
+      await shot(page, 'profiles')
+      await id('profile-pick-' + alternate.key).click()
+      await id('wizard-step-3').waitFor()
+      phase = 'retain draft'
+      await id('wizard-close').click()
+      await id('agent-resume-draft').waitFor()
+      const draft = await snapshot()
+      assert.equal(draft.draft?.runnerId, device.id)
+      assert.equal(draft.draft.profile, alternate.key)
+      assert.deepEqual(draft.agents, [])
+      await page.reload()
+      await id('agent-resume-draft').click()
+      phase = 'confirm'
+      const name = 'Studio Builder'
+      await id('agent-name').fill(name)
+      await id('agent-consent').check()
+      await shot(page, 'confirm')
+      await id('agent-confirm').click()
+      await id('agent-complete').waitFor()
+      phase = 'local approval required'
+      const attached = await snapshot()
+      safe(JSON.stringify(attached))
+      assert.equal(attached.agents.length, 1)
+      assert.equal(attached.draft, null)
+      const agent = attached.agents[0]!
+      const { agentId } = agent
+      assert(agentId && !agent.ready && agent.isDefault)
+      assert.equal(agent.reason, 'LOCAL_APPROVAL_REQUIRED')
+      assert.equal(agent.capabilities.chat, false)
+      assert.equal(agent.name, name)
+      assert.equal(agent.runnerId, device.id)
+      assert.equal(agent.profile, alternate.key)
+      const complete = id('agent-complete')
+      assert.equal(await complete.getByTestId('capability-chat').getAttribute('data-ready'), 'false')
+      await shot(page, 'approval')
+      await id('agent-done').click()
+      return agent
+    }
+    const agent = await onboard()
+    const { agentId, name } = agent
+    phase = 'local approval and capabilities'
+    const heartbeat = (profiles?: Profile[]) => device.report([agentId], profiles)
+    const assignment = (await heartbeat()).assignments.find((x) => x.agentId === agentId)
+    assert(assignment)
+    const approved = (await snapshot()).agents[0]!
+    assert(approved.ready)
+    assert.deepEqual(approved.capabilities, capabilities)
+    await page.reload()
+    const row = id('agent-row-' + agentId)
+    await row.getByTestId('agent-details').click()
+    assert((await row.innerText()).includes(name))
+    for (const [key, value] of Object.entries(capabilities)) {
+      const badge = row.getByTestId('capability-' + key)
+      await badge.waitFor()
+      assert.equal(await badge.getAttribute('data-ready'), String(value))
+    }
+    await shot(page, 'capabilities')
+    phase = 'duplicate confirmation'
+    const attach = { runnerId: device.id, profile: alternate.key, fingerprint: alternate.fingerprint, name }
+    const retries = await Promise.all([admin.post(onboarding, attach), admin.post(onboarding, attach)])
+    for (const result of retries) assert.deepEqual(result, { agentId, created: false })
+    const env = {
+      API_TOKEN: admin.token,
+      API_URL: baseUrl,
+      WORKSPACE_ID: workspace.id,
+      KOI_API_VERSION: 'v2',
+      CLI_HOME: process.env.CLI_HOME,
+    }
+    function cli<T>(...args: string[]): T {
+      const result = spawnSync(process.execPath, ['dist/cli.js', ...args, '--json'], {
+        encoding: 'utf8',
+        env,
+        timeout: 10000,
+      })
+      assert.equal(result.status, 0)
+      safe(result.stdout)
+      return JSON.parse(result.stdout)
+    }
+    const readCLI = () => cli<Snapshot>('bot', 'onboarding', bot.id)
+    phase = 'CLI readback'
+    assert.deepEqual(readCLI().agents, [approved])
+    phase = 'Web pause'
+    await row.getByTestId('agent-pause').click()
+    await row.getByTestId('agent-resume').waitFor()
+    const paused = readCLI().agents[0]!
+    assert(paused.paused && !paused.ready && !paused.capabilities.chat)
+    phase = 'CLI resume'
+    cli('bot', 'agent', 'update', bot.id, agentId, '--action', 'resume')
+    async function verifyMcp() {
+      phase = 'MCP discovery'
+      const mcp = await connect(env, undefined, true)
+      try {
+        const tools = (await mcp.listTools()).tools.map((t) => t.name)
+        assert(tools.includes('bot_onboarding') && tools.includes('bot_agent_update'))
+        assert(!tools.includes('runner_grant') && !tools.includes('device_update'))
+        async function call<T>(tool: string, args: Record<string, unknown>) {
+          const result = await mcp.callTool({ name: tool, arguments: args })
+          assert(!result.isError && result.structuredContent)
+          safe(JSON.stringify(result.structuredContent))
+          return result.structuredContent as T
+        }
+        const target = { botId: bot.id }
+        phase = 'MCP readback'
+        const resumed = (await call<Snapshot>('bot_onboarding', target)).agents[0]!
+        assert.equal(resumed.agentId, agentId)
+        assert(!resumed.paused && resumed.ready && resumed.capabilities.chat)
+        phase = 'MCP default'
+        await call('bot_agent_update', { ...target, agentId, action: 'unset' })
+        assert.equal((await snapshot()).agents[0]?.isDefault, false)
+        await call('bot_agent_update', { ...target, agentId, action: 'default' })
+        assert.equal(readCLI().agents[0]?.isDefault, true)
+        phase = 'MCP reject self grant'
+        const args = { ...target, ...choice }
+        const denied = await mcp.callTool({ name: 'bot_agent_add', arguments: { ...args, consent: true } })
+        assert.equal(denied.isError, true)
+        assert.deepEqual((await snapshot()).requests, [])
+        phase = 'MCP request'
+        const pending = await call<Pending>('bot_agent_add', args)
+        assert(pending.pending && pending.next.action === 'await_grants')
+        assert.deepEqual(pending.request.required, ['device', 'account'])
+        assert.deepEqual(pending.request.grants, [])
+        const requestId = pending.request.id
+        const path = workshop.path + '/requests/' + requestId
+        await assert.rejects(admin.patch(path, { action: 'approve', grants: ['project'] }), { code: 'GRANT_DENIED' })
+        phase = 'partial approval'
+        const partial = await admin.patch<Request>(path, { action: 'approve', grants: ['device'] })
+        assert.equal(partial.status, 'pending')
+        const retry = cli<Pending>(
+          'bot',
+          'agent',
+          'add',
+          bot.id,
+          '--runner',
+          workshop.id,
+          '--profile',
+          primary.key,
+          '--non-interactive',
+        )
+        assert(retry.pending && retry.request.id === requestId)
+        assert.deepEqual(retry.request.grants, ['device'])
+        assert.equal((await snapshot()).agents.length, 1)
+        phase = 'approved retry'
+        const granted = await admin.patch<Request>(path, { action: 'approve', grants: ['account'] })
+        assert.equal(granted.status, 'approved')
+        assert.equal((await snapshot()).agents.length, 1)
+        const added = await call<{ agentId: string; created: boolean }>('bot_agent_add', args)
+        assert(added.created && added.agentId !== first.agentId)
+        const agents = readCLI().agents
+        assert.equal(agents.length, 2)
+        assert.equal(agents.find((x) => x.isDefault)?.agentId, agentId)
+        assert.equal(agents.find((x) => x.agentId === added.agentId)?.reason, 'LOCAL_APPROVAL_REQUIRED')
+        await call('bot_agent_update', { ...target, agentId: added.agentId, action: 'detach' })
+        assert.deepEqual(
+          (await snapshot()).agents.map((x) => x.agentId),
+          [agentId],
+        )
+        return {
+          requestId,
+          agentId: added.agentId,
+          selfGrantRejected: denied.isError,
+          partial: retry.request.grants,
+          approval: granted.status,
+          created: added.created,
+          resumed: resumed.ready,
+        }
+      } finally {
+        await mcp.close()
+      }
+    }
+    const grants = await verifyMcp()
+    phase = 'pending assignment and one-shot authorization'
+    const item = await admin.post<Issue>('/issues', {
+      projectId: project.id,
+      title: '手动执行一次',
+      assigneeId: bot.id,
+    })
+    const issuePath = '/issues/' + item.id
+    const pending = async () => assert.equal((await admin.get<Issue>(issuePath)).assignment, 'pending')
+    await pending()
+    await page.reload()
+    await row.getByTestId('agent-details').click()
+    await row.getByText('工作环境与仓库', { exact: true }).click()
+    await row.getByTestId('agent-map').click()
+    await row
+      .getByTestId('agent-work-setup')
+      .getByText('koi-runner approve --project ' + project.id)
+      .waitFor()
+    const bindingId = (await heartbeat()).assignments.find((a) => a.agentId === agentId)?.bindingId
+    assert(bindingId)
+    const dispatch = issuePath + '/dispatch'
+    const body = { bindingId, version: item.version, manual: true }
+    await assert.rejects(admin.post(dispatch, body), { code: 'NOT_ACCEPTED' })
+    await assert.rejects(admin.post(issuePath + '/accept', {}), { code: 'NOT_ASSIGNEE' })
+    const approveWork = () => device.report([agentId], undefined, false, [bindingId])
+    await approveWork()
+    assert.equal(await device.lease(bindingId), null)
+    await page.reload()
+    await row.getByTestId('agent-details').click()
+    await row.locator('[name=issue]').fill(item.key)
+    const cancel = page.waitForEvent('dialog').then((dialog) => dialog.dismiss())
+    await row.getByTestId('agent-dispatch').click()
+    await cancel
+    await pending()
+    assert.equal(await device.lease(bindingId), null)
+    await admin.post(dispatch, { ...body, acceptPending: true })
+    await admin.patch(issuePath, { version: item.version, title: '修订后的工作项' })
+    assert.equal(await device.lease(bindingId), null)
+    await pending()
+    const sent = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith(dispatch))
+    page.once('dialog', (dialog) => dialog.accept())
+    await row.getByTestId('agent-dispatch').click()
+    assert((await sent).ok())
+    await pending()
+    await heartbeat()
+    await assert.rejects(device.lease(bindingId), { code: 'DEVICE_REFUSED' })
+    await pending()
+    await approveWork()
+    const run = await device.lease(bindingId)
+    assert.equal(run?.actorId, bot.id)
+    assert.equal(run?.data?.background, false)
+    assert.equal((await admin.get<Issue>(issuePath)).assignment, 'accepted')
+    assert.equal(await device.lease(bindingId), null)
+    phase = 'settings'
+    async function settings(p: Page) {
+      await p.getByTestId('nav-settings').click()
+      await p.getByTestId('tab-runners').click()
+      const row = p.getByTestId('runner-row-' + device.id)
+      await row.getByTestId('runner-details').click()
+      await row.getByTestId('runner-scan').waitFor()
+      const details = await row.innerText()
+      assert(details.includes(alternate.name) && details.includes(bot.name))
+      await row.getByTestId('runner-details').scrollIntoViewIfNeeded()
+      return row
+    }
+    const detail = await settings(page)
+    await shot(page, 'settings')
+    phase = 'grant review'
+    await detail.getByTestId('runner-grants').click()
+    await detail.getByTestId('runner-withdraw-account').scrollIntoViewIfNeeded()
+    await shot(page, 'grants')
+    phase = 'settings scan'
+    const scan = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith(device.path))
+    await detail.getByTestId('runner-scan').click()
+    assert((await scan).ok())
+    assert((await selected()).scanRequested)
+    await heartbeat()
+    assert.equal((await selected()).scanRequested, false)
+    phase = 'mobile settings'
+    await narrow('mobile-more').click()
+    const mobileDetail = await settings(mobile)
+    await shot(mobile, 'mobile-settings')
+    phase = 'mobile platform pause'
+    await mobileDetail.getByTestId('runner-pause').click()
+    await mobileDetail.getByTestId('runner-resume').waitFor()
+    assert((await selected()).paused)
+    assert.equal(readCLI().agents[0]?.ready, false)
+    cli('runner', 'update', device.id, '--action', 'resume')
+    assert.equal((await snapshot()).agents[0]?.ready, true)
+    phase = 'local pause survives platform resume'
+    await device.report([agentId], undefined, true)
+    cli('runner', 'update', device.id, '--action', 'resume')
+    const local = (await snapshot()).agents[0]!
+    assert(!local.ready && local.reason === 'DEVICE_REFUSED')
+    await heartbeat()
+    assert.equal(readCLI().agents[0]?.ready, true)
+    phase = 'link pause'
+    const link = `${root}/runners/${device.id}`
+    await admin.patch(link, { action: 'pause' })
+    const blocked = readCLI()
+    assert(blocked.links.some((x) => x.runnerId === device.id && x.paused))
+    assert.equal(blocked.agents[0]?.ready, false)
+    await admin.patch(link, { action: 'resume' })
+    assert.equal(readCLI().agents[0]?.ready, true)
+    phase = 'profile drift'
+    await heartbeat([primary, { ...alternate, fingerprint: 'studio-v2' }])
+    const changed = (await snapshot()).agents[0]!
+    assert.equal(changed.reason, 'PROFILE_CHANGED')
+    assert.equal(changed.capabilities.chat, false)
+    await assert.rejects(admin.post(onboarding, { ...attach, consent: true }), { code: 'PROFILE_CHANGED' })
+    await heartbeat()
+    const restored = await snapshot()
+    assert.equal(restored.agents.length, 1)
+    assert.equal(restored.agents[0]?.ready, true)
+    phase = 'individual grant withdrawal'
+    cli('runner', 'withdraw', device.id, agentId, '--revoke', 'account')
+    assert.equal((await snapshot()).agents[0]?.reason, 'CONNECTION_UNAVAILABLE')
+    assert(!(await heartbeat()).assignments.some((x) => x.agentId === agentId))
+    phase = 'detach'
+    cli('bot', 'agent', 'update', bot.id, agentId, '--action', 'detach')
+    await assert.rejects(admin.patch(`${onboarding}/${agentId}`, { action: 'resume' }), { code: 'AGENT_NOT_FOUND' })
+    assert.deepEqual((await snapshot()).agents, [])
+    assert(!(await heartbeat()).assignments.some((x) => x.agentId === agentId))
+    console.log(
+      JSON.stringify({
+        synthetic: true,
+        release: false,
+        entries: ['Web', 'REST', 'CLI', 'MCP stdio'],
+        workspace: workspace.id,
+        botId: bot.id,
+        runnerId: device.id,
+        agentId,
+        profile: agent.profile,
+        before: agent.reason,
+        mobile: first.agentId,
+        grants,
+        localPause: local.reason,
+        localApproval: approved.ready,
+        manualRun: run.id,
+        linkPaused: blocked.agents[0]?.reason,
+        restored: restored.agents[0]?.ready,
+        capabilities: approved.capabilities,
+        duplicateCount: retries.length,
+        paused: paused.paused,
+        rejected: changed.reason,
+        detached: true,
+      }),
+    )
+  } finally {
+    await browser.close()
+  }
+}
+try {
+  await verify()
+} catch (error) {
+  const code = error instanceof ClientError ? error.code : error instanceof Error ? error.name : 'failed'
+  const line = error instanceof Error ? error.stack?.match(/runner-flow.ts:\d+/)?.[0] : undefined
+  console.error(`Error: Runner ${phase} ${code} at ${line ?? 'unknown'}`)
+  process.exitCode = 1
+}

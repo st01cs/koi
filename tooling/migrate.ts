@@ -48,6 +48,9 @@ try {
   )
   await db.query(`revoke update,delete on bots,agent_configs from app;
                   revoke update,delete on bot_home_versions from app; revoke delete on bot_home_proposals from app;
+ revoke update,delete on agent_placements, runner_links from app;
+ grant update(state,paused_until,is_default,background,daily_runs) on agent_placements to app;
+ grant update(state,paused_until) on runner_links to app;
  revoke update,delete on agent_config_revisions from app; revoke delete on routing_devices, routing_connections, routing_bindings, routing_budgets from app;
  revoke update,delete on bot_memory_erasures,bot_memory_history from app;
  grant update(state,username,description,maintainer_ids,version) on bots to app; revoke insert,update,delete on legacy_identity_map from app`)

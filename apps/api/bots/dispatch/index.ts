@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { startRun } from '../../../../modules/execution/index.ts'
-import { directives } from '../../../../packages/operations/home.ts'
+import { runnerPaths } from '../../../../packages/operations/home.ts'
 import { fail, type Register } from '../../core.ts'
 import { digest } from '../../routes.ts'
 import { scope, tenant } from '../../session.ts'
@@ -11,30 +11,52 @@ import { bot } from '../access.ts'
 
 export function register(add: Register) {
   add('POST', '/issues/:ref/dispatch', async (c) => {
-    const { bindingId, version } = z.strictObject({ bindingId: z.uuid(), version: z.int().positive() }).parse(c.body)
+    const { bindingId, version, manual, acceptPending } = z
+      .strictObject({
+        bindingId: z.uuid(),
+        version: z.int().positive(),
+        manual: z.boolean().default(false),
+        acceptPending: z.boolean().default(false),
+      })
+      .parse(c.body)
     const issue = await c.issue(c.params.ref!, true)
-    if (c.actor.type !== 'bot' || issue.assigneeId !== c.actor.id || issue.assignment !== 'accepted')
+    if (manual && (!c.admin || c.actor.type !== 'human')) fail(403, 'HUMAN_ADMIN_REQUIRED')
+    if (!manual && (acceptPending || c.actor.type !== 'bot' || issue.assigneeId !== c.actor.id))
       fail(403, 'NOT_ACCEPTED')
+    const expected = acceptPending ? 'pending' : 'accepted'
+    if (!issue.assigneeId || issue.assignment !== expected) fail(403, 'NOT_ACCEPTED')
     if (issue.version !== version) fail(409, 'VERSION_CONFLICT')
     if (!issue.ready) fail(409, 'NOT_READY')
-    const owner = await bot(c, c.actor.id, 'self')
+    const owner = await bot(c, issue.assigneeId, manual ? 'manage' : 'self')
+    if (owner.state !== 'active') fail(409, 'BOT_UNAVAILABLE')
+    if (!manual) {
+      const limit = await c.db.query(
+        `select p.background,p.daily_runs<=u.daily exhausted from agent_placements p
+        join routing_bindings rb using(workspace_id,agent_id,bot_id,runner_id)
+        cross join lateral profile_load(p.runner_id,p.fingerprint) u
+        where p.bot_id=principal() and rb.id=$1 and rb.project_id=$2 and not p.manual`,
+        [bindingId, issue.projectId],
+      )
+      if (limit.rowCount && !limit.rows[0].background) fail(403, 'BACKGROUND_DENIED')
+      if (limit.rows[0]?.exhausted) fail(409, 'BUDGET_EXHAUSTED')
+    }
     await c.db.query(
-      `delete from bot_dispatches where issue_id=$1 and (expires_at<=now() or issue_version<>$2 or bot_id<>principal())`,
-      [issue.id, version],
+      `delete from bot_dispatches where issue_id=$1 and (expires_at<=now() or issue_version<>$2 or bot_id<>$3)`,
+      [issue.id, version, owner.id],
     )
     const job = (
       await c.db.query(
-        `insert into bot_dispatches(issue_id,issue_version,bot_version,binding_id,binding_generation,device_generation,connection_generation,config_version)
- select $1,$2,$3,b.id,b.generation,d.generation,m.generation,(select max(version) from agent_config_revisions where agent_id=b.agent_id)
- from routing_bindings b join routing_devices d on d.id=b.runner_id join routing_connections m on m.id=b.connection_id
- where b.bot_id=principal() and b.id=$4 and b.project_id=$5 and b.state='active' and not d.revoked and m.state='active'
+        `insert into bot_dispatches(issue_id,issue_version,bot_version,binding_id,binding_generation,device_generation,connection_generation,config_version,bot_id,requested_by)
+ select $1,$2,$3,b.id,b.generation,d.generation,m.generation,(select max(version) from agent_config_revisions where agent_id=b.agent_id),b.bot_id,$7
+ from routing_bindings b join agent_placements p on p.agent_id=b.agent_id and p.state='active' join routing_devices d on d.id=b.runner_id join routing_connections m on m.id=b.connection_id
+ where b.bot_id=$6 and ($7::uuid is not null or p.background or p.manual) and b.id=$4 and b.project_id=$5 and b.state='active' and not d.revoked and m.state='active'
  and b.valid_until>now() and not exists(select from runs where issue_id=$1 and status in ('running','suspended'))
- returning id,expires_at as "expiresAt"`,
-        [issue.id, version, owner.version, bindingId, issue.projectId],
+ on conflict(workspace_id,issue_id) do nothing returning id,expires_at as "expiresAt"`,
+        [issue.id, version, owner.version, bindingId, issue.projectId, owner.id, manual ? c.actor.id : null],
       )
     ).rows[0]
     if (!job) fail(409, 'DISPATCH_UNAVAILABLE')
-    await c.event('dispatch.requested', issue.id, { bindingId, dispatchId: job.id })
+    await c.event('dispatch.requested', issue.id, { bindingId, manual, acceptPending, dispatchId: job.id })
     return job
   })
   add('DELETE', '/issues/:ref/dispatch', async (c) => {
@@ -46,7 +68,7 @@ export function register(add: Register) {
   })
 }
 
-// A device may only redeem an explicit, short-lived authorization from the assignee.
+// A device can only redeem a version-bound authorization from the Bot or a human admin.
 export async function lease(db: PoolClient, workspace: unknown, deviceId: string, body: unknown) {
   const space = z.uuid().parse(workspace)
   const { credential, bindingId } = z
@@ -69,12 +91,15 @@ export async function lease(db: PoolClient, workspace: unknown, deviceId: string
     await db.query(
       `select j.* from bot_dispatches j join issues i on i.id=j.issue_id join bots b on b.actor_id=j.bot_id
  where j.binding_id=$1 and j.bot_id=principal() and j.expires_at>now() and j.issue_version=i.version and j.bot_version=b.version and b.state='active'
+ and (j.requested_by is null or exists(select from members h where h.actor_id=j.requested_by and h.type='human' and h.role='admin' and h.status='active'
+   and not exists(select from project_roles pr where pr.project_id=i.project_id and pr.actor_id=h.actor_id and pr.role='none')))
  and j.binding_generation=$2 and j.device_generation=$3 and j.connection_generation=$4 order by j.id limit 1 for update of j skip locked`,
       [bindingId, route.generation, route.device_version, route.connection_version],
     )
   ).rows[0]
   if (!job) return { job: null }
   c.params = { ref: job.issue_id }
+  c.manualDispatch = !!job.requested_by
   c.body = { version: job.issue_version, bindingId, agentId: route.agent_id, credential }
   const run = await startRun(c)
   if (
@@ -92,8 +117,8 @@ export async function lease(db: PoolClient, workspace: unknown, deviceId: string
   )
   await db.query('delete from bot_dispatches where id=$1', [job.id])
   const files = await db.query(
-    `select h.path,h.content,h.version from bot_home_versions h join jsonb_to_recordset($1::jsonb) as s(path text,version int) using(path,version) where h.bot_id=principal() and h.path=any($2)`,
-    [JSON.stringify(run.data.home), directives],
+    `select case when h.path like 'agents/%' then 'INSTRUCTIONS.md' else h.path end as path,h.content,h.version from bot_home_versions h join jsonb_to_recordset($1::jsonb) as s(path text,version int) using(path,version) where h.bot_id=principal() and h.path=any($2)`,
+    [JSON.stringify(run.data.home), runnerPaths(route.agent_id, String(run.data.engine))],
   )
   const issue = await c.issue(run.issueId)
   const memories = await executionNotes(c, issue.projectId, run.data.manifest)

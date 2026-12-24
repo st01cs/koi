@@ -1,19 +1,12 @@
 import { z } from 'zod'
 import * as input from '../../../../packages/operations/routing.ts'
 import { fail, project, type Context, type Register } from '../../core.ts'
-import { bot } from '../access.ts'
+import { manage } from './access.ts'
+import { registerOnboarding } from './onboarding.ts'
 import { humanAdmin, registerDevices } from './devices.ts'
 import { preview } from './routes.ts'
 export { device } from './devices.ts'
 export { reserve, revalidate } from './routes.ts'
-
-async function manage(c: Context, write = true) {
-  const id = z.uuid().parse(c.params.botId)
-  if (write) await c.db.query('select from bots where actor_id=$1 for update', [id])
-  const b = await bot(c, id, 'manage')
-  if (b.kind !== 'ordinary' || b.state === 'archived') fail(403, 'BOT_UNAVAILABLE')
-  return id
-}
 
 async function saveAgent(c: Context) {
   const botId = await manage(c)
@@ -36,7 +29,37 @@ async function saveAgent(c: Context) {
     if (!source) fail(404, 'REVISION_NOT_FOUND')
     config = input.agent.parse({ ...source.config, ...patch })
     version = base + 1
-  } else config = input.agent.parse(c.body)
+    const placement = (
+      await c.db.query(`select manual from agent_placements where agent_id=$1 and bot_id=$2 and state='active'`, [
+        id,
+        botId,
+      ])
+    ).rows[0]
+    if (!placement) fail(409, 'AGENT_UNAVAILABLE')
+    if (
+      !placement.manual &&
+      ['connectionId', 'model', 'mode', 'tools', 'slots'].some(
+        (k) => JSON.stringify(config[k as keyof typeof config]) !== JSON.stringify(history[0].config[k]),
+      )
+    )
+      fail(403, 'REAUTHORIZE_REQUIRED')
+  } else {
+    const { runnerId, manualProfile, ...fields } = input.manualAgent.parse(c.body)
+    config = fields
+    if (
+      !(
+        await c.db.query(
+          `select from runner_links l join routing_devices d on d.id=l.runner_id where l.bot_id=$1 and l.runner_id=$2 and l.state='active' and d.owner_id=principal() and not d.revoked for update of d`,
+          [botId, runnerId],
+        )
+      ).rowCount
+    )
+      fail(409, 'LINK_REQUIRED')
+    await c.db.query(
+      `insert into agent_placements(bot_id,runner_id,agent_id,profile,fingerprint,manual,policy) values($1,$2,$3,$4,'manual',true,'fixed')`,
+      [botId, runnerId, id, manualProfile ?? config.connectionId],
+    )
+  }
   const conn = (
     await c.db.query('select spec,state from routing_connections where bot_id=$1 and id=$2', [
       botId,
@@ -65,6 +88,15 @@ async function bind(c: Context) {
     )
   ).rows[0]
   if (!device || device.slots < slots) fail(409, 'DEVICE_UNAVAILABLE')
+  if (
+    !(
+      await c.db.query(
+        `select from agent_placements where agent_id=$1 and runner_id=$2 and bot_id=$3 and state='active' and manual`,
+        [agentId, runnerId, botId],
+      )
+    ).rowCount
+  )
+    fail(409, 'PLACEMENT_MISMATCH')
   const current = (
     await c.db.query(
       `select r.config,c.spec from agent_config_revisions r join routing_connections c on c.id=r.connection_id and c.bot_id=r.bot_id
@@ -100,6 +132,7 @@ async function bind(c: Context) {
 
 export function register(add: Register) {
   registerDevices(add)
+  registerOnboarding(add)
   const path = '/bots/:botId'
   add('GET', path + '/route', preview)
   add('GET', path + '/routing', async (c) => {

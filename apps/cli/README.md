@@ -45,6 +45,30 @@ cli --v2 issue actions ABC-1 --json
 
 Use the returned Bot ID and current versions. Creation does not issue a credential. An authorized human administrator can rotate a credential with `cli bot token "$BOT_ID" --scope read --days 7` or revoke it with `cli bot revoke "$BOT_ID"`. Send token output only to a protected secret store. Use an authorized write credential for `cli --v2 issue accept ABC-1` as the assignee or `cli --v2 issue claim ABC-2` on unassigned work. Neither command starts an execution.
 
+## 接入 Runner / Add a Bot Agent
+
+Run `cli bot agent add atlas` in a terminal. Choose a Runner and a discovered profile by number. Check the Bot, Runner, fingerprint and scope. Enter `y` to link the Runner if needed and submit the request. Press Enter at confirmation to cancel without writing. By default, confirmation does not grant access. `--consent true` explicitly approves every requested scope you control. Omit it for separate grant decisions.
+
+Use a Bot username or UUID and a unique Runner name or UUID. In scripts, link the Runner first. Use `--profile` before the command to select your login and after `bot agent add` or `bot agent draft` to select the engine profile. `--engine-profile` also selects the engine profile.
+
+```sh
+cli device list --json
+cli bot runner link atlas --runner macbook-pro --json
+cli runner update --runner macbook-pro --action scan --json
+cli runner agents --runner macbook-pro --json
+cli bot agent draft atlas --runner macbook-pro --profile codex-default --step 2 --json
+cli bot agent add atlas --runner macbook-pro --profile codex-default --default --non-interactive --json
+cli bot onboarding atlas --json
+```
+
+`--json`, `--jsonl`, `--input` and `--non-interactive` never prompt. The CLI looks up the current fingerprint unless you pin one with `--fingerprint`. On `PROFILE_CHANGED`, inspect `runner agents` before changing the pin. Use `--project-id` to request project scope. Onboarding ignores saved or inherited project defaults.
+
+`pending: true` means the server recorded a request, not an Agent. Authorized people review its scope in `device list` and decide independently. For example, a device owner can run `cli runner grant "$RUNNER_ID" "$REQUEST_ID" --action approve --grants device,account` or use `--action deny` without `--grants`. Project access needs a separate `project` grant. After approval, repeat the same add operation with a fresh idempotency key. For a network retry of an unchanged write, reuse the original key.
+
+A device owner can revoke a single scope with `cli runner withdraw "$RUNNER_ID" "$AGENT_ID" --revoke account`. Other choices are `project`, `background`, and `device` (detach that Agent). `cli work dispatch "$ISSUE" --binding-id "$BINDING_ID" --version "$VERSION" --manual true` authorizes one potentially billable run as a human administrator. This is separate from unattended authorization. MCP cannot set `manual` or grant scopes.
+
+Use `cli bot agent update atlas "$AGENT_ID" --action default` to change the default. Use `pause`, `resume`, `detach`, `cancel` or `stop` with `bot agent update` or `bot runner update` to change the selected scope. `runner update` affects platform state only. It cannot grant local access or clear a local pause.
+
 ## 工作流程 / Work on an issue
 
 ```sh

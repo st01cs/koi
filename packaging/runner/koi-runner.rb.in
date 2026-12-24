@@ -1,0 +1,14 @@
+class KoiRunner < Formula
+  desc "Local Runner for koi"
+  version "@VERSION@"
+  url "@URL@"
+  sha256 "@SHA256@"
+
+  def install
+    bin.install "koi-runner"
+  end
+
+  test do
+    assert_equal version.to_s, shell_output("#{bin}/koi-runner --version").strip
+  end
+end

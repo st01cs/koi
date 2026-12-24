@@ -1,7 +1,10 @@
+import { useQuery } from '@tanstack/react-query'
+import { type FormEvent, useRef, useState } from 'react'
 import { idempotencyKey } from '../../idempotency.ts'
-import { useState, type FormEvent } from 'react'
-import type { BotPanel, BotPanelProps } from '../panel.ts'
+import AgentList from '../../runners/AgentList.tsx'
+import type { Onboarding } from '../../runners/model.ts'
 import { Notice, useAction, useGet } from '../../ui.tsx'
+import type { BotPanel, BotPanelProps } from '../panel.ts'
 
 type Revision = {
   agentId: string
@@ -26,7 +29,15 @@ type Routing = {
   budget: { dailyRuns: number; slots: number } | null
   bindings: { id: string; agentId: string; runnerId: string; projectId: string; state: string; validUntil: string }[]
 }
-type Device = { id: string; name: string; paired: boolean; revoked: boolean; trust: number; lastSeen: string | null }
+type Device = {
+  owned: boolean
+  id: string
+  name: string
+  paired: boolean
+  revoked: boolean
+  trust: number
+  lastSeen: string | null
+}
 type Candidate = {
   agentId: string
   bindingId: string | null
@@ -48,9 +59,36 @@ function RoutingPanel(props: BotPanelProps) {
         )}
       </p>
     )
-  return <Settings key={props.bot.id} {...props} />
+  return <AgentPanel key={props.bot.id} {...props} />
 }
-function Settings({ bot, project, admin, t, client, notify }: BotPanelProps) {
+function AgentPanel(props: BotPanelProps) {
+  const advanced = useRef<HTMLDetailsElement>(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="w-stack">
+      <AgentList
+        {...props}
+        advanced={() => {
+          if (advanced.current) {
+            advanced.current.open = true
+            advanced.current.scrollIntoView()
+          }
+        }}
+      />
+      <details ref={advanced} className="r-card" onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary data-testid="routing-advanced">
+          {props.t('高级手动配置与路由预览', 'Advanced manual setup & route preview')}
+        </summary>
+        {open && (
+          <div className="r-body">
+            <Settings {...props} />
+          </div>
+        )}
+      </details>
+    </div>
+  )
+}
+function Settings({ bot, project, admin, t, client, notify, actor }: BotPanelProps) {
   const root = '/bots/' + bot.id
   const action = useAction()
   const [auth, setAuth] = useState('local')
@@ -58,18 +96,24 @@ function Settings({ bot, project, admin, t, client, notify }: BotPanelProps) {
   const [selected, select] = useState('')
   const [pairing, setPairing] = useState<{ id: string; pairCode: string } | null>(null)
   const config = useGet<Routing>(client, root + '/routing')
-  const devices = useGet<{ items: Device[] }>(client, admin ? '/devices' : '')
+  const devices = useGet<{ items: Device[] }>(client, '/devices')
+  const placements = useQuery({
+    queryKey: [client.workspace, actor.id, root + '/onboarding'],
+    queryFn: () => client.get<Onboarding>(root + '/onboarding'),
+  })
   const query = new URLSearchParams({ mode })
   if (project) query.set('projectId', project.id)
   if (selected && mode !== 'Auto') query.set('agentId', selected)
   const preview = useGet<{ items: Candidate[]; selected: Candidate | null }>(client, root + '/route?' + query)
   function reload() {
+    void placements.refetch()
     void config.refetch()
     void preview.refetch()
-    if (admin) void devices.refetch()
+    void devices.refetch()
   }
-  function save(path: string, body: object, method = 'POST') {
+  function save(path: string, body: object, method = 'POST', linkRunner?: FormDataEntryValue | null) {
     void action.run(async () => {
+      if (linkRunner) await client.v2('POST', root + '/runners', { runnerId: linkRunner }, idempotencyKey())
       const result = await client.v2<{ id: string; pairCode?: string }>(method, path, body, idempotencyKey())
       setPairing(result.pairCode ? { id: result.id, pairCode: result.pairCode } : null)
       reload()
@@ -85,7 +129,11 @@ function Settings({ bot, project, admin, t, client, notify }: BotPanelProps) {
   const data = config.data
   if (!data) return config.error ? <Notice error={config.error} retry={reload} /> : <p>{t('加载中…', 'Loading…')}</p>
   const agents = data.revisions.filter((r, i, rows) => rows[i - 1]?.agentId !== r.agentId)
-  const available = devices.data?.items.filter((d) => d.paired && !d.revoked) ?? []
+  const available = devices.data?.items.filter((d) => d.owned && d.paired && !d.revoked) ?? []
+  const manual =
+    placements.data?.agents.filter(
+      (a) => a.manual !== false && a.state === 'active' && available.some((d) => d.id === a.runnerId),
+    ) ?? []
   const agentOptions = agents.map((r) => (
     <option key={r.agentId} value={r.agentId}>
       {r.config.name} · v{r.version}
@@ -189,6 +237,8 @@ function Settings({ bot, project, admin, t, client, notify }: BotPanelProps) {
               <select name="engine">
                 <option value="codex">Codex</option>
                 <option value="claude">Claude Code</option>
+                <option value="gemini">Gemini CLI</option>
+                <option value="opencode">OpenCode</option>
               </select>
             </label>
             <label>
@@ -268,16 +318,43 @@ function Settings({ bot, project, admin, t, client, notify }: BotPanelProps) {
           <form
             className="w-row wrap"
             onSubmit={submit((f) => {
-              const [connectionId, model] = String(f.get('connection')).split('/')
-              save(root + '/agents', {
-                connectionId,
-                model,
-                name: f.get('name'),
-                mode: f.get('mode'),
-                slots: Number(f.get('slots')),
-              })
+              const [connectionId, ...modelParts] = String(f.get('connection')).split('/')
+              const model = modelParts.join('/')
+              save(
+                root + '/agents',
+                {
+                  runnerId: f.get('runnerId'),
+                  manualProfile: f.get('manualProfile') || undefined,
+                  connectionId,
+                  model,
+                  name: f.get('name'),
+                  mode: f.get('mode'),
+                  slots: Number(f.get('slots')),
+                },
+                'POST',
+                f.get('runnerId'),
+              )
             })}
           >
+            <label>
+              Runner
+              <select required data-testid="routing-agent-runner" name="runnerId">
+                {available.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t('本机配置标识（可选）', 'Local profile (optional)')}
+              <input
+                data-testid="routing-agent-profile"
+                name="manualProfile"
+                maxLength={100}
+                pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"
+              />
+            </label>
             <label>
               {t('名称', 'Name')}
               <input name="name" required maxLength={100} data-testid="routing-agent-name" />
@@ -348,29 +425,31 @@ function Settings({ bot, project, admin, t, client, notify }: BotPanelProps) {
           </section>
           <section className="w-stack">
             <h3>{t('我的运行端', 'My devices')}</h3>
-            {devices.data?.items.map((d) => (
-              <div key={d.id} className="w-row wrap">
-                <span className="w-grow">
-                  {d.name} · T{d.trust} ·{' '}
-                  {d.revoked ? t('已撤销', 'Revoked') : d.paired ? t('已配对', 'Paired') : t('待配对', 'Not paired')}
-                </span>
-                {!d.revoked &&
-                  (['rotate', 'revoke'] as const).map((actionName) => (
-                    <button
-                      type="button"
-                      key={actionName}
-                      className="w-btn"
-                      disabled={action.busy}
-                      onClick={() => {
-                        if (confirm(t('旧凭证将立即失效。继续？', 'Invalidate the current credential now?')))
-                          save('/devices/' + d.id, { action: actionName }, 'PATCH')
-                      }}
-                    >
-                      {actionName === 'rotate' ? t('重新配对', 'Re-pair') : t('撤销', 'Revoke')}
-                    </button>
-                  ))}
-              </div>
-            ))}
+            {devices.data?.items
+              .filter((d) => d.owned)
+              .map((d) => (
+                <div key={d.id} className="w-row wrap">
+                  <span className="w-grow">
+                    {d.name} · T{d.trust} ·{' '}
+                    {d.revoked ? t('已撤销', 'Revoked') : d.paired ? t('已配对', 'Paired') : t('待配对', 'Not paired')}
+                  </span>
+                  {!d.revoked &&
+                    (['rotate', 'revoke'] as const).map((actionName) => (
+                      <button
+                        type="button"
+                        key={actionName}
+                        className="w-btn"
+                        disabled={action.busy}
+                        onClick={() => {
+                          if (confirm(t('旧凭证将立即失效。继续？', 'Invalidate the current credential now?')))
+                            save('/devices/' + d.id, { action: actionName }, 'PATCH')
+                        }}
+                      >
+                        {actionName === 'rotate' ? t('重新配对', 'Re-pair') : t('撤销', 'Revoke')}
+                      </button>
+                    ))}
+                </div>
+              ))}
             <form
               className="w-row wrap"
               onSubmit={submit((f) =>
@@ -391,7 +470,7 @@ function Settings({ bot, project, admin, t, client, notify }: BotPanelProps) {
               </label>
               <label>
                 {t('信任等级', 'Trust')}
-                <select name="trust">
+                <select name="trust" defaultValue="1">
                   {[0, 1, 2, 3, 4].map((n) => (
                     <option key={n} value={n}>
                       T{n}
@@ -452,26 +531,23 @@ function Settings({ bot, project, admin, t, client, notify }: BotPanelProps) {
               )}
             </div>
           ))}
-        {admin && project && available.length > 0 && agents.length > 0 ? (
+        {admin && project && manual.length > 0 ? (
           <form
             className="w-row wrap"
             onSubmit={submit((f) =>
               save(root + '/bindings', {
                 agentId: f.get('agentId'),
-                runnerId: f.get('runnerId'),
+                runnerId: manual.find((a) => a.agentId === f.get('agentId'))?.runnerId,
                 projectId: project.id,
               }),
             )}
           >
             <label>
-              Agent<select name="agentId">{agentOptions}</select>
-            </label>
-            <label>
-              {t('运行端', 'Device')}
-              <select name="runnerId">
-                {available.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
+              Agent
+              <select name="agentId" required>
+                {manual.map((a) => (
+                  <option key={a.agentId} value={a.agentId}>
+                    {a.name} · {available.find((d) => d.id === a.runnerId)?.name}
                   </option>
                 ))}
               </select>
@@ -491,4 +567,4 @@ function Settings({ bot, project, admin, t, client, notify }: BotPanelProps) {
     </div>
   )
 }
-export default { id: 'routing', order: 3, label: ['执行接入', 'Routing'], Component: RoutingPanel } satisfies BotPanel
+export default { id: 'routing', order: 3, label: ['Agent', 'Agent'], Component: RoutingPanel } satisfies BotPanel

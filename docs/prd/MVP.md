@@ -2,7 +2,15 @@
 
 **首版变更（Q202–Q360）**：以[九轮 Bot 设计](../product.md#bot-设计索引)和[升级规则](../bot-migration.md)为准。人类和 Bot 是业务参与者，Agent 只代表 Bot 执行。[新空间已提供 v2 路径](../runbook.md#bot-工作空间)，尚未完成旧实例切换或整体验收。
 
-**旧版已完成本地阶段验证，发布仍受阻。** 首版交付基线包含 Q184–Q201 与 Q202–Q360。[产品索引](../product.md)描述长期能力，本页决定哪些进入首版，[验收标准](acceptance-criteria.md)决定怎样证明它们可用。
+**接入流程修订（Q361–Q443）**：默认从[已关联的 Runner 发现 Agent](../bot-runtime.md#先关联-runner再接入-agent)，优先[复用经授权的本地配置](../bot-runtime.md#本地配置与账号授权)，默认跟随本地模型。保留高级手动配置。无项目或仓库也能接入并在获准后聊天，按任务[自动选择工作区](../bot-runtime.md#按任务选择工作区)。使用本地仓库不等于允许写入原目录。[三步向导](../bot-interfaces.md#agent-接入向导)支持唯一候选直达确认、分项授权、草稿恢复和按场景检查能力。支持[分级暂停与解除关联](../bot-runtime.md#暂停与解除关联)、[设备更换与文件保护](../bot-runtime.md#设备变化与文件保护)及[本机与空间管理](../bot-interfaces.md#runner-维护入口)。[旧接入配置不做兼容迁移](../bot-migration.md#接入配置边界)。此项为设计目标。
+
+**旧版已完成本地阶段验证，发布仍受阻。** 首版交付基线包含 Q184–Q201、Q202–Q360 与 Q361–Q443。[产品索引](../product.md)描述长期能力，本页决定哪些进入首版，[验收标准](acceptance-criteria.md)决定怎样证明它们可用。
+
+## Runner 接入交付边界
+
+**Q441**：首版完整交付 [R0–R9](../roadmap/implementation-plan.md#runner-接入重构切片)，不以单一引擎演示替代。包含独立安装与本机服务、配对、[单 Runner Agent](../bot-runtime.md#接入关系约束)、四引擎发现和真实执行、账号模型及额度、Bot Home 与代码目录保护、无仓库聊天、路由、生命周期、三步向导与独立设备管理页、四入口、审计诊断、异常恢复及[专项证据](runner-acceptance.md)。
+
+不纳入：旧接入配置兼容迁移、Windows 原生及 WSL2 正式支持、macOS 菜单栏应用、自动安装第三方引擎、自动登录第三方账号、扫描未配对的局域网设备、公共 Runner 市场和跨组织租赁。Mac 与 Linux 的交付要求见下文「设备交付边界」。
 
 ## 发布目标（Q184–Q185）
 
@@ -39,9 +47,9 @@
 | 自主协作 | 协调者拆分、分配和汇总；多个 Bot 可以并行承担不同子项，互相交接和评审。工作流可要求人工审批，但不强制所有项目经过人类。 |
 | 独立运行端 | 注册配对、主动连接、上报环境与容量、调度、唤醒、启动外部 Agent、心跳续租、上报、取消和断线恢复。支持个人、共享、专用与临时设备，设备所有者可拒绝或停止。三种工作区、信任等级及逐项隔离要求见[执行安全](../bot-runtime.md)。 |
 
-**设备交付边界**：正式支持 macOS Apple Silicon、Linux AMD64 和 ARM64。Mac 上两种引擎均须实测；Linux 上验证隔离执行，跨设备验证工作接续。Intel Mac 兼容性单列。模型连接支持已有本地登录、API Key 和可配置的受支持服务地址。
+**设备交付边界**：正式支持 macOS Apple Silicon、Linux AMD64 和 ARM64。Mac 上 Codex 和 Claude Code 均须实测；Linux 上验证隔离执行，跨设备验证工作接续。Intel Mac 兼容性单列。模型连接支持已有本地登录、API Key 和可配置的受支持服务地址。
 
-**适配器交付边界**：先打通一个真实适配器是开发顺序，首版目标包括 Codex 和 Claude Code 两者。分别验证 CLI、MCP、Runner 接入、接收工作、提交和取消。外部环境及授权由使用者提供，平台启动不依赖模型密钥。见[运行端与控制](../runners-and-controls.md)及[交付与评审](../delivery-and-review.md)。
+**适配器交付边界**：先打通一个真实适配器是开发顺序，首版目标包括 [Codex CLI、Claude Code、Gemini CLI 和 OpenCode](../bot-runtime.md#agent-发现与选择)，不能只发现安装而不支持执行。分别验证 CLI、MCP、Runner 接入、接收工作、提交和取消。外部环境及授权由使用者提供，平台启动不依赖模型密钥。见[运行端与控制](../runners-and-controls.md)及[交付与评审](../delivery-and-review.md)。
 
 ### 入口与人类界面（Q126–Q128、Q145、Q191）
 

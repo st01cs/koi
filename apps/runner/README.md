@@ -1,6 +1,149 @@
 # Independent Runner
 
-## Pair a v2 device for a Bot workspace
+## Connect a Runner
+
+Use `koi-runner` from the package or `pnpm runner` from source. The standalone executable includes Node. Install the selected engine separately. Use an account that can access only the intended files. For isolation, use macOS with sandbox-exec or Linux with Bubblewrap and user namespaces. Apply host network policy separately.
+
+1. In workspace settings, register a Runner and copy the connection command. Or run `koi-runner connect --url https://tracker.example.invalid` and paste that command at the hidden prompt. Only HTTPS and loopback HTTP origins are accepted. Prefer the hidden prompt to keep the one-time code out of shell history.
+2. Keep the terminal open. Interactive pairing sends heartbeats while you decide whether to switch to a user service. Press `n` to stay in the foreground or use `--foreground` to skip the prompt. Noninteractive pairing reports once and exits unless you specify `--foreground` or `--background`. Pairing does not authorize work.
+3. Attach an Agent in Web. In another terminal, run `koi-runner agents`. Check for `state: assigned` and find the correct Bot and profile in `agents[]`. Run `koi-runner approve` to select and confirm, or use `koi-runner approve --agent 1`. An unambiguous name works instead of the index. This grants account use for that Agent, not project work. Chat and explicit tests require isolation. Use `koi-runner deny --agent 1` to withdraw local approval.
+4. Check `koi-runner status` for the process, last contact and local pause. `doctor` checks isolation without inference. `scan` refreshes the local inventory. The daemon scans at startup, on remote request and every ten minutes. Inventory expires after seven days. The adapter checks the source again before execution.
+
+The state directory defaults to `~/.koi/runner`. Set `KOI_RUNNER_HOME` before pairing for a separate installation. Keep one workspace and device per directory. The directory must belong to you with mode `0700`. Private files require `0600`. Never copy device credentials between machines. Renewal starts within the last day of the credential lifetime. Stop the daemon before manual `renew`. A lost renewal response leaves a pending replacement that the next attempt checks. Rotate the pairing code in Web to pair the same device again. Approve its Agents again.
+
+## Paired but offline
+
+The server marks a Runner offline after two minutes without a report. A `connect` process waiting at the service prompt in 1.1.4 can still be offline. Stop the old process and upgrade to 1.1.7. Run `koi-runner run` as the same user. Do not pair again. A slow startup scan sends a heartbeat without accepting work until local checks finish.
+
+`koi-runner agents` separates discovered tools (`inventory.profiles`) from assigned Agents (`agents`). The top-level `approved` means at least one listed Agent has a matching local grant. Check the specific `agents[].approved` value. Neither proves the Runner is online. `no_assignments` means no eligible assignment came back. Check the Bot is active and the Agent is attached. For `stopped`, `awaiting_report`, or `stale`, check the process and its last report first.
+
+## Codex live test fails on macOS
+
+`ready` confirms discovery, not execution. Runner 1.1.7 allows the macOS system services that Codex needs to synchronize managed preferences and verify HTTPS certificates. A successful loopback HTTP request does not verify this TLS path. The explicit test accepts only `OK` or a JSON summary containing exactly `OK`. Normal chat and work still require JSON.
+
+1. Stop the old Runner. Install 1.1.7 and check `koi-runner --version`. Run `koi-runner run` in the same account with the same state directory.
+2. In **Bot → Agent → Diagnostics**, check the Runner is online and the account is approved. A live test can incur charges. If authorized, click **Run test** once.
+3. If execution fails, check the foreground terminal. `ADAPTER_FAILED` means the tool failed to run or complete. `UNSAFE_RESULT` means the reply failed validation. `PROFILE_CHANGED` or `LOGIN_REQUIRED` means you need to recheck the selected account. Report only the error code and versions, never credentials or raw process output.
+
+A live test can run for up to 60 seconds. Runner reserves 30 seconds before the server deadline for cleanup and reporting. Check which connection failed before retrying:
+
+- `MODEL_NETWORK` means the tool reported waiting for the network. Check the model endpoint, its certificate chain and connectivity from the Runner account. `--ca-cert` controls only Runner access to koi. Do not disable TLS verification.
+- `TIMEOUT` means the execution budget ran out. `INSUFFICIENT_TIME` means Runner did not start a new call because only the reporting reserve remained.
+- `Retrying result report` refers to delivery to koi, not a second model invocation. `HTTP_503` identifies an HTTP response. `NETWORK` means the request failed to connect or complete. `REQUEST_TIMEOUT` means the Runner request exceeded its time limit. Do not start a second test while the first is pending.
+
+## Codex is missing from Add Agent on macOS
+
+`Paired` confirms that the server accepted the device. It does not confirm discovery or keep the Runner online. Do not pair again or run `approve` to refresh the list.
+
+1. Run `koi-runner --version` and `koi-runner status` as the user who paired the Mac. For Homebrew Codex, upgrade to 1.1.1 or later. Stop the old process before replacing it. Keep the same Runner home.
+2. If `paired` is true and `running` is false, run `koi-runner run` and keep the terminal open. Alternatively, use `koi-runner start` to install and start the user service. Check **Add Agent** after the first `Reported to koi` message.
+3. Run `koi-runner scan` in another terminal to inspect local results. This command alone does not keep a connection open. A `login` profile means discovery worked but the account is not ready. Approve execution only after attaching the Agent.
+4. If the list is empty, check `command -v codex` and `codex --version` as the Runner user. A user service does not load shell startup files. If Codex lives in a custom directory, list the absolute directory in `sources.json` under `directories`. This replaces the default search paths. Restart the Runner and check again. Do not make the executable writable by other users.
+
+## Codex appears as unsupported
+
+`unsupported` means a local check failed. It does not imply an outdated Codex. Stop the old Runner, install Runner 1.1.4 or later and run `koi-runner run` as the same user. Keep the existing Runner home. The terminal prints `Local check` with a reason and a hint. `koi-runner scan` also includes the reason in local JSON. The device report omits it.
+
+Runner 1.1.4 lets Codex interpret the selected provider instead of rejecting unfamiliar options. For example:
+
+```toml
+model_provider = "relay"
+
+[model_providers.relay]
+name = "Team relay"
+base_url = "https://relay.example.invalid/v1"
+wire_api = "responses"
+requires_openai_auth = true
+query_params = { region = "example" }
+env_http_headers = { "X-Team" = "TEAM_HEADER" }
+```
+
+Keep your actual approved service and authentication method. Do not copy the example URL. For a dedicated environment key, replace `requires_openai_auth = true` with `env_key = "RELAY_API_KEY"`. Only the Runner process needs access to that variable. If it is missing, the profile needs login. The Runner will not substitute another key or a login file. Do not share your configuration or credentials to troubleshoot discovery.
+
+Scanning does not run provider authentication commands or contact the service. `ready` means the local checks passed, not that the installed Codex accepts every option, credentials work or quota is available.
+
+At execution the Runner builds a private, temporary `config.toml` from the selected provider only. It does not import unrelated providers, plugins, MCP servers or tool permissions. Static and environment headers and inline bearer tokens are passed through private child environment variables. Other provider options, including command arguments and query parameters, can be present in the temporary file. Prefer environment references for secrets.
+
+Review the destination origin shown by `koi-runner approve`. If the provider uses `auth`, verify the command in your local configuration before confirming. Noninteractive approval requires `--allow-provider-command` for these providers. The command runs under the engine's isolated environment, not your interactive shell. Changing the provider settings or referenced credentials requires reconfirmation.
+
+- `CUSTOM_PROVIDER`: check that `model_provider` matches a named entry in `model_providers`. The built-in `openai` needs no entry.
+- `CUSTOM_ENDPOINT`: use an HTTPS base URL without user info, query or fragment. Plain HTTP requires loopback and an explicit port. Check for conflicting base URL overrides.
+- `PROVIDER_AUTH`: check `env_key` and `env_http_headers` variable names. Do not combine `env_key` and `experimental_bearer_token`.
+- `PROVIDER_OPTIONS`: an earlier Runner rejected extra fields. Check `koi-runner --version`, then restart the upgraded Runner to refresh the device report.
+- `NAMED_PROFILE`: the Runner uses the top-level provider, not a separately selected Codex profile.
+- `CONFIG_ACCESS`, `CONFIG_INVALID`, `MODEL_INVALID`: check the configuration directory and file permissions, TOML syntax or model name respectively. The file must be at most 256 KiB.
+- `AUTH_ACCESS`: check that `auth.json` is a private regular file owned by the Runner user, with no links and mode `0600`. Never send its contents to koi.
+- `VERSION_CHECK`, `PROBE_FAILED`: verify `codex --version` and local account access under the Runner user.
+
+After fixing the cause, refresh discovery in **Add Agent** while the Runner is online. No new pairing is needed.
+
+## Private HTTPS for LAN tests
+
+For [local HTTPS](../../docs/runbook.md#wi-fi-测试-httpsmacos), verify the exported **public** CA fingerprint against `pnpm lan:cert` on the server. With Runner 1.1.0 or later, substitute the actual HTTPS origin from `pnpm lan:status`:
+
+```sh
+koi-runner connect --url https://192.168.1.20:8443 --ca-cert ~/Downloads/koi-test-ca.crt
+```
+
+Paste the Web connection command into the hidden prompt. Supply `--ca-cert` locally, never in the pasted text. Use one current, self-signed PEM root certificate, not a key or a bundle. This Runner process uses that root instead of its default roots and still checks the server identity. Successful pairing stores the public certificate with the private device session. Foreground runs, the per-user service and `renew` read the same session; they do not depend on the original file or modify system trust. `status` reports `customCA`. Disconnecting clears that trust along with pairing and approvals. If the root or origin changes, verify the new fingerprint and pair again. Normal server certificate renewal under the same root needs no action.
+
+## Register a project source
+
+Register a source locally before choosing the repository alias in Web. A scan lists only immediate Git children of the selected directory. It does not enroll them. Use a unique alias per source. Only run `clone` with an explicitly approved local Git source or public HTTPS URL. It creates a disconnected snapshot under the given storage parent. No SSH, credential helpers, redirects or automatic fetch. Approve the printed local path for the Agent separately. For private remotes, use an already authorized local checkout instead.
+
+```sh
+koi-runner repository scan --path /srv/approved
+koi-runner repository add --alias demo --path /srv/approved/demo
+koi-runner repository clone --from /srv/approved/demo --alias snapshot --path /srv/storage
+```
+
+Alternatively, create `sources.json` in the private state directory. Set mode `0600`. Replace the example paths with absolute local directories outside the Runner state directory.
+
+```json
+{
+  "repositories": [
+    {"alias": "demo", "path": "/srv/approved/demo"},
+    {"alias": "direct", "path": "/srv/approved/direct", "directWrite": true}
+  ]
+}
+```
+
+The Runner reports aliases, never local paths. Registration grants no execution. `directWrite` advertises checkout capability only if the isolation probe succeeds. `directories` optionally replaces the executable search path with an array of absolute directories. `extra` accepts local profiles as defined by `localSource` in [discovery.ts](discovery.ts). Use an environment variable name in `keyEnv`, never a secret value. A service does not inherit your shell's login environment.
+
+After mapping in Web, choose one local approval for that assignment. A new approval replaces the old one.
+
+- Scratch work requires `koi-runner approve --agent 1 --project PROJECT_ID`.
+- Worktrees require `koi-runner approve --agent 1 --path /srv/approved/demo`. The default baseline is `HEAD`. Supply `--baseline REF` or repeat `--snapshot RELATIVE_FILE` to include specific local files.
+- Direct writing requires both Web consent and `koi-runner approve --agent 1 --path /srv/approved/direct --direct-write`. Use a clean Git checkout or empty directory. Review changes in the original directory.
+
+The canonical directory, filesystem identity, alias, project, mode and binding must match. A missing or replaced directory stops project approval. `--trusted-host` permits unsandboxed non-checkout work if isolation is unavailable and server policy permits it. Never use it on a shared machine or for untrusted code.
+
+## Control the local process
+
+`pause` stops new work. Use `pause --minutes 30` for timed recovery or `resume` to clear the local pause. Remote resume does not clear it. `run` starts the foreground process. `start` and `restart` install or update the per-user LaunchAgent or systemd unit. `stop` stops the user service or foreground daemon. `disconnect` and `uninstall` stop and remove the managed service and clear local pairing and approvals. Revoke server access separately in Web. Remove the executable with its package manager.
+
+`cleanup` previews retained runs. With the daemon stopped, use `export --run RUN_ID --to FILE.tar` to save retained work into a new private archive. Review it before sharing. Direct mode exports change metadata, not the original checkout. `cleanup --apply` removes only empty work directories after 24 hours for success or seven days for failure or interruption. Nonempty work stays for manual handoff.
+
+## Verify access
+
+On an isolated Runner, approval enables sync of published directives to `WORKSPACE/DEVICE/bots/BOT/AGENT/` under the state directory. `Memory.md` is an index. Selected memory entries travel only with authorized work. `agents/AGENT/INSTRUCTIONS.md` maps to the selected Agent’s private `INSTRUCTIONS.md`; only Claude receives `CLAUDE.md`. Do not edit the mirror. Back up conflicting changes separately, reconcile through Bot Home approval and restore the previously synced file before retrying. Diagnostics issue no model request until the user confirms a test.
+
+Assignment alone does not start a run. A passed live test and `agents[].approved` indicate account access, not project approval. To run a non-code issue once:
+
+1. Select the issue’s project. In Bot → Agent, expand the Agent, choose Environment & repository → Isolated scratch and save. This replaces any previous project mapping.
+2. On the Runner, wait for `koi-runner agents` to show the matching `projectId`. Run `koi-runner approve --project PROJECT_ID`, select the matching Agent and confirm. Refresh Web and check **Work items** is ready.
+3. As a human administrator, enter the assigned issue key and choose **Run once**. For a pending assignment the prompt also requests permission for the Bot to accept it on pickup. Charges may apply. Check **Delivery** for the run and submission. A queued request is not a running task. If the issue changes before pickup, review the new version before authorizing again.
+
+This does not turn on background execution. In workspace settings → Runner, the device owner may withdraw one Agent’s account, project, device or unattended access. Re-enroll after account replacement. On a replacement machine, pair a new device, sign in and approve its own sources, attach a new Agent, and verify it before changing the default and draining the previous Agent. Never transfer local authorization files.
+
+## Build a local package
+
+Run `pnpm exec tsx tooling/package-runner.ts` with Node 26 on each target platform. The default `.audit/runner-package/` contains the executable, archive, checksums and a local Homebrew formula. macOS also produces a `.pkg`. These are local builds, not notarized releases. To upgrade, stop the Runner, verify the new archive against a trusted checksum, replace the binary at its existing path and restart. Keep the state directory.
+
+For containers, build from the matching Linux package with `docker build -f packaging/runner/Dockerfile .audit/runner-package`. Provide the engine and isolation dependencies in your deployment image. Mount private state at `/home/runner/state` for UID 10001. Use `connect --foreground` for initial pairing and `run` on restart. Let the container manager handle restarts.
+
+## Earlier binding-based v2 configuration
+
 
 Use `version: "v2"` for B3 and B4 device execution through B8. Without `version`, the runner uses the legacy Agent protocol below. Never put a human, Agent or Bot token in v2 configuration.
 

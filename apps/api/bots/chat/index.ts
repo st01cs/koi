@@ -8,6 +8,7 @@ import {
 } from '../../../../packages/operations/chat.ts'
 import { type Context, fail, project, type Register } from '../../core.ts'
 import { convert } from './convert.ts'
+import { chatAgents, enqueue, jobStatusSql, registerTest } from './queue/index.ts'
 
 export async function tick(c: Context) {
   if (c.workspace.botModel) await c.db.query('select expire_chats()')
@@ -80,11 +81,13 @@ async function watch(c: Context) {
   const { rows } = await c.db.query<ChatMessage & { changed: number }>(
     `select m.id,m.actor_id as "actorId",m.body as text,m.position,m.changed,m.version,m.state,
     m.reply_to as "replyTo",m.resolved,m.wake_ids as "wakeIds",
+    ${jobStatusSql} as "jobStatus",j.expires_at as "expiresAt",
     array(select issue_id from chat_sources s where s.room_id=m.room_id and s.message_id=m.id order by issue_id) as "issueIds",
     case when r.id is not null then jsonb_build_object('id',r.id,'kind',r.kind,'issueId',r.issue_id,'status',r.data->>'status',
     'toId',r.data->>'toId','question',coalesce(r.data->>'question',r.data->>'reason',r.data->>'summary'),
     'tool',r.data->>'tool','target',r.data->>'target','version',r.data->'version') end as card
-    from chat_messages m left join records r on r.id=m.record_id and r.project_id=$3
+    from chat_messages m left join chat_jobs j on j.room_id=m.room_id and j.message_id=m.id
+    left join records r on r.id=m.record_id and r.project_id=$3
     where m.room_id=$1 and m.changed>$2 order by m.changed limit 101`,
     [chat.id, after, chat.projectId],
   )
@@ -94,6 +97,7 @@ async function watch(c: Context) {
 
 async function send(c: Context) {
   const input = sendMessage.parse(c.body)
+  if ((input.agentId && input.run !== true) || (input.model && !input.agentId)) fail(422, 'CHAT_SELECTION_REQUIRES_RUN')
   const chat = await room(c, true)
   const members = await recipients(c, chat.participantIds, chat.projectId)
   if (!input.text?.trim() && !input.recordId && !input.stream) fail(422, 'CHAT_EMPTY')
@@ -126,6 +130,8 @@ async function send(c: Context) {
   const wakeIds = members
     .filter((m) => m.id !== c.actor.id && m.type === 'bot' && (members.length === 2 || summon || targets.has(m.id)))
     .map((m) => m.id)
+  if (input.run && (chat.projectId || input.stream || input.recordId || summon || wakeIds.length !== 1))
+    fail(422, 'CHAT_RUN_REQUIRES_ONE_BOT_AND_NO_PROJECT')
   const cursor = await advance(c, chat.id)
   const {
     rows: [message],
@@ -143,7 +149,15 @@ async function send(c: Context) {
     ],
   )
   await c.event('chat.sent', null, { projectId: chat.projectId })
-  return { ...message, cursor }
+  if (input.run !== true) return { ...message, cursor }
+  const job = await enqueue(c, {
+    botId: wakeIds[0]!,
+    roomId: chat.id,
+    messageId: message.id,
+    agentId: input.agentId,
+    model: input.model,
+  })
+  return { ...message, cursor, jobId: job.id }
 }
 
 type StoredMessage = Pick<
@@ -269,6 +283,7 @@ async function delegate(c: Context) {
 }
 
 export function register(add: Register) {
+  registerTest(add)
   const root = '/conversations'
   const path = root + '/:conversationId'
   add('GET', root, async (c) => {
@@ -278,6 +293,20 @@ export function register(add: Register) {
     return { items, total: items.length }
   })
   add('POST', root, open)
+  add('GET', path + '/agents', async (c) => {
+    const chat = await room(c)
+    const botId = z.uuid().toLowerCase().parse(c.query.botId)
+    if (
+      chat.projectId ||
+      !chat.participantIds.includes(botId) ||
+      c.actor.type !== 'human' ||
+      !['admin', 'member'].includes(c.actor.role)
+    )
+      fail(403, 'CHAT_RUN_DENIED')
+    await recipients(c, chat.participantIds, null)
+    const items = await chatAgents(c.db, botId)
+    return { items, total: items.length }
+  })
   add('GET', path + '/messages', watch)
   add('POST', path + '/messages', send)
   add('PATCH', path + '/messages/:messageId', change)

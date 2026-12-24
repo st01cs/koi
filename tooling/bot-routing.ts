@@ -38,9 +38,15 @@ export async function verify(admin: Client, bot: Bot, self: Client, project?: Pr
     auth: 'local',
     models: ['default'],
   })
-  const config = { connectionId: connection.id, model: 'default', name: 'Builder', priority: 10 }
+  await admin.post(root + '/runners', { runnerId: device.id })
+  const config = { runnerId: device.id, connectionId: connection.id, model: 'default', name: 'Builder', priority: 10 }
   const { agentId } = await admin.v2<Agent>('POST', root + '/agents', config)
-  const fallback = await admin.v2<Agent>('POST', root + '/agents', { ...config, name: 'Assistant', priority: 0 })
+  const fallback = await admin.v2<Agent>('POST', root + '/agents', {
+    ...config,
+    manualProfile: 'secondary',
+    name: 'Assistant',
+    priority: 0,
+  })
   const change = (version: number, patch: object) =>
     admin.v2<Agent>('PATCH', root + '/agents/' + agentId, { version, ...patch })
   assert.equal((await change(1, { enabled: false })).config.enabled, false)

@@ -1,21 +1,22 @@
-import { registerActivity } from './activity.ts'
-import { registerMemory } from './memory.ts'
-import { registerChat } from './chat.ts'
-import { registerDispatch } from './dispatch.ts'
-import { registerDelivery } from './delivery.ts'
-import { registerRouting } from './routing.ts'
 import { z } from 'zod'
-import { registerHome } from './home.ts'
-import { registerBots } from './bots.ts'
 import {
+  type Client,
   ClientError,
   capabilitiesSchema,
-  issueSchema,
-  type Client,
   type Issue,
-  type Project,
+  issueSchema,
   type Page,
+  type Project,
 } from '../sdk/index.ts'
+import { registerActivity } from './activity.ts'
+import { registerBots } from './bots.ts'
+import { registerChat } from './chat.ts'
+import { registerDelivery } from './delivery.ts'
+import { registerDispatch } from './dispatch.ts'
+import { registerHome } from './home.ts'
+import { registerMemory } from './memory.ts'
+import { mcpOnboarding, onboardingRepair, registerOnboarding, runnerAgents } from './onboarding-catalog.ts'
+import { registerRouting } from './routing.ts'
 
 const text = z.string().min(1)
 const id = z.string().regex(/^[A-Za-z0-9_-]+$/)
@@ -557,17 +558,19 @@ for (const register of [
   registerDispatch,
   registerDelivery,
   registerRouting,
+  registerOnboarding,
   registerHome,
 ])
   register((...args) => operations.push({ ...operation(...args), version: 'v2' }))
 
 export function catalog(version: ApiVersion, tier: Tier) {
-  return operations.filter(
+  const visible = operations.filter(
     (op) =>
       (!op.version || op.version === version) &&
       op.audience !== 'rest' &&
       (op.audience === 'core' || tier === 'cli' || op.audience === tier),
   )
+  return tier === 'extended' ? visible.flatMap(mcpOnboarding) : visible
 }
 
 export async function execute(client: Client, op: Operation, params: unknown) {
@@ -581,6 +584,9 @@ export async function execute(client: Client, op: Operation, params: unknown) {
     )
   const { idempotencyKey: key, ...input } = op.input.parse(params)
   const idempotencyKey = typeof key === 'string' ? key : undefined
+  if (op.name === 'runner agents') return runnerAgents(client, String(input.runnerId))
+  if (op.name === 'runner grant' && input.action === 'approve' && !input.grants)
+    throw new ClientError(400, 'GRANTS_REQUIRED', 'Specify --grants device,account or project / 请明确授权项')
   if (op.name === 'file download')
     return { content: Buffer.from(await client.download(String(input.fileId))).toString('base64') }
   const path = op.path.replace(/:(\w+)/g, (_, key: string) => {
@@ -603,7 +609,13 @@ export async function execute(client: Client, op: Operation, params: unknown) {
       idempotencyKey,
     )
   }
-  return client.request(op.method, path, input, idempotencyKey)
+  const result = await client.request(op.method, path, input, idempotencyKey)
+  if (op.name === 'bot agent add' && result && typeof result === 'object' && 'pending' in result && result.pending)
+    return {
+      ...result,
+      next: { action: 'await_grants', inspect: 'bot_onboarding', retry: 'bot_agent_add', newIdempotencyKey: true },
+    }
+  return result
 }
 
 export const discovery = z.strictObject({ projectId: id.optional(), ref: id.optional(), operation: text.optional() })
@@ -669,7 +681,10 @@ export function failure(e: unknown) {
         : new ClientError(503, 'UNAVAILABLE', 'Cannot reach API')
   const { status, code, message, details } = error
   const recovery = recover(status, code)
-  return { error: { status, code, message, details, retryable: recovery === 'retry', recovery } }
+  const next = onboardingRepair(code)
+  return {
+    error: { status, code, message, details, retryable: recovery === 'retry', recovery, ...(next ? { next } : {}) },
+  }
 }
 function recover(status: number, code: string) {
   if (['API_VERSION_UNSUPPORTED', 'BOT_UPGRADE_REQUIRED', 'LEGACY_WRITE_DISABLED'].includes(code))

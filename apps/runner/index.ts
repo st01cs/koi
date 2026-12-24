@@ -1,14 +1,14 @@
-import { connect } from './channel.ts'
 import { randomBytes } from 'node:crypto'
-import { readFile, lstat, writeFile, mkdir, realpath } from 'node:fs/promises'
-import { resolve, join, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
-import { Client, ClientError, type Run, type Issue } from '../../packages/sdk/index.ts'
-import { bindingFields, bindingSchema, worktree, runAdapter, type Binding } from './adapters.ts'
-import { bounded, endpoint, privatePath } from './shared.ts'
+import { Client, ClientError, type Issue, type Run } from '../../packages/sdk/index.ts'
+import { type Binding, bindingFields, bindingSchema, runAdapter, worktree } from './adapters.ts'
+import { connect } from './channel.ts'
 import { deviceSchema, serveDevice } from './device.ts'
+import { bounded, endpoint, privatePath } from './shared.ts'
 
 const configSchema = endpoint.extend({
   bindings: z.array(bindingSchema).min(1),
@@ -240,16 +240,15 @@ export async function main(file: string, signal: AbortSignal) {
   await start(signal)
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const controller = new AbortController()
-  for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => controller.abort())
   const file = process.env.RUNNER_CONFIG
-  if (!file || process.argv.includes('--help')) {
-    console.log('RUNNER_CONFIG=/absolute/path/to/private.json pnpm exec tsx apps/runner/index.ts')
-    if (!process.argv.includes('--help')) process.exitCode = 2
-  } else
+  if (!file || process.argv.length > 2) await import('./cli.ts')
+  else {
+    const controller = new AbortController()
+    for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => controller.abort())
     await main(resolve(file), controller.signal).catch(() => {
       controller.abort()
       console.error('Runner could not load private config or state')
       process.exitCode = 1
     })
+  }
 }

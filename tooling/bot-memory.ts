@@ -102,7 +102,10 @@ export async function verify(admin: Client, bot: Bot, self: Client, project: Pro
     auth: 'local',
     models: ['default'],
   })
+  const device = await admin.post<{ id: string }>('/devices', { name: 'Memory fixture', purpose: 'personal' })
+  await admin.post(base + '/runners', { runnerId: device.id })
   const agent = await admin.v2<{ agentId: string }>('POST', base + '/agents', {
+    runnerId: device.id,
     connectionId: conn.id,
     model: 'default',
     name: 'Memory probe',

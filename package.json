@@ -7,6 +7,11 @@
     "node": ">=26"
   },
   "scripts": {
+    "lan:setup": "node tooling/lan.mjs setup",
+    "lan:start": "node tooling/lan.mjs start",
+    "lan:status": "node tooling/lan.mjs status",
+    "lan:cert": "node tooling/lan.mjs cert",
+    "lan:stop": "node tooling/lan.mjs stop",
     "dev": "concurrently -k 'pnpm api' 'pnpm web' 'pnpm worker'",
     "api": "tsx apps/api/index.ts",
     "worker": "tsx apps/worker/index.ts",
@@ -61,6 +66,7 @@
     "radix-ui": "^1.9.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "smol-toml": "1.9.1",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.16",
     "zod": "^4.6.7"

@@ -2,6 +2,7 @@ import { Bot, Plus, UserRound } from 'lucide-react'
 import { useState } from 'react'
 import type { Project, RecordItem } from '../../../../packages/contracts/index.ts'
 import { issueTypes } from '../model.ts'
+import RunnerSettings from '../runners/RunnerSettings.tsx'
 import { actorLabel } from '../ui.tsx'
 import { Membership, RoleOptions, Scope } from './Agents.tsx'
 import { Automation } from './Automation.tsx'
@@ -27,7 +28,7 @@ type Workflow = Pick<Project, 'statuses' | 'transitions'> & {
   waitForChildren?: boolean
 }
 export function Settings({ automation = false }: { automation?: boolean }) {
-  const { t, client } = useOps()
+  const { t, client, actor, actors } = useOps()
   return (
     <Tabs
       initial={automation ? 'automation' : 'members'}
@@ -35,6 +36,7 @@ export function Settings({ automation = false }: { automation?: boolean }) {
         members: { label: t('成员', 'Members'), content: <Members /> },
         workflow: { label: t('工作流', 'Workflow'), content: <Workflows /> },
         ...(client.version === 'v2' && {
+          runners: { label: 'Runner', content: <RunnerSettings {...{ actor, actors, client }} /> },
           automation: { label: t('自动化', 'Automation'), content: <Automation /> },
         }),
         teams: { label: t('团队', 'Teams'), content: <DirectoryRecords kind="team" /> },

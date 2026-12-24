@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { agent, pair, report } from '../../packages/operations/routing.ts'
-import { directives } from '../../packages/operations/home.ts'
-import { Client, issueSchema } from '../../packages/sdk/index.ts'
+import { Client } from '../../packages/sdk/index.ts'
 import { bindingFields, runAdapter, worktree } from './adapters.ts'
+import { executeLease, type Job, lease } from './lease.ts'
 import { bounded, endpoint, privatePath } from './shared.ts'
 
 const binding = z.strictObject({
@@ -25,51 +25,6 @@ export const deviceSchema = endpoint.extend({
   bindings: z.array(binding).max(200),
 })
 type Device = z.infer<typeof deviceSchema>
-
-const live = z.object({
-  id: z.uuid(),
-  issueId: z.uuid(),
-  actorId: z.uuid(),
-  status: z.literal('running'),
-  revision: z.int().positive(),
-  leaseUntil: z.string().refine((date) => Date.parse(date) > Date.now()),
-})
-const lease = z.object({
-  job: z
-    .object({
-      token: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
-      issue: issueSchema,
-      run: live.extend({
-        data: z.object({
-          runnerId: z.uuid(),
-          bindingId: z.uuid(),
-          scope: z.literal('write'),
-          primaryId: z.never().optional(),
-          engine: binding.shape.engine,
-          connectionAuth: z.literal('apiKey'),
-          customEndpoint: z.literal(false),
-          model: binding.shape.model,
-          mode: binding.shape.mode,
-          timeoutMinutes: agent.shape.timeoutMinutes,
-          tools: report.shape.tools,
-        }),
-      }),
-      memories: z
-        .array(z.object({ id: z.uuid(), version: z.int().positive(), content: z.string().max(8192) }))
-        .max(100),
-      directives: z
-        .array(
-          z.object({
-            path: z.enum(directives),
-            content: z.string().max(65536),
-            version: z.int().positive(),
-          }),
-        )
-        .max(directives.length),
-    })
-    .nullable(),
-})
-type Job = NonNullable<z.infer<typeof lease>['job']>
 
 async function pairDevice(api: Client, config: Device, root: string) {
   const file = join(root, 'credential')
@@ -152,7 +107,6 @@ export async function serveDevice(config: Device, state: string, signal: AbortSi
   await announce(false).catch(() => {})
 }
 
-type Action = 'heartbeat' | 'checkpoint' | 'submit' | 'cancel' | 'finish'
 async function execute(
   config: Device,
   local: z.infer<typeof binding>,
@@ -162,78 +116,13 @@ async function execute(
   announce: () => Promise<unknown>,
   signal: AbortSignal,
 ) {
-  const { run, issue, token } = job
-  const { data } = run
-  if (
-    data.runnerId !== config.deviceId ||
-    data.bindingId !== local.bindingId ||
-    issue.id !== run.issueId ||
-    issue.assigneeId !== run.actorId ||
-    issue.assignment !== 'accepted' ||
-    !issue.ready ||
-    issue.revision !== run.revision ||
-    data.engine !== local.engine ||
-    data.model !== local.model ||
-    data.tools.some((tool) => !config.tools.includes(tool))
-  )
-    throw Error('DEVICE_REFUSED')
-
-  const api = new Client({ baseUrl: config.baseUrl, workspace: config.workspace, version: 'v2', token })
-  const post = (action: Action, fields = {}) =>
-    bounded(
-      api.post(
-        `/runs/${run.id}/${action}`,
-        { ...fields, credential },
-        action === 'heartbeat' ? undefined : `device-${run.id}-${action}`,
-      ),
-    )
-  const lost = new AbortController()
-  const deadline = AbortSignal.timeout(Math.min(local.timeoutSeconds, data.timeoutMinutes * 60) * 1000)
-  const stop = AbortSignal.any([signal, deadline, lost.signal])
-  const renewed = live.extend({
-    id: z.literal(run.id),
-    issueId: z.literal(issue.id),
-    actorId: z.literal(run.actorId),
-    revision: z.literal(run.revision),
-    currentRevision: z.literal(run.revision),
-  })
-  let expiry: NodeJS.Timeout | undefined
-  function renew(until: string) {
-    clearTimeout(expiry)
-    expiry = setTimeout(() => lost.abort(), Date.parse(until) - Date.now())
-  }
-  async function heartbeat() {
-    stop.throwIfAborted()
-    try {
-      renew(renewed.parse(await post('heartbeat')).leaseUntil)
-    } catch (error) {
-      lost.abort()
-      throw error
-    }
-    stop.throwIfAborted()
-  }
-  const done = new AbortController()
-  const monitor = AbortSignal.any([stop, done.signal])
-  async function watch() {
-    while (!monitor.aborted) {
-      await delay(8000, undefined, { signal: monitor }).catch(() => {})
-      if (monitor.aborted) return
-      await announce()
-      await heartbeat()
-    }
-  }
-  let watchdog: Promise<void> | undefined
-  let submitting = false
-  renew(run.leaseUntil)
-  try {
-    await heartbeat()
-    watchdog = watch().catch(() => {
-      if (!monitor.aborted) lost.abort()
-    })
+  const { run, issue } = job
+  if (run.data.connectionAuth !== 'apiKey') throw Error('DEVICE_REFUSED')
+  await executeLease(config, local, job, credential, announce, signal, async (stop, checkpoint) => {
     const tree = await worktree(local.repository, root, run.id)
     stop.throwIfAborted()
     const artifacts = [`worktree:${tree.branch}`]
-    await post('checkpoint', { summary: 'Isolated worktree ready.', artifacts })
+    await checkpoint('Isolated worktree ready.', artifacts)
     stop.throwIfAborted()
     const summary = await runAdapter(
       {
@@ -249,26 +138,6 @@ async function execute(
       issue,
       stop,
     )
-    if ([credential, token, config.pairCode].some((value) => value && summary.includes(value)))
-      throw Error('UNSAFE_RESULT')
-    done.abort()
-    await watchdog
-    await heartbeat()
-    submitting = true
-    await post('submit', { summary, artifacts, revision: run.revision })
-    stop.throwIfAborted()
-    await post('finish', { status: 'succeeded', summary })
-    console.log('Device run submitted and finished.')
-  } catch {
-    done.abort()
-    await watchdog
-    // A lost submission response is not evidence that the server rejected the result.
-    if (!submitting && !lost.signal.aborted) {
-      if (signal.aborted) await post('cancel', { reason: 'Device stopped.' }).catch(() => {})
-      else await post('finish', { status: 'failed', summary: 'Device run interrupted.' }).catch(() => {})
-    }
-    console.error('Device run interrupted. Reconcile retained work before retrying.')
-  } finally {
-    clearTimeout(expiry)
-  }
+    return { summary, artifacts }
+  })
 }

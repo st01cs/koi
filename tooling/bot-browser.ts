@@ -66,6 +66,7 @@ try {
   await self.post(`/issues/${issue.id}/accept`, {})
   const profile = `${baseUrl}/?space=${workspace.id}&project=${project.id}&view=bots&bot=${bot.id}`
   await page.goto(profile + '&botTab=routing')
+  await id('routing-advanced').click()
   await id('routing-preview').waitFor()
   await id('routing-auth').selectOption('apiKey')
   const secretRef = crypto.randomUUID()
@@ -84,6 +85,7 @@ try {
   await id('routing-agent-create').click()
   await page.locator('summary').filter({ hasText: '审查助手' }).waitFor()
   await page.reload()
+  await id('routing-advanced').click()
   await id('routing-preview')
     .getByText(/审查助手/)
     .waitFor()
