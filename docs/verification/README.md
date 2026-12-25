@@ -281,3 +281,5 @@ Apple M2、24 GiB、macOS arm64、Node 26.15.1、PostgreSQL 18.7、本机回环�
 ## 桌面 Runner
 
 [D0 验证记录](runner-d0.md)与原接入专项分列。
+
+[开发预览验证](runner-desktop-preview.md)记录 D1–D14 的部分实现、复核方法和未通过项。

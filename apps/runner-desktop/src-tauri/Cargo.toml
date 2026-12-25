@@ -12,3 +12,6 @@ serde_json = "1"
 
 [profile.release]
 opt-level = 1
+
+[features]
+preview = []

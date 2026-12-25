@@ -8,6 +8,7 @@
   },
   "scripts": {
     "runner:d0": "bash apps/runner-desktop/d0.sh",
+    "runner:preview": "bash apps/runner-desktop/preview.sh",
     "lan:setup": "node tooling/lan.mjs setup",
     "lan:start": "node tooling/lan.mjs start",
     "lan:status": "node tooling/lan.mjs status",

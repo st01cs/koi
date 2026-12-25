@@ -1,3 +1,5 @@
+mod control;
+const PREVIEW: bool = cfg!(feature = "preview");
 use std::{
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
@@ -113,16 +115,26 @@ fn show(app: &tauri::AppHandle, label: &str) -> tauri::Result<()> {
         return w.set_focus();
     }
     let panel = label == "panel";
+    let (width, height) = match (PREVIEW, panel) {
+        (true, true) => (390., 460.),
+        (true, false) => (1060., 720.),
+        (false, true) => (370., 290.),
+        (false, false) => (640., 560.),
+    };
     let w = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title(format!("koi Runner D0 · {label}"))
+        .title(if PREVIEW {
+            "koi Runner · Development".to_owned()
+        } else {
+            format!("koi Runner D0 · {label}")
+        })
         .initialization_script(format!("window.d0View='{label}'"))
-        .inner_size(
-            if panel { 370. } else { 640. },
-            if panel { 290. } else { 560. },
-        )
+        .inner_size(width, height)
         .decorations(!panel)
         .always_on_top(panel)
         .build()?;
+    if PREVIEW && label == "main" && std::env::var_os("KOI_PREVIEW_SMOKE").is_some() {
+        w.eval(r#"const probe=setInterval(()=>{const button=document.querySelector('[data-state=ready] + div button:not(:disabled)');if(button){clearInterval(probe);button.click()}},100)"#)?;
+    }
     w.on_window_event(|event| {
         if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
             eprintln!("dropCount={}", paths.len())
@@ -132,20 +144,38 @@ fn show(app: &tauri::AppHandle, label: &str) -> tauri::Result<()> {
 }
 fn main() {
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![ready, report, pick, open_view])
+        .invoke_handler(tauri::generate_handler![
+            ready,
+            report,
+            pick,
+            open_view,
+            control::control
+        ])
         .setup(|app| {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let _ = APP.set(app.handle().clone());
-            let menu = MenuBuilder::new(app)
-                .text("main", "Open D0")
-                .text("notify", "Test notification (requests permission)…")
-                .text("auth", "Test system authentication…")
-                .text("quit", "Quit D0")
-                .build()?;
+            let menu = if PREVIEW {
+                show(app.handle(), "main")?;
+                MenuBuilder::new(app)
+                    .text("main", "koi Runner")
+                    .text("quit", "退出界面 / Quit UI")
+                    .build()?
+            } else {
+                MenuBuilder::new(app)
+                    .text("main", "Open D0")
+                    .text("notify", "Test notification (requests permission)…")
+                    .text("auth", "Test system authentication…")
+                    .text("quit", "Quit D0")
+                    .build()?
+            };
             let tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .icon_as_template(true)
-                .tooltip("koi Runner D0")
+                .tooltip(if PREVIEW {
+                    "koi Runner · Development"
+                } else {
+                    "koi Runner D0"
+                })
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -184,7 +214,7 @@ fn main() {
                 })
                 .build(app)?;
             eprintln!("tray={}", tray.rect()?.is_some());
-            if std::env::var_os("D0_TEST").is_some() {
+            if !PREVIEW && std::env::var_os("D0_TEST").is_some() {
                 unsafe { native_probe() };
                 show(app.handle(), "main")?;
                 show(app.handle(), "detail")?;
