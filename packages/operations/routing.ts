@@ -6,8 +6,11 @@ const id = z.uuid()
 const name = z.string().trim().min(1).max(100)
 const symbol = z.string().regex(/^[\w.:-]{1,100}$/)
 const slots = z.int().min(1).max(64)
-import { engine, profile, repositoryAlias, deviceChange, modelName } from './onboarding.ts'
+
+import { deviceChange, engine, modelName, profile, repositoryAlias } from './onboarding.ts'
+
 export { deviceChange }
+
 const mode = z.enum(['scratch', 'worktree', 'checkout'])
 const list = z.array(symbol).max(100)
 const secret = z.string().min(32).max(128)
@@ -87,6 +90,7 @@ export const report = z.strictObject({
   paused: z.boolean().optional(),
   repositories: z.array(repositoryAlias).max(100).optional(),
   runnerVersion: name.optional(),
+  supportsRework: z.boolean().optional(),
   tools: list,
   modes: z.array(mode).max(3),
   approved: z.array(id).max(10000),

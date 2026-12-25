@@ -62,6 +62,12 @@ async function alert(c: Context, w: Wake, reason: string) {
 async function live(c: Context, w: Wake) {
   if (!(await allowed(c, w.bot_id, w.project_id, w.actor_id, w.id))) return null
   if (!w.issue_id) return { progress: 'chat', ready: true }
+  if (w.source === 'review.changes') {
+    // Manual starts lock the issue before consuming the wake. Only lock the issue at dispatch.
+    const { rows } = await c.db.query(`select i.revision,i.status,i.assignment ${pending} and w.id=$1`, [w.id])
+    const issue = rows[0]
+    return issue ? { progress: `${issue.revision}:${issue.status}:${issue.assignment}`, ready: true } : null
+  }
   const issue = await c.issue(w.issue_id, true)
   if (
     issue.projectId !== w.project_id ||
@@ -92,7 +98,7 @@ async function deliver(c: Context, w: Wake) {
     // A temporary stop may predate the first delivery. Never retry a revoked assignment.
     if (
       !current &&
-      w.source === 'issue.assigned' &&
+      (w.source === 'issue.assigned' || w.source === 'review.changes') &&
       (await activityAccess(c, w.bot_id, w.project_id, w.actor_id, w.id)) === 'paused' &&
       (await c.db.query(`select 1 ${pending} and w.id=$1`, [w.id])).rowCount
     ) {
@@ -136,13 +142,14 @@ async function deliver(c: Context, w: Wake) {
     )
   await c.db.query(
     `update activity_wakes set state=$2,chain_id=$3,parent_id=coalesce(parent_id,$4),reason=$5,
-  run_id=(select id from runs where issue_id=$6 and actor_id=$7 and status='running' and lease_until>clock_timestamp() and data->>'primaryId' is null limit 1)
+  run_id=case when source<>'review.changes' then (select id from runs where issue_id=$6 and actor_id=$7
+    and status='running' and lease_until>clock_timestamp() and data->>'primaryId' is null limit 1) end
   where id=$1`,
     [w.id, reason ? 'paused' : 'ready', chain.id, chain.last_id, reason, w.issue_id, w.bot_id],
   )
   if (reason && !chain.reason) await alert(c, w, reason)
   // The first deadline wins. Keep every original source for traceability and never mix requesters.
-  if (!w.source.startsWith('record.'))
+  if (!w.source.startsWith('record.') && w.source !== 'review.changes')
     await c.db.query(
       `update activity_wakes set state='merged',merged_into=$1,chain_id=$2
    where id<>$1 and state='queued' and bot_id=$3 and actor_id=$4 and project_id is not distinct from $5 and issue_id is not distinct from $6

@@ -6,6 +6,10 @@ export function routingReasons(t: ReturnType<typeof useText>): Record<string, st
     CONNECTION_UNAVAILABLE: t('检查模型连接。', 'Check the model connection.'),
     NO_BINDING: t('检查 Agent 的工作环境与项目授权。', 'Check the Agent environment and project access.'),
     BINDING_UNAVAILABLE: t('核对项目和绑定范围。', 'Check the project and binding scope.'),
+    REWORK_UNSUPPORTED: t(
+      '更新 koi-runner 至 1.3.0 或更高版本后恢复返工。',
+      'Update koi-runner to 1.3.0 or later to resume rework.',
+    ),
     DEVICE_OFFLINE: t('Runner 离线，请重新连接。', 'Runner offline. Reconnect the Runner.'),
     DEVICE_REFUSED: t('检查本机批准和接单状态。', 'Check local approval and whether the Runner accepts work.'),
     ISOLATION_REQUIRED: t('检查设备隔离与信任等级。', 'Check device isolation and trust.'),

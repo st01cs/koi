@@ -49,6 +49,7 @@ export async function fixture() {
         approvedAgents: [agentId],
         backgroundAgents: [agentId],
         accepting: true,
+        supportsRework: true,
         isolated: true,
         engines: ['codex'],
         modes: ['scratch'],

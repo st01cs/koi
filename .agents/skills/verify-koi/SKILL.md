@@ -1,13 +1,13 @@
 ---
 name: verify-koi
-description: "验证 koi 的 Web、CLI、MCP 和 REST 用户流程。需要复现改动、回归看板、Jira 导入、旧 Agent 交付、Bot 身份与执行、Runner 配对和 Agent 接入、Bot Home、会话、迁移或移动评审、提供截图与状态回读证据时使用。"
+description: "验证 koi 的 Web、CLI、MCP 和 REST 用户流程。需要复现改动、回归看板、Jira 导入、旧 Agent 交付、Bot 身份与执行、Runner 配对和 Agent 接入、Thread 评审与返工、Bot Home、会话、迁移或移动评审、提供截图与状态回读证据时使用。"
 ---
 
 # verify-koi
 
 先读 [功能地图](features/README.md)，按改动选场景并读对应文件。先区分版本：涉及 Bot 或 v2 时读 [Bot 专项](features/bot.md)，执行契约检查并按编号取证，不用下列旧驱动代替。只改 v1 时跑四项。涉及 Bot 主链跑 `bot`，升级与恢复分别跑 `upgrade`、`recovery`，B9 基线同版跑七项。用当前工作树构建隔离实例，不接管用户的开发服务，不连接生产数据库。真实 Jira、模型等外部验证必须另行明确授权，旧驱动只用合成数据。
 
-验证项目自动接单或执行时运行 `runner`，同时核对[三种策略与重试](features/runner.md#自动接单与执行)。单跑 `bot` 不覆盖设备领取。涉及 R0–R9 时先读 [Runner 专项](features/runner.md)，执行 `runner`，按 AC-RUN 逐项取证。R9 同轮复验时在七项基线后追加 `runner`。验证独立安装产物时另跑[独立 Runner 探针](features/runner.md#独立-runner-探针)。合成上报不证明引擎发现、设备接续或真实调用。未执行的流程记为未运行，缺少外部授权记为受阻。
+验证项目自动接单或执行时运行 `runner`，核对[三种策略与重试](features/runner.md#自动接单与执行)。验证 [Thread 评审与返工](features/runner.md#thread-评审与返工)时同轮跑 `runner bot`，核对 v1 修改、返工、v2 送审、批准完成和仅批准对照。单跑 `bot` 不覆盖设备领取。涉及 R0–R9 时先读 [Runner 专项](features/runner.md)，执行 `runner`，按 AC-RUN 逐项取证。R9 同轮复验时在七项基线后追加 `runner`。验证独立安装产物时另跑[独立 Runner 探针](features/runner.md#独立-runner-探针)。合成上报不证明引擎发现、设备接续或真实调用。未执行的流程记为未运行，缺少外部授权记为受阻。
 
 B0 升级预检选 [upgrade](features/upgrade.md)。下列启动和清理流程通用。`upgrade` 先验证七份旧 SQL 的隔离副本，再用带 v1 种子的实例核验 v2 预览；不运行正式迁移或切换。
 
@@ -75,7 +75,7 @@ cleanup
 - 走真实 UI、公开 API、CLI、MCP；不调用内部 setter 或测试专用接口。用第二个视图、事件或读取接口证明写入。预览不能靠名称判断无副作用：核对确认前项目数量和搜索结果，确认后核对新增数量；迁移静默另查作业、通知和投递。只在产品已有的外部边界允许替身，明确区分合成输入与真实外部验收。
 - 汇报场景、实际入口、关键前后状态、构建摘要、证据路径及缺口。缺前提或缺入口算未通过，附失败命令与原因，更新对应 `Gotchas`。不要发布凭证、请求头、私有导出或原始服务日志。此地图不替代[全量验收](../../../docs/prd/acceptance-criteria.md)。
 
-`audit` 只读检查七项基线同轮通过、Doctor、恢复重启、跨入口摘要、基线截图和 `CLEAN`。同轮含 `runner` 时还检查接入和自动接单两份摘要、12 张接入截图和 5 张自动接单与送审截图。单独运行 `runner` 按[专项地图](features/runner.md)核对证据，不满足基线审计条件。缺项或混用不同构建时报错。退出码 0 仅代表本地证据齐备，输出 `release: false`。仍须人工看图、检查失败和跳过项，并按 [AC-47](../../../docs/prd/acceptance-criteria.md) 汇总；此命令没有发布权限。
+`audit` 只读检查七项基线同轮通过、Doctor、恢复重启、跨入口摘要、基线截图和 `CLEAN`。同轮含 `runner` 时还检查接入和自动接单两份摘要、12 张接入、5 张自动接单与送审、7 张评审与返工截图。单独运行 `runner` 按[专项地图](features/runner.md)核对证据，不满足基线审计条件。缺项或混用不同构建时报错。退出码 0 仅代表本地证据齐备，输出 `release: false`。仍须人工看图、检查失败和跳过项，并按 [AC-47](../../../docs/prd/acceptance-criteria.md) 汇总；此命令没有发布权限。
 
 ## Cleanup
 
@@ -85,4 +85,4 @@ cleanup
 
 ## Helpers
 
-唯一随技能分发的可执行文件是 [verify.mjs](verify.mjs)：`./.agents/skills/verify-koi/verify.mjs run board` 或 `./.agents/skills/verify-koi/verify.mjs launch`。它在临时目录内复用[Runner 接入](../../../tooling/runner-flow.ts)、[自动接单](../../../tooling/auto-assignment.ts)、[托管自动化](../../../tooling/bot-automation.ts)、[Bot 主链](../../../tooling/bot-flow.ts)、[浏览器审批](../../../tooling/bot-browser.ts)、[恢复](../../../tooling/bot-recovery.ts)、[旧库预检](../../../tooling/upgrade-behavior.ts)、[seed](../../../tooling/seed.ts)、[浏览器](../../../tooling/browser.ts)、[跨入口场景](../../../tooling/scenarios.ts)、[迁移](../../../tooling/migration-behavior.ts)、[交付](../../../tooling/entries.ts) 和 [移动操作](../../../tooling/ops-browser.mjs) 脚本。不要在共享演示环境直接运行这些写入脚本来代替隔离验证。
+唯一随技能分发的可执行文件是 [verify.mjs](verify.mjs)：`./.agents/skills/verify-koi/verify.mjs run board` 或 `./.agents/skills/verify-koi/verify.mjs launch`。它在临时目录内复用[Runner 接入](../../../tooling/runner-flow.ts)、[自动接单、送审与返工](../../../tooling/auto-assignment.ts)、[托管自动化](../../../tooling/bot-automation.ts)、[Bot 主链](../../../tooling/bot-flow.ts)、[浏览器审批](../../../tooling/bot-browser.ts)、[恢复](../../../tooling/bot-recovery.ts)、[旧库预检](../../../tooling/upgrade-behavior.ts)、[seed](../../../tooling/seed.ts)、[浏览器](../../../tooling/browser.ts)、[跨入口场景](../../../tooling/scenarios.ts)、[迁移](../../../tooling/migration-behavior.ts)、[交付](../../../tooling/entries.ts) 和 [移动操作](../../../tooling/ops-browser.mjs) 脚本。不要在共享演示环境直接运行这些写入脚本来代替隔离验证。

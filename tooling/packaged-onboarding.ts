@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { git } from '../apps/runner/workspace-git.ts'
 import type { Profile } from '../packages/operations/onboarding.ts'
-import type { Bot, Issue, Run } from '../packages/sdk/index.ts'
+import type { Bot, Issue, Page, RecordItem, Run } from '../packages/sdk/index.ts'
 import { delegate, setup } from './bot-flow.ts'
 import { baseUrl } from './fixture.ts'
 
@@ -70,6 +70,11 @@ input=$(cat)
 case "$input" in
  'Reply with exactly OK. Do not use any tools or access files.') echo OK ;;
  *'fixture-chat'*) echo "$input" | grep -q 'SOUL.md' || exit 1; echo '{"summary":"${tool} replied"}' ;;
+ *'review-fixture-feedback'*)
+   echo "$input" | grep -q 'fixture-work automatic' || exit 1
+   echo "$input" | grep -q 'codex completed' || exit 1
+   echo "$input" | grep -q 'runner:' || exit 1
+   echo '{"summary":"codex revised after review"}' ;;
  *'fixture-work'*) if [ '${tool}' = claude ]; then [ "$(cat sample)" = base ] || exit 1; echo proof > sample; fi; echo '{"summary":"${tool} completed"}' ;;
  *) exit 1 ;;
 esac\n`,
@@ -285,6 +290,29 @@ esac\n`,
       return true
     }, 'automatic pickup via Worker and packaged Runner')
     console.log('automatic assignment to packaged Runner passed, In Review without explicit acceptance or dispatch')
+    const submissions = () => admin.get<Page<RecordItem>>(`/records?kind=submission&issueId=${automatic.id}`)
+    const first = (await submissions()).items[0]!
+    assert.equal(first.data.summary, 'codex completed')
+    await admin.post(`/submissions/${first.id}/review`, { decision: 'changes', comment: 'review-fixture-feedback' })
+    const second = await until(async () => {
+      const { items } = await admin.get<Page<Run>>('/runs?issueId=' + automatic.id)
+      assert(items.length <= 2)
+      if (items.length !== 2 || items.some((run) => run.status === 'running')) return
+      assert(items.every((run) => run.status === 'succeeded' && run.actorId === bot.id && run.data?.background))
+      const results = await submissions()
+      assert.equal(results.total, 2)
+      const v2 = results.items[0]!
+      assert.equal(v2.data.summary, 'codex revised after review')
+      assert.equal(v2.data.previousId, first.id)
+      assert.equal(v2.data.status, 'open')
+      assert.equal(results.items[1]?.data.status, 'changes')
+      return v2
+    }, 'rework via Worker and packaged Runner with original task, review and delivery')
+    await admin.post(`/submissions/${second.id}/review`, { decision: 'approve', complete: true })
+    assert.equal((await admin.get<Issue>('/issues/' + automatic.id)).status, 'Done')
+    console.log(
+      'rework via packaged Runner passed: original task + reviewer feedback + previous result and reference, v2 approved and Done',
+    )
     await admin.patch(`${api}/${codexId}`, {
       action: 'map',
       mode: 'scratch',

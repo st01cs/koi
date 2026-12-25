@@ -3,11 +3,21 @@ import { useState } from 'react'
 import type { DeliveryView } from '../../../../../packages/operations/delivery.ts'
 import type { Issue, RecordItem, Run } from '../../../../../packages/sdk/index.ts'
 import { Notice, useAction } from '../../ui.tsx'
+import { canReview } from '../review.ts'
 import type { BotPanel, BotPanelProps } from '../panel.ts'
 
 type Post = (path: string, body: object) => void
 type Controls = Pick<BotPanelProps, 'actor' | 'admin' | 't'> & { post: Post; busy: boolean }
-function Task({ record, actor, admin, t, post, busy }: Controls & { record: RecordItem }) {
+function Task({
+  record,
+  actor,
+  admin,
+  t,
+  post,
+  busy,
+  revision,
+  botSubmission,
+}: Controls & { record: RecordItem; revision: number; botSubmission: boolean }) {
   const { id, kind, data: d } = record
   const [comment, setComment] = useState('')
   const [bindingId, setBinding] = useState('')
@@ -21,11 +31,11 @@ function Task({ record, actor, admin, t, post, busy }: Controls & { record: Reco
     reconciliation: t('合并', 'Reconciliation'),
     review: t('评审', 'Review'),
   }[kind]
-  const canReview =
+  const reviewable =
     kind === 'submission' &&
     d.status === 'open' &&
-    actor.id !== record.actorId &&
-    (!d.reviewerId || d.reviewerId === actor.id)
+    (!botSubmission || d.revision === revision) &&
+    canReview(actor, record)
   const switchable = admin && kind === 'checkpoint' && !!d.portable && !d.switch
   const evidence = [
     ...(Array.isArray(d.artifacts) ? d.artifacts : []),
@@ -105,21 +115,25 @@ function Task({ record, actor, admin, t, post, busy }: Controls & { record: Reco
             {c.criterion} · {c.result}
           </span>
         ))}
-      {(canReview || switchable) && (
+      {(reviewable || switchable) && (
         <input
           aria-label={t('说明', 'Comment')}
-          placeholder={t('说明', 'Comment')}
+          placeholder={
+            reviewable && botSubmission
+              ? t('请求修改时，请说明具体要求', 'Describe the changes you need')
+              : t('说明', 'Comment')
+          }
           value={comment}
           onChange={(e) => setComment(e.target.value)}
         />
       )}
-      {canReview && (
+      {reviewable && (
         <div className="w-row wrap">
           {(['changes', 'approve'] as const).map((decision) => (
             <button
               type="button"
               className="w-btn"
-              disabled={busy}
+              disabled={busy || (botSubmission && decision === 'changes' && !comment.trim())}
               data-testid={`delivery-${decision}-${id}`}
               key={decision}
               onClick={() => post(`/submissions/${id}/review`, { decision, comment: comment.trim() || undefined })}
@@ -272,7 +286,7 @@ function Execution({
     </div>
   )
 }
-function Delivery({ client, project, bot, actor, t, admin, refresh, openIssue }: BotPanelProps) {
+function Delivery({ client, project, bot, actor, actors, t, admin, refresh, openIssue }: BotPanelProps) {
   const root = `/bots/${bot.id}/delivery`
   const path = project ? `${root}?projectId=${project.id}` : root
   const query = useQuery({
@@ -294,6 +308,7 @@ function Delivery({ client, project, bot, actor, t, admin, refresh, openIssue }:
       await query.refetch()
       refresh()
     })
+  const bots = new Set(actors.filter((a) => a.type === 'bot').map((a) => a.id))
   const controls = { actor, admin, t, post, busy: action.busy }
   return (
     <div className="w-stack" data-testid="delivery-panel" style={{ overflowWrap: 'anywhere' }}>
@@ -407,7 +422,7 @@ function Delivery({ client, project, bot, actor, t, admin, refresh, openIssue }:
           {records
             .filter((r) => r.issueId === i.id)
             .map((r) => (
-              <Task key={r.id} record={r} {...controls} />
+              <Task key={r.id} record={r} revision={i.revision} botSubmission={bots.has(r.actorId)} {...controls} />
             ))}
         </section>
       ))}

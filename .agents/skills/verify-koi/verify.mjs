@@ -37,7 +37,20 @@ const recipes = {
   recovery: [],
   bot: ['bot-automation.ts', 'bot-flow.ts', 'bot-jira.ts', 'bot-browser.ts'],
 }
-const autoImages = ['auto-policy', 'auto-waiting', 'auto-progress', 'auto-result', 'auto-review']
+const autoImages = [
+  'auto-policy',
+  'auto-waiting',
+  'auto-progress',
+  'auto-result',
+  'auto-review',
+  'review-request',
+  'review-waiting',
+  'review-rework',
+  'review-blocked',
+  'review-mobile',
+  'review-history',
+  'review-done',
+]
 const runnerImages = [
   'runner-selected-scope',
   'runner-workspace-scope',
@@ -640,6 +653,14 @@ function checkAssignment(output) {
   assert.deepEqual(r.workflow, ['To Do', 'In Progress', 'In Review', 'In Review'])
   assert.deepEqual([r.before, r.after, r.acceptOnly], ['pending', 'accepted', 'accepted'])
   assert.deepEqual([r.runs, r.submissions, r.notifyRuns, r.acceptOnlyRuns], [1, 1, 0, 0])
+  assert.deepEqual(r.rework, {
+    workflow: ['In Progress', 'In Review', 'Done'],
+    runs: 2,
+    submissions: 2,
+    reviews: 2,
+    context: 1,
+    verified: true,
+  })
   assert.deepEqual(r.manualPosts, { accept: 0, dispatch: 0 })
 }
 function checkRunner(output) {

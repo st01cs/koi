@@ -70,6 +70,7 @@ export async function serveDevice(config: Device, state: string, signal: AbortSi
         report.parse({
           credential,
           accepting,
+          supportsRework: true,
           tools,
           isolated: true,
           slots: 1,
@@ -133,6 +134,7 @@ async function execute(
         isolation: 'bubblewrap',
         directives: job.directives,
         memories: job.memories,
+        rework: job.rework,
       },
       tree,
       issue,

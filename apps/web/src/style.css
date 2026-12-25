@@ -993,6 +993,43 @@ p.w-small, .b-header .w-small {
   white-space: pre-wrap;
   padding-block: 3px;
 }
+.w-review {
+  container-type: inline-size;
+}
+.w-review form,
+.w-review-saved {
+  border-top: 1px solid var(--line);
+  padding: 10px 0 4px;
+  gap: 10px;
+  font-size: 13px;
+}
+.w-review-check {
+  display: grid;
+  grid-template-columns: minmax(8em, 1fr) minmax(0, 2fr);
+  gap: 5px 10px;
+}
+.w-review-check > :is(strong, small) {
+  grid-column: 1 / -1;
+}
+.w-review :is(input, select, textarea) {
+  width: 100%;
+}
+.w-review-actions .w-btn {
+  white-space: normal;
+  min-height: 36px;
+}
+@container (max-width: 430px) {
+  .w-review-check {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .w-review-actions .w-btn {
+    flex: 1 1 7em;
+    min-height: 42px;
+  }
+  .w-review-actions .primary {
+    flex-basis: 100%;
+  }
+}
 .w-execution {
   padding: 15px 0;
   border-block: 1px solid var(--line);

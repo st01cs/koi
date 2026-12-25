@@ -1,5 +1,13 @@
 # 本地交付与验收记录
 
+## Thread 评审与返工
+
+2026 年 12 月 25 日，M5.2、B4、B7（Q47–48、Q263，AC-07、AC-26、AC-27、AC-BOT-11–12 子项）。[复验步骤](../../.agents/skills/verify-koi/features/runner.md#thread-评审与返工)及[使用和升级说明](../runbook.md#评审与返工)。
+
+- `verify-koi` 隔离实例 `run-y14hKw`，构建摘要前缀 `2decf5620881`。八条路径同轮通过并清理，`audit` 核对 51 张 PNG。人工核对 `.audit/verify-koi/run-y14hKw/` 的七张 `review-` 截图和 `runner-auto-assignment.ts.stdout`。WEB-1 从评审中退回进行中，旧 Runner 等待升级，恢复后并发领取只有一个成功。v2 再次进入评审中；未核实就完成返回 409，未写入批准。移动端核实后批准完成，刷新仍有两版记录，REST 读回两次后台执行、两次交付、两次评审，全程未手动接单或派发。
+- 同一构建的独立实例 `run-WJ4mY4` 使用校验并解包的 macOS ARM64 Runner 1.3.0。合成子进程从实际输入核对原任务、评审意见、前版摘要和成果引用，返回新版，批准后读回 `Done`。见 `.audit/rework/final-package.log`。未连接真实模型、真实 Jira 或局域网服务，不作为发布认证。
+- 从 `c21b965` 的迁移清单升级临时 PostgreSQL，再次迁移显示 `unchanged`。相关测试 38 项通过。首次全量检查与打包、浏览器验证并发时，Runner 家目录隔离用例超过 5 秒；保留原超时重跑 `pnpm check`，43 个文件、292 项通过、0 跳过，构建成功。见 `.audit/rework/upgrade.log`、`related2.log`、`check.log`、`final-audit.log`。
+
 ## Bot 自动开工与交付送审
 
 2026 年 12 月 25 日，M2.1、M5.2、B4、B7（Q28–29、Q47、Q263，AC-07、AC-26、AC-BOT-11–12 子项）。[复验步骤](../../.agents/skills/verify-koi/features/runner.md#自动接单与执行)及[既有交付处理](../runbook.md#bot-自动接单与执行)。

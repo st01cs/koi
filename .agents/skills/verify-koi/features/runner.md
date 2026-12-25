@@ -28,13 +28,23 @@
 
 ## 自动接单与执行
 
-`drive runner` 接着运行[指派探针](../../../../tooling/auto-assignment.ts)。使用另一合成空间、真实 Worker 和浏览器、合成设备上报与交付，不访问个人账号。覆盖 B4、B7、R3、R5 的 AC-07、26、AC-BOT-11–13、AC-RUN-09、14、21 子项。按下列顺序核对同一轮 `runner-auto-assignment.ts.stdout` 及五张 `auto-` 图片。
+`drive runner` 接着运行[指派探针](../../../../tooling/auto-assignment.ts)。使用另一合成空间、真实 Worker 和浏览器、合成设备上报与交付，不访问个人账号。覆盖 B4、B7、R3、R5 的 AC-07、26、AC-BOT-11–13、AC-RUN-09、14、21 子项。按下列顺序核对同一轮 `runner-auto-assignment.ts.stdout` 及五张 `auto-` 图片，再核对下节七张 `review-` 图片。
 
 1. 新指派的唤醒进入 `ready` 后仍待接受，默认 `notify`，`notifyRuns=0`。打开 `bot-tab-activity`，选 `assignment-mode-accept`，L1 不勾选已有工作项，保存。新指派自动变为 `accepted`，`acceptOnlyRuns=0`。旧指派不变，另一个项目仍为仅通知。
 2. 撤下设备的后台批准。在 `assignment-level` 选 L2，选 `assignment-mode-execute`，核对已有指派默认未勾选。勾选 `assignment-include-pending` 并用 `assignment-save` 保存。`auto-policy.png` 记录保存前的选择，保存后用 REST 回读项目和策略。打开旧指派，`assignment-status` 与 API 均应显示 `BACKGROUND_DENIED`，见 `auto-waiting.png`。此时零执行。
 3. 恢复后台批准，不改派、不手动接单或派发。Thread 先显示等待领取。两次并发领取只能取到一个任务，之前为 `pending`，之后为 `accepted`。核对 Bot、Agent、绑定、唤醒关联的 Run ID 和 `background=true`。领取前 WEB-1 在「待处理」，领取后在「进行中」（`auto-progress.png`）。任务载荷、详情和 REST 状态须一致。
 4. 正式提交后、结束执行前，REST 应返回 `In Review`，工作说明修订号不变。执行结束不再增加工作项版本。`auto-result.png` 显示一份待评审结果，不再有等待提示。刷新看板，`auto-review.png` 中 WEB-1 在「评审中」，仅接单的 WEB-2 仍在「待处理」。检查 `workflow` 依次为 `To Do`、`In Progress`、`In Review`、`In Review`。再次领取为空，`runs=1`、`submissions=1`、`manualPosts` 两项均为 0。
 5. 另在专用测试库运行 `apps/api/bots/activity/assignment/assignment.test.ts`、`apps/api/bots/routing/automatic.test.ts` 和 [workflow.test.ts](../../../../apps/api/bots/routing/workflow.test.ts)，核对暂停与恢复、限额、撤权、改派、导入静默、撤回与重复调度。确认未提交不送审、重复交付不重复转换、保留后续阶段、自定义流程和角色限制生效。要验证真实独立进程的心跳和领取，另跑下方[安装包探针](#独立-runner-探针)。
+
+## Thread 评审与返工
+
+M5.2、B4、B7，AC-07、AC-26、AC-27、AC-BOT-11–12 子项。`drive runner` 在同一个 WEB-1 上继续。以下 v1、v2 是交付版本，不是 API 版本。不要对日常工作项执行。
+
+1. 打开「讨论与附件」中的 `thread-result-<提交 ID>`。`review-changes-<提交 ID>` 在意见为空时禁用。第一项选未通过，在 `review-comment-<提交 ID>` 填具体修改要求，核对 `review-request.png`。点击请求修改后读回 v1 的评审人和意见，旧版再批准返回 `STALE_SUBMISSION`。看板回到进行中，负责人、已接单状态和工作说明修订号不变。
+2. 设备缺少 `supportsRework` 时，`review-waiting.png` 应提示 `REWORK_UNSUPPORTED`，领取为空。恢复能力后，`review-rework.png` 显示返工等待领取。两次并发领取只能得到一份新租约。检查任务、原 Bot、后台执行标志和 `job.rework` 的评审 ID、意见、上一版摘要、成果引用、证据与限制。
+3. 新执行正式提交 v2 后刷新，工作项回到评审中，新版 `previousId` 指向 v1，验收项不能沿用旧结论。未核实就点 `review-complete-<提交 ID>`，核对 `review-blocked.png`、HTTP 409、评审仍只有一条、v2 仍为 `open`。
+4. 在 390 × 844 下核对 `review-mobile.png`。逐项填写验证结果、证据和意见，点击「评审通过并完成」。刷新后 `review-history.png` 要同时显示 v1 需修改、v2 已批准、各自意见和证据；`review-done.png` 中只有 WEB-1 进入已完成。REST 读回 `rework.workflow` 依次为 `In Progress`、`In Review`、`Done`，累计 `runs`、`submissions`、`reviews` 均为 2，`context=1`、`verified=true`。顶层计数只记录首轮，全程不手动接单或派发。
+5. 用上节 PostgreSQL 用例补测自评、指定评审人、旧版、活跃运行、阻塞回滚和仅批准。撤权、关闭策略、手动领取、新提交和静默导入不得导致重复返工。Runner 降级不应阻塞同一绑定的其他任务。`drive bot` 不能替代这组检查。
 
 ## 交互配对与 Codex 真实测试
 
@@ -81,7 +91,7 @@ API_URL='<READY.url>' KOI_ISOLATED_RUNNER_TEST=1 node --import tsx tooling/packa
 cat "$OUT/probe.log"
 ```
 
-[探针](../../../../tooling/packaged-onboarding.ts)创建私有临时 HOME、四个合成可执行程序、带未提交修改的 Git 仓库和独立 Bot。要求看到实际独立进程配对、四次本机批准、Bot Home 与单 Agent 指令隔离、四个模拟子进程响应、非项目对话、后台及显式单次执行、工作树保护、续期与撤销。核对 Codex 与 Claude 各一次交互批准，不输入项目 UUID。新建项目仅全空间临时目录获得授权，工作树不扩大。另对新项目启用 L2 自动执行，只创建指派，不调用接单或派发，检查 `automatic assignment to packaged Runner passed`，确认后台运行成功、由正确的 Bot 和 Agent 执行，工作项已进入 `In Review`。变更范围后，旧工作与后台授权失效，账号仍可聊天。检查日志末尾 `release=false` 和退出码，失败时保留脱敏错误，不把 `--version` 当成执行证明。结束后回原 PTY 输入 `cleanup`，核对 `CLEAN`。这条路径不安装用户服务、不连接真实账号，也不替代 AC-RUN-24。
+[探针](../../../../tooling/packaged-onboarding.ts)创建私有临时 HOME、四个合成可执行程序、带未提交修改的 Git 仓库和独立 Bot。要求看到实际独立进程配对、四次本机批准、Bot Home 与单 Agent 指令隔离、四个模拟子进程响应、非项目对话、后台及显式单次执行、工作树保护、续期与撤销。核对 Codex 与 Claude 各一次交互批准，不输入项目 UUID。新建项目仅全空间临时目录获得授权，工作树不扩大。另对新项目启用 L2 自动执行，只创建指派，不调用接单或派发，检查 `automatic assignment to packaged Runner passed`，确认后台运行成功、由正确的 Bot 和 Agent 执行，工作项已进入 `In Review`。请求修改后必须看到 `rework via packaged Runner passed`，合成子进程从实际输入核对原任务、评审意见、上一版摘要及引用，重提 v2 后批准完成。变更范围后，旧工作与后台授权失效，账号仍可聊天。检查日志末尾 `release=false` 和退出码，失败时保留脱敏错误，不把 `--version` 当成执行证明。结束后回原 PTY 输入 `cleanup`，核对 `CLEAN`。这条路径不安装用户服务、不连接真实账号，也不替代 AC-RUN-24。
 
 ## 隔离与判定
 

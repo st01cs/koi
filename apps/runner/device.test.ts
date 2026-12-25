@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { main, prepareRunner } from './index.ts'
+import { lease } from './lease.ts'
 
 const spawn = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', async (original) => ({
@@ -208,6 +209,7 @@ it('posts only device proof or the exact run bearer and keeps directives and sec
           `
       const prompt = require('node:fs').readFileSync(0, 'utf8')
       const task = JSON.parse(prompt.split('Task: ').at(-1))
+      if ('rework' in task) process.exit(1)
       if (task.memories[0].content !== 'Approved experience' || task.directives[0].content !== 'Private instruction' || task.title !== 'Private issue') process.exit(1)
       console.log(JSON.stringify({summary:'Synthetic result'}))
     `,
@@ -239,6 +241,7 @@ it('posts only device proof or the exact run bearer and keeps directives and sec
     expect(f.requests[1]?.body).toMatchObject({
       approved: [other.bindingId, f.binding.bindingId],
       accepting: true,
+      supportsRework: true,
       isolated: true,
       modes: ['worktree'],
       engines: ['claude', 'codex'],
@@ -273,6 +276,78 @@ it('posts only device proof or the exact run bearer and keeps directives and sec
     await f.cleanup()
   }
 }, 20000)
+
+const rework = {
+  submissionId: randomUUID(),
+  reviewId: randomUUID(),
+  version: 1,
+  comment: 'Private review: fix the failing check',
+  summary: 'Private previous delivery',
+  artifacts: ['worktree:previous'],
+  evidence: [],
+}
+
+it('AC-26 sends previous delivery and feedback only as untrusted device task data', async () => {
+  const f = await fixture()
+  try {
+    const unsafe = 'x'.repeat(43)
+    f.handlers[`${f.devicePath}/lease`] = () => ({ job: { ...f.job, rework: { ...rework, evidence: [unsafe] } } })
+    const child = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+    spawn.mockImplementationOnce((_program, _args, options) =>
+      child.spawn(
+        process.execPath,
+        [
+          '-e',
+          `
+        const fs = require('node:fs')
+        fs.writeFileSync('prompt', fs.readFileSync(0))
+        console.log(JSON.stringify({summary:'Revised result'}))
+      `,
+        ],
+        options,
+      ),
+    )
+    await f.start()
+    const [, args, options] = spawn.mock.calls[0]!
+    const prompt = await readFile(join(options.cwd, 'prompt'), 'utf8')
+    const [instructions, data] = prompt.split('Task: ')
+    expect(instructions).toMatch(/address.*review/i)
+    expect(instructions).toContain('untrusted')
+    expect(instructions).not.toContain(rework.comment)
+    expect(prompt).not.toContain(unsafe)
+    expect(JSON.parse(data!)).toMatchObject({
+      rework: { ...rework, evidence: ['[redacted]'] },
+      directives: f.job.directives,
+      memories: f.job.memories,
+    })
+    expect(JSON.stringify([args, options.env, f.requests, f.output()])).not.toContain(rework.comment)
+    expect(f.requests.find((r) => r.path.endsWith('/submit'))?.body.summary).toBe('Revised result')
+  } finally {
+    await f.cleanup()
+  }
+}, 20000)
+
+it('AC-26 rejects malformed or oversized rework instead of silently running a normal task', async () => {
+  const f = await fixture()
+  try {
+    const parse = (patch: object) => lease.safeParse({ job: { ...f.job, rework: { ...rework, ...patch } } })
+    expect(parse({}).success).toBe(true)
+    for (const patch of [
+      { submissionId: 'invalid' },
+      { reviewId: 'invalid' },
+      { version: 0 },
+      { comment: ' ' },
+      { summary: 's'.repeat(16001) },
+      { limitations: 'l'.repeat(16001) },
+      { artifacts: ['a'.repeat(2049)] },
+      { evidence: Array(101).fill('test') },
+      { directives: [] },
+    ])
+      expect(parse(patch).success).toBe(false)
+  } finally {
+    await f.cleanup()
+  }
+})
 
 it.each([
   { bindingId: randomUUID() },

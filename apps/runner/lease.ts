@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
+import { reworkContext } from '../../packages/operations/delivery.ts'
 import { runnerFiles } from '../../packages/operations/home.ts'
 import { engine } from '../../packages/operations/onboarding.ts'
 import { agent, report } from '../../packages/operations/routing.ts'
@@ -19,6 +20,7 @@ export const lease = z.object({
     .object({
       token: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
       issue: issueSchema,
+      rework: reworkContext.optional(),
       run: live.extend({
         data: z.object({
           runnerId: z.uuid(),

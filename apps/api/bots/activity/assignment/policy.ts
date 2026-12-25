@@ -1,5 +1,6 @@
 import { policy, type AssignmentStatus } from '../../../../../packages/operations/activity.ts'
 import { fail, project, type Context } from '../../../core.ts'
+import { currentRework } from '../rework/index.ts'
 import { allowed } from '../schedules.ts'
 
 export async function savePolicy(c: Context, botId: string) {
@@ -27,11 +28,17 @@ export async function savePolicy(c: Context, botId: string) {
        assignment_since=case when p.assignment_mode=excluded.assignment_mode and not $6 then p.assignment_since else excluded.assignment_since end`,
     [botId, projectId, data.level, data.dailyCreates, assignmentMode, includePending],
   )
-  if (assignmentMode !== 'execute')
+  if (assignmentMode !== 'execute') {
+    await c.db.query(
+      `update activity_wakes set state='stale',reason='revoked' where bot_id=$1 and project_id=$2
+       and source='review.changes' and state in ('queued','ready','paused','blocked')`,
+      [botId, projectId],
+    )
     await c.db.query(
       `delete from bot_dispatches j using activity_wakes w where j.assignment_wake_id=w.id and w.bot_id=$1 and w.project_id=$2`,
       [botId, projectId],
     )
+  }
   await c.event('activity.policy', null, { botId, ...data })
   return data
 }
@@ -39,7 +46,8 @@ export async function savePolicy(c: Context, botId: string) {
 // A wake exists only for a live assignment. Reassignment, closure, import or revocation invalidates it.
 export const pending = `from activity_wakes w join activity_policies p using(workspace_id,bot_id,project_id)
   join issues i on i.id=w.issue_id and i.assignee_id=w.bot_id and i.project_id=w.project_id
-  where w.source='issue.assigned' and i.assignment='pending' and i.status not in ('Done','Canceled')
+  where ((w.source='issue.assigned' and i.assignment='pending' and i.status not in ('Done','Canceled'))
+    or (w.source='review.changes' and p.assignment_mode='execute' and i.status='In Progress' and ${currentRework}))
   and i.fields#>'{jira,automation}' is distinct from 'false'::jsonb
   and p.assignment_mode<>'notify' and w.created_at>=p.assignment_since`
 

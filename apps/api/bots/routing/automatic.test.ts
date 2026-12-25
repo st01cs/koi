@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { expect } from 'vitest'
 import { acceptAssignment, startRun } from '../../../../modules/execution/index.ts'
-import { automaticRoute } from './index.ts'
 import { fixture, scenario } from './automatic.fixture.ts'
+import { automaticRoute } from './index.ts'
 
 scenario('automatic routing falls back within scope and requires both background approvals', async () => {
   const { c, db, issue, place, close } = await fixture()
@@ -110,3 +110,17 @@ scenario(
     }
   },
 )
+
+scenario('rework skips Runners without feedback support but ordinary assignments still work', async () => {
+  const { c, db, issue, place, close } = await fixture()
+  try {
+    const old = await place(10)
+    await db.query(`update routing_devices set report=report-'supportsRework'`)
+    expect(await automaticRoute(c, issue, 'rework')).toEqual({ bindingId: null, reason: 'REWORK_UNSUPPORTED' })
+    const capable = await place(1)
+    expect(await automaticRoute(c, issue, 'rework')).toEqual({ bindingId: capable.bindingId, reason: null })
+    expect(await automaticRoute(c, issue)).toEqual({ bindingId: old.bindingId, reason: null })
+  } finally {
+    await close()
+  }
+})

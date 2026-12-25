@@ -1,5 +1,5 @@
 import { idempotencyKey } from './idempotency.ts'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Copy, Maximize2, Minimize2, Paperclip, Send, Plus, Trash2, FileText, Clock, Check } from 'lucide-react'
 import type { Actor, Issue, Page, RecordItem, Run } from '../../../packages/sdk/index.ts'
 import { useText, useLabel, ActorOptions, Avatar, Modal, Notice, useGet, useAction, useScope, split } from './ui.tsx'
@@ -7,6 +7,8 @@ import { issueTypes, priorities } from './model.ts'
 import { Editor, Description } from './Editor.tsx'
 import { Execution } from './Execution.tsx'
 import { SprintOptions } from './Work.tsx'
+import { SubmissionReview } from './bots/SubmissionReview.tsx'
+import { type BotResult, botResults } from './bots/review.ts'
 import { AssignmentStatus } from './bots/AssignmentStatus.tsx'
 
 export function CreateIssue({ initial, close }: { initial: Partial<Issue>; close: () => void }) {
@@ -278,8 +280,7 @@ function IssueBody({ issue: i }: { issue: Issue }) {
         </button>
       ))}
       <Notice error={records.error || runs.error} retry={refresh} />
-      <Execution issue={i} runs={runs.data?.items ?? []} records={records.data?.items ?? []} />
-      <Discussion issue={i} records={records.data?.items ?? []} />
+      <IssueActivity issue={i} runs={runs.data?.items ?? []} records={records.data?.items ?? []} />
       <div className="w-row">
         <button
           type="button"
@@ -428,7 +429,27 @@ function EditDescription({ issue: i }: { issue: Issue }) {
     </section>
   )
 }
-function ThreadResult({ data, text }: { data: RecordItem['data']; text: string }) {
+export function IssueActivity({ issue, runs, records }: { issue: Issue; runs: Run[]; records: RecordItem[] }) {
+  const { client, actors } = useScope()
+  const authors = new Map(actors.map((actor) => [actor.id, actor]))
+  const { results, execution, rework } =
+    client.version === 'v2'
+      ? botResults(issue, records, authors)
+      : { results: new Map<string, BotResult>(), execution: records, rework: false }
+  return (
+    <>
+      <Execution issue={issue} runs={runs} records={execution} />
+      <Discussion issue={issue} records={records} results={results} rework={rework} authors={authors} />
+    </>
+  )
+}
+function ThreadResult({ result, text }: { result: BotResult; text: string }) {
+  const { id, data } = result.submission
+  const { loc } = useScope()
+  const target = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (loc.record === id) target.current?.scrollIntoView({ block: 'center' })
+  }, [loc.record, id])
   const t = useText()
   const status = {
     open: t('待评审', 'Pending review'),
@@ -442,7 +463,7 @@ function ThreadResult({ data, text }: { data: RecordItem['data']; text: string }
     for (const item of list) if (typeof item === 'string' && item.trim()) references.add(item)
   }
   return (
-    <>
+    <div ref={target} data-testid={`record-${id}`}>
       <div className="w-row wrap w-result-meta">
         <strong>
           {t('Bot 工作结果', 'Bot result')} v{String(data.version)}
@@ -465,22 +486,34 @@ function ThreadResult({ data, text }: { data: RecordItem['data']; text: string }
           ))}
         </details>
       )}
-    </>
+      <SubmissionReview result={result} references={references.size > 0} />
+    </div>
   )
 }
-function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[] }) {
+function Discussion({
+  issue: i,
+  records,
+  results,
+  rework,
+  authors,
+}: {
+  issue: Issue
+  records: RecordItem[]
+  results: Map<string, BotResult>
+  rework: boolean
+  authors: Map<string, Actor>
+}) {
   const { actors, client, refresh, sprints } = useScope(),
     t = useText(),
     a = useAction()
   const files = useAction()
   const [body, set] = useState(''),
     [replyId, to] = useState('')
-  const authors = new Map(actors.map((actor) => [actor.id, actor]))
   const thread = new Map<string, { record: RecordItem; actor: Actor | undefined; text: string }>()
   for (const record of records) {
     if (record.issueId !== i.id) continue
     const actor = authors.get(record.actorId)
-    const result = client.version === 'v2' && record.kind === 'submission' && actor?.type === 'bot'
+    const result = results.has(record.id)
     if (record.kind !== 'comment' && !result) continue
     const text = result ? record.data.summary : record.data.body
     thread.set(record.id, { record, actor, text: String(text ?? '') })
@@ -553,7 +586,7 @@ function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[]
           </button>
         ))}
       {entries.map(({ record: r, actor, text }) => {
-        const result = r.kind === 'submission'
+        const result = results.get(r.id)
         const parent = !result && typeof r.data.replyTo === 'string' ? thread.get(r.data.replyTo) : undefined
         return (
           <article
@@ -576,11 +609,11 @@ function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[]
               </button>
             </div>
             {parent && <blockquote>{parent.text}</blockquote>}
-            {result ? <ThreadResult data={r.data} text={text} /> : <div className="w-prose">{text}</div>}
+            {result ? <ThreadResult result={result} text={text} /> : <div className="w-prose">{text}</div>}
           </article>
         )
       })}
-      <AssignmentStatus issue={i} />
+      <AssignmentStatus issue={i} rework={rework} />
       {reply && (
         <button type="button" className="w-btn" onClick={() => to('')}>
           × <span className="w-trunc">{reply.text.slice(0, 40)}</span>

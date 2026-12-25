@@ -9,7 +9,7 @@ import { Client, ClientError } from '../../packages/sdk/index.ts'
 import { localProfile, localSource, scanProfiles } from './discovery.ts'
 import { bounded, endpoint, privatePath } from './shared.ts'
 
-export const version = '1.2.0'
+export const version = '1.3.0'
 const identity = endpoint.extend({ deviceId: z.uuid() })
 const expires = z.iso.datetime()
 const session = identity.extend({

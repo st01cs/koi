@@ -2,7 +2,7 @@
 
 本页是 v2 的验证步骤，不是已运行记录。B0 只读路径用 [drive upgrade](upgrade.md)。在仓库根执行 `.agents/skills/verify-koi/verify.mjs run bot recovery`。两项可独立执行，或在 `launch` 后分别输入 `drive bot`、`drive recovery`。不要对共享实例直接运行写入驱动。
 
-项目指派策略另跑 `drive runner`，对照[自动接单与执行](runner.md#自动接单与执行)。`drive bot` 保留默认仅通知和手动接单的对照。空间设置中的 automation 不是接单主体。
+项目指派策略另跑 `drive runner`，对照[自动接单与执行](runner.md#自动接单与执行)和 [Thread 评审与返工](runner.md#thread-评审与返工)。`drive bot` 的交付对照要确认请求修改后为 `In Progress`，重提后仅批准为 `In Review`，不应变成 `Done`。`drive bot` 保留默认仅通知和手动接单的对照。空间设置中的 automation 不是接单主体。
 
 ## 前置检查
 

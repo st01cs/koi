@@ -303,6 +303,7 @@ add('work revoke', 'Revoke approval / 撤销授权', 'POST', '/records/:recordId
 add('submission review', 'Approve or request changes / 评审交付', 'POST', '/submissions/:submissionId/review', {
   ...submit,
   decision: z.enum(['approve', 'changes']),
+  complete: z.boolean().optional().describe('Approve and complete a Bot delivery atomically / 批准并完成 Bot 交付'),
   comment: text.optional(),
   verification: z.array(z.object(result)).optional(),
 })

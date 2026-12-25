@@ -13,7 +13,9 @@ The state directory defaults to `~/.koi/runner`. Set `KOI_RUNNER_HOME` before pa
 
 ## Paired but offline
 
-The server marks a Runner offline after two minutes without a report. A `connect` process waiting at the service prompt in 1.1.4 can still be offline. Stop the old process and upgrade to 1.2.0. Run `koi-runner run` as the same user. Do not pair again. A slow startup scan sends a heartbeat without accepting work until local checks finish.
+Upgrade the server and apply the rework migration before updating the Runner. Version 1.3.0 advertises `supportsRework`. Older devices can still take ordinary work, but `REWORK_UNSUPPORTED` prevents them from repeating a task without its review. Rework includes feedback, the previous public result and references, not extra permissions. Keep the existing pairing and local grants.
+
+The server marks a Runner offline after two minutes without a report. A `connect` process waiting at the service prompt in 1.1.4 can still be offline. Stop the old process and upgrade to 1.3.0. Run `koi-runner run` as the same user. Do not pair again. A slow startup scan sends a heartbeat without accepting work until local checks finish.
 
 `koi-runner agents` separates discovered tools (`inventory.profiles`) from assigned Agents (`agents`). The top-level `approved` means at least one listed Agent has a matching local grant. For the chosen Agent, `approved` means account access. Check `workApproved`, `approvedProjects` and `backgroundApproved` separately. Local approval does not prove the Runner is online or that the platform permits execution. `no_assignments` means no eligible assignment came back. Check the Bot is active and the Agent is attached. For `stopped`, `awaiting_report`, or `stale`, check the process and its last report first.
 
@@ -21,7 +23,7 @@ The server marks a Runner offline after two minutes without a report. A `connect
 
 `ready` confirms discovery, not execution. Runner 1.1.7 allows the macOS system services that Codex needs to synchronize managed preferences and verify HTTPS certificates. A successful loopback HTTP request does not verify this TLS path. The explicit test accepts only `OK` or a JSON summary containing exactly `OK`. Normal chat and work still require JSON.
 
-1. Stop the old Runner. Install 1.2.0 and check `koi-runner --version`. Run `koi-runner run` in the same account with the same state directory.
+1. Stop the old Runner. Install 1.3.0 and check `koi-runner --version`. Run `koi-runner run` in the same account with the same state directory.
 2. In **Bot → Agent → Diagnostics**, check the Runner is online and the account is approved. A live test can incur charges. If authorized, click **Run test** once.
 3. If execution fails, check the foreground terminal. `ADAPTER_FAILED` means the tool failed to run or complete. `UNSAFE_RESULT` means the reply failed validation. `PROFILE_CHANGED` or `LOGIN_REQUIRED` means you need to recheck the selected account. Report only the error code and versions, never credentials or raw process output.
 

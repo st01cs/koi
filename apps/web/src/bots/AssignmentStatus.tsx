@@ -4,12 +4,18 @@ import type { Issue } from '../../../../packages/sdk/index.ts'
 import { Notice, useScope, useText } from '../ui.tsx'
 import { routingReasons } from './routingReasons.ts'
 
-export function AssignmentStatus({ issue }: { issue: Pick<Issue, 'id' | 'version' | 'assigneeId' | 'assignment'> }) {
+export function AssignmentStatus({
+  issue,
+  rework = false,
+}: {
+  rework?: boolean
+  issue: Pick<Issue, 'id' | 'version' | 'assigneeId' | 'assignment'>
+}) {
   const { client, actors } = useScope()
   const t = useText()
   const bot =
     client.version === 'v2' &&
-    issue.assignment === 'pending' &&
+    (issue.assignment === 'pending' || (issue.assignment === 'accepted' && rework)) &&
     actors.find((a) => a.id === issue.assigneeId && a.type === 'bot')
   const path = `/issues/${issue.id}/assignment-status`
   const { data, error, refetch } = useQuery({
@@ -46,7 +52,10 @@ export function AssignmentStatus({ issue }: { issue: Pick<Issue, 'id' | 'version
       data-reason={known ? reason : undefined}
     >
       <div className="w-row wrap w-result-meta">
-        <strong>{bot.name}</strong>
+        <strong>
+          {bot.name}
+          {rework && t(' · 返工', ' · Rework')}
+        </strong>
         <span>{data.status === 'queued' ? t('已排队', 'Queued') : t('等待中', 'Waiting')}</span>
         {known && <code>{reason}</code>}
       </div>

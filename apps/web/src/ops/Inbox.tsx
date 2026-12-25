@@ -280,7 +280,9 @@ function Request({ record: r, title }: { record: RecordItem; title: string }) {
   )
 }
 function Review({ record: r }: { record: RecordItem }) {
-  const { client, save, t, issues } = useOps()
+  const { client, save, t, issues, actors } = useOps()
+  const needsFeedback = client.version === 'v2' && actors.some((a) => a.id === r.actorId && a.type === 'bot')
+  const [feedback, setFeedback] = useState('')
   const loaded = issues.find((i) => i.id === r.issueId)
   const issue = useQuery({
     queryKey: ['issue', r.issueId],
@@ -320,6 +322,7 @@ function Review({ record: r }: { record: RecordItem }) {
               return
             }
             const comment = text(f, 'comment')
+            if (needsFeedback && decision === 'changes' && !comment) return
             void save(`/submissions/${r.id}/review`, {
               decision,
               ...(comment && { comment }),
@@ -362,14 +365,21 @@ function Review({ record: r }: { record: RecordItem }) {
           {open && (
             <>
               <label>
-                {t('评审意见', 'Review comment')}
-                <textarea name="comment" data-testid={`answer-${r.id}`} />
+                {needsFeedback
+                  ? t('评审意见（请求修改时必填）', 'Review comment (required for changes)')
+                  : t('评审意见', 'Review comment')}
+                <textarea name="comment" data-testid={`answer-${r.id}`} onChange={(e) => setFeedback(e.target.value)} />
               </label>
               <div className="o-row">
                 <button type="submit" className="o-primary" data-testid={`approve-${r.id}`} value="approve">
                   {t('批准交付', 'Approve submission')}
                 </button>
-                <button type="submit" data-testid={`reject-${r.id}`} value="changes">
+                <button
+                  type="submit"
+                  data-testid={`reject-${r.id}`}
+                  value="changes"
+                  disabled={needsFeedback && !feedback.trim()}
+                >
                   {t('请求修改', 'Request changes')}
                 </button>
               </div>

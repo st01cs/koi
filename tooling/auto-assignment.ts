@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, type Locator } from 'playwright'
 import { assignment } from '../apps/runner/approval.ts'
 import { lease } from '../apps/runner/lease.ts'
-import { policy, type AssignmentStatus, type Overview } from '../packages/operations/activity.ts'
+import { type AssignmentStatus, type Overview, policy } from '../packages/operations/activity.ts'
 import type { Profile } from '../packages/operations/onboarding.ts'
 import { report } from '../packages/operations/routing.ts'
 import {
@@ -41,7 +41,8 @@ async function verify() {
   const bot = await admin.post<Bot>('/bots', { name: 'Orion', username: 'orion', state: 'active' })
   const activity = `/bots/${bot.id}/activity`
   const overview = (projectId = project.id) => admin.get<Overview>(`${activity}?projectId=${projectId}`)
-  const assign = (title: string) => admin.post<Issue>('/issues', { projectId: project.id, title, assigneeId: bot.id })
+  const assign = (title: string, criteria: string[] = []) =>
+    admin.post<Issue>('/issues', { projectId: project.id, title, assigneeId: bot.id, criteria })
   const readIssue = (item: Issue) => admin.get<Issue>(`/issues/${item.id}`)
   const runs = (item: Issue) => admin.get<Page<Run>>(`/runs?issueId=${item.id}`)
 
@@ -64,6 +65,7 @@ async function verify() {
     status: 'ready',
     fingerprint: 'synthetic-v1',
   }
+  let supportsRework = true
   function heartbeat(grant?: { agentId: string; bindingId: string; background: boolean }) {
     return runner.post<{ assignments: unknown[]; pendingBindings: string[] }>(
       device + '/report',
@@ -73,6 +75,7 @@ async function verify() {
         engines: [profile.engine],
         scannedAt: new Date().toISOString(),
         runnerVersion: 'synthetic',
+        supportsRework,
         modes: ['scratch'],
         repositories: [],
         tools: [],
@@ -117,7 +120,7 @@ async function verify() {
   assert((await admin.onboarding(bot.id)).agents[0]?.capabilities.autonomous)
 
   phase = 'notify only'
-  const issue = await assign('核对发布清单中的待确认项')
+  const issue = await assign('核对发布清单中的待确认项', ['每个待确认项均列出负责人'])
   const status = () => admin.get<AssignmentStatus>(`/issues/${issue.id}/assignment-status`)
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM! })
   try {
@@ -304,8 +307,157 @@ async function verify() {
     )
     const acceptOnlyRuns = (await runs(acceptOnly)).total
     assert.equal(acceptOnlyRuns, 0)
+    phase = 'Thread request changes'
+    const feedback = '补充每个待确认项的负责人，并标出未分配的项目。'
+    const review = (key: string) =>
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith(`/submissions/${key}/review`))
+    const records = (kind: string) => admin.get<Page<RecordItem>>(`/records?kind=${kind}&issueId=${issue.id}`)
+    await card('In Review').click()
+    const request = id(`review-changes-${submission.id}`)
+    await request.waitFor()
+    assert(await request.isDisabled())
+    await id(`review-check-${submission.id}-0`).selectOption('failed')
+    await id(`review-comment-${submission.id}`).fill(feedback)
+    await shot(screenshotPath('review-request'), result)
+    supportsRework = false
+    await approve(true)
+    const response = review(submission.id)
+    await request.click()
+    assert((await response).ok())
+    const returned = await readIssue(issue)
+    assert.equal(returned.status, 'In Progress')
+    assert.equal(returned.revision, finished.revision)
+    assert.equal(returned.assignment, 'accepted')
+    assert.equal(returned.assigneeId, bot.id)
+    const firstReview = (await records('review')).items[0]!
+    assert.equal(firstReview.data.submissionId, submission.id)
+    assert.equal(firstReview.data.comment, feedback)
+    await assert.rejects(admin.post(`/submissions/${submission.id}/review`, { decision: 'approve' }), {
+      code: 'STALE_SUBMISSION',
+    })
+    await card('In Progress').waitFor()
+    await result.getByText(feedback, { exact: true }).waitFor()
+    phase = 'old Runner cannot silently repeat the task'
+    await until(status, (s) => s.reason === 'REWORK_UNSUPPORTED')
+    assert.equal(await pickup(), null)
+    assert.equal((await runs(issue)).total, 1)
+    await banner.filter({ hasText: 'REWORK_UNSUPPORTED' }).waitFor()
+    await shot(screenshotPath('review-waiting'), banner)
+    phase = 'rework pickup'
+    supportsRework = true
+    await until(
+      () => approve(true),
+      (r) => r.pendingBindings.includes(bindingId),
+    )
+    await banner.filter({ hasText: /等待 Runner 领取|waiting for Runner pickup/i }).waitFor()
+    await shot(screenshotPath('review-rework'), result)
+    const jobs = (await Promise.all([pickup(), pickup()])).filter((j) => j !== null)
+    assert.equal(jobs.length, 1)
+    const next = jobs[0]!
+    assert.notEqual(next.run.id, run.id)
+    assert.equal(next.run.actorId, bot.id)
+    assert.equal(next.run.data.background, true)
+    assert.equal(next.issue.id, issue.id)
+    assert.equal(next.issue.status, 'In Progress')
+    assert.deepEqual(next.rework, {
+      submissionId: submission.id,
+      reviewId: firstReview.id,
+      version: 1,
+      comment: feedback,
+      summary,
+      artifacts: ['checklist.csv'],
+      evidence: ['checks.txt'],
+      limitations: '仅使用合成数据，未调用模型。',
+    })
+    phase = 'second submission'
+    const agent = new Client({ ...options, token: next.token })
+    const revisionSummary = '清单已补全负责人。两项未分配的工作已单独标注，见第 4 行和第 7 行。'
+    const second = await agent.post<RecordItem>(`/runs/${next.run.id}/submit`, {
+      credential,
+      summary: revisionSummary,
+      artifacts: ['checklist-v2.csv'],
+    })
+    assert.equal(second.data.previousId, submission.id)
+    assert.equal(second.data.version, 2)
+    assert.equal(second.data.status, 'open')
+    await agent.post(`/runs/${next.run.id}/finish`, { credential, summary: revisionSummary })
+    const resubmitted = await readIssue(issue)
+    assert.equal(resubmitted.status, 'In Review')
+    await page.reload()
+    const v2 = id(`thread-result-${second.id}`)
+    const complete = id(`review-complete-${second.id}`)
+    await complete.waitFor()
+    await result.getByText(feedback, { exact: true }).waitFor()
+    assert.equal(await request.count(), 0)
+    assert.equal(await id(`review-check-${second.id}-0`).inputValue(), 'pending')
+    phase = 'unverified approval rolls back'
+    const denied = review(second.id)
+    await complete.click()
+    assert.equal((await denied).status(), 409)
+    assert.equal((await records('review')).total, 1)
+    assert.equal((await records('submission')).items[0]?.data.status, 'open')
+    assert.equal((await readIssue(issue)).status, 'In Review')
+    await v2.getByText(/全部通过|逐项核实/).waitFor()
+    await shot(screenshotPath('review-blocked'), v2)
+    phase = 'mobile verification and approval'
+    await page.reload()
+    await page.setViewportSize({ width: 390, height: 844 })
+    const verified = 'checklist-v2.csv 第 4 行和第 7 行'
+    const conclusion = '已核对清单与负责人，未分配项标注清晰。'
+    await id(`review-check-${second.id}-0`).selectOption('passed')
+    await id(`review-evidence-${second.id}-0`).fill(verified)
+    await id(`review-comment-${second.id}`).fill(conclusion)
+    assert(await v2.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    await shot(screenshotPath('review-mobile'), v2)
+    const closed = review(second.id)
+    await complete.click()
+    assert((await closed).ok())
+    const done = await readIssue(issue)
+    assert.equal(done.status, 'Done')
+    assert.equal(done.revision, finished.revision)
+    await page.setViewportSize({ width: 1440, height: 1040 })
+    await page.reload()
+    phase = 'durable review history and finished board'
+    await v2.getByText(conclusion, { exact: true }).waitFor()
+    await result.getByText(feedback, { exact: true }).waitFor()
+    assert.match(await result.innerText(), /需修改/)
+    assert.match(await v2.innerText(), /已批准/)
+    assert((await v2.innerText()).includes(verified))
+    assert.equal(await complete.count(), 0)
+    await shot(screenshotPath('review-history'), id('issue-detail').getByRole('article').first())
+    await id('detail-close').click()
+    await id('issue-detail').waitFor({ state: 'hidden' })
+    await card('Done').waitFor()
+    await shot(screenshotPath('review-done'), card('Done'))
+    const reviews = await records('review')
+    assert.equal(reviews.total, 2)
+    assert.equal(reviews.items[0]?.data.decision, 'approve')
+    assert.equal(reviews.items[0]?.data.submissionId, second.id)
+    assert.equal(reviews.items[0]?.data.verified, true)
+    const deliveries = await records('submission')
+    assert.deepEqual(
+      deliveries.items.map((r) => r.data.status),
+      ['approved', 'changes'],
+    )
+    const finalRuns = await runs(issue)
+    assert.equal(finalRuns.total, 2)
+    assert(finalRuns.items.every((r) => r.status === 'succeeded' && r.data?.background === true))
+    assert.equal(await pickup(), null)
+    assert.equal((await status()).status, 'idle')
+    const rework = {
+      workflow: [returned.status, resubmitted.status, done.status],
+      runs: finalRuns.total,
+      reviews: reviews.total,
+      submissions: deliveries.total,
+      context: next.rework.version,
+      verified: reviews.items[0].data.verified,
+    }
+    console.log(
+      `changes=${returned.status} resubmit=${resubmitted.status} approved=${done.status} runs=${rework.runs} submissions=${rework.submissions} reviews=${rework.reviews}`,
+    )
     assert.deepEqual(manualPosts, { accept: 0, dispatch: 0 })
     return {
+      rework,
       synthetic: true,
       release: false,
       workspace: workspace.id,

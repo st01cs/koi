@@ -11,6 +11,24 @@ const text = z
   .max(2048)
   .refine((s) => !unsafeHomeText(s))
 const version = z.int().positive()
+const feedbackText = (limit: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(limit)
+    .transform((value) => (unsafeHomeText(value) ? '[redacted]' : value))
+const feedbackRefs = z.array(feedbackText(2048)).max(100)
+export const reworkContext = z.strictObject({
+  submissionId: id,
+  reviewId: id,
+  version,
+  comment: feedbackText(16000),
+  summary: feedbackText(16000),
+  artifacts: feedbackRefs,
+  evidence: feedbackRefs,
+  limitations: feedbackText(16000).optional(),
+})
 const proof = { credential: z.string().min(32).max(128) }
 const route = { agentId: id, bindingId: id }
 const ref = { ref: z.string().min(1) }

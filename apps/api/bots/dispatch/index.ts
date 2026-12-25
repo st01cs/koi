@@ -5,6 +5,7 @@ import { startRun } from '../../../../modules/execution/index.ts'
 import { runnerPaths } from '../../../../packages/operations/home.ts'
 import type { Issue, Bot } from '../../../../packages/contracts/index.ts'
 import { assignmentBlock, pending } from '../activity/assignment/policy.ts'
+import { needsRework, reworkForLease } from '../activity/rework/index.ts'
 import { fail, type Context, type Register } from '../../core.ts'
 import { digest } from '../../routes.ts'
 import { scope, tenant } from '../../session.ts'
@@ -84,6 +85,18 @@ export function register(add: Register) {
       if (limit.rowCount && !limit.rows[0].background) fail(403, 'BACKGROUND_DENIED')
       if (limit.rows[0]?.exhausted) fail(409, 'BUDGET_EXHAUSTED')
     }
+    if (
+      !acceptPending &&
+      (
+        await c.db.query(
+          `select from issues i join routing_bindings b on b.bot_id=i.assignee_id and b.project_id=i.project_id
+         join routing_devices d on d.id=b.runner_id where i.id=$1 and b.id=$2
+         and d.report->'supportsRework' is distinct from 'true'::jsonb and ${needsRework}`,
+          [issue.id, bindingId],
+        )
+      ).rowCount
+    )
+      fail(409, 'REWORK_UNSUPPORTED')
     return enqueue(c, issue, owner, bindingId, { manual, acceptPending })
   })
   add('DELETE', '/issues/:ref/dispatch', async (c) => {
@@ -118,7 +131,8 @@ export async function lease(db: PoolClient, workspace: unknown, deviceId: string
   await scope(db, space, '')
   const route = (
     await db.query(
-      `select b.bot_id,b.agent_id,b.generation,d.generation as device_version,m.generation as connection_version
+      `select b.bot_id,b.agent_id,b.generation,d.generation as device_version,m.generation as connection_version,
+ d.report->'supportsRework'='true'::jsonb as supports_rework
  from routing_devices d join routing_bindings b on d.id=b.runner_id join routing_connections m on m.id=b.connection_id
  join agent_placements p on p.agent_id=b.agent_id and p.bot_id=b.bot_id
  where ${bindingAllowed} and d.id=$1 and d.credential_digest=$2 and d.valid_until>clock_timestamp() and not d.revoked and b.id=$3 and b.state='active' and b.valid_until>clock_timestamp()`,
@@ -131,13 +145,14 @@ export async function lease(db: PoolClient, workspace: unknown, deviceId: string
     fail(403, 'DEVICE_DENIED')
   const job = (
     await db.query(
-      `select j.* from bot_dispatches j join issues i on i.id=j.issue_id join bots b on b.actor_id=j.bot_id
+      `select j.*,i.assignment from bot_dispatches j join issues i on i.id=j.issue_id join bots b on b.actor_id=j.bot_id
  where j.binding_id=$1 and j.bot_id=principal() and j.expires_at>now() and j.issue_version=i.version and j.bot_version=b.version and b.state='active'
- and (j.assignment_wake_id is null or exists(select from activity_wakes w where w.id=j.assignment_wake_id and w.state='ready'))
+ and ($5 or not ${needsRework})
+ and (j.assignment_wake_id is null or exists(select 1 ${pending} and w.id=j.assignment_wake_id and w.issue_id=j.issue_id and w.state='ready'))
  and (j.requested_by is null or exists(select from members h where h.actor_id=j.requested_by and h.type='human' and h.role='admin' and h.status='active'
    and not exists(select from project_roles pr where pr.project_id=i.project_id and pr.actor_id=h.actor_id and pr.role='none')))
  and j.binding_generation=$2 and j.device_generation=$3 and j.connection_generation=$4 order by j.id limit 1 for update of i,j skip locked`,
-      [bindingId, route.generation, route.device_version, route.connection_version],
+      [bindingId, route.generation, route.device_version, route.connection_version, !!route.supports_rework],
     )
   ).rows[0]
   if (!job) return { job: null }
@@ -145,6 +160,8 @@ export async function lease(db: PoolClient, workspace: unknown, deviceId: string
     if (await assignmentBlock(c, job.assignment_wake_id, job.issue_id, 'execute')) return { job: null }
     c.automaticDispatch = true
   }
+  const rework = job.assignment === 'accepted' ? await reworkForLease(c, job.issue_id) : undefined
+  if (rework && !route.supports_rework) return { job: null }
   c.params = { ref: job.issue_id }
   c.manualDispatch = !!job.requested_by
   c.body = { version: job.issue_version, bindingId, agentId: route.agent_id, credential }
@@ -154,7 +171,12 @@ export async function lease(db: PoolClient, workspace: unknown, deviceId: string
     run.data.configVersion !== job.config_version ||
     run.data?.deviceGeneration !== job.device_generation ||
     run.data?.bindingGeneration !== job.binding_generation ||
-    run.data?.connectionGeneration !== job.connection_generation
+    run.data?.connectionGeneration !== job.connection_generation ||
+    // A heartbeat can change capability without rotating the device generation. startRun now holds its lock.
+    (rework &&
+      !(
+        await db.query(`select from routing_devices where id=$1 and report->'supportsRework'='true'::jsonb`, [deviceId])
+      ).rowCount)
   )
     fail(409, 'DISPATCH_STALE')
   if (job.assignment_wake_id) {
@@ -181,5 +203,5 @@ export async function lease(db: PoolClient, workspace: unknown, deviceId: string
   )
   const issue = await c.issue(run.issueId)
   const memories = await executionNotes(c, issue.projectId, run.data.manifest)
-  return { job: { token, run, issue, directives: files.rows, memories } }
+  return { job: { token, run, issue, directives: files.rows, memories, ...(rework && { rework }) } }
 }

@@ -3,6 +3,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, 
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { runnerFiles } from '../../packages/operations/home.ts'
+import type { Job } from './lease.ts'
 import { privatePath } from './shared.ts'
 import { git, worktree } from './workspace-git.ts'
 
@@ -23,6 +24,7 @@ export type LocalExecution = {
   test?: boolean
   chat?: string
   issue?: { key: string; title: string; description: string; criteria: unknown }
+  rework?: Job['rework']
   memories?: { id: string; version: number; content: string }[]
   directives?: { path: string; version: number; content: string }[]
   isolation?: 'bubblewrap' | 'trusted-host'

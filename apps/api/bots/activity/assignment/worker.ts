@@ -19,11 +19,12 @@ async function attempt(c: Context, w: Assignment) {
     await c.event('activity.handled', issue.id, { wakeId: w.id, action: 'accept', botId: w.bot_id })
     return null
   }
-  const route = await automaticRoute(c, issue)
+  const acceptPending = issue.assignment === 'pending'
+  const route = await automaticRoute(c, issue, acceptPending ? 'automatic' : 'rework')
   if (route.reason !== null) return route.reason
   await enqueue(c, issue, await bot(c, w.bot_id, 'self'), route.bindingId, {
     manual: false,
-    acceptPending: true,
+    acceptPending,
     wakeId: w.id,
   })
   return null

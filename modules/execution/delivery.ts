@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { type Context, fail, Fault, type Register } from '../../apps/api/core.ts'
+import { type Context, Fault, fail, type Register } from '../../apps/api/core.ts'
 import type { Issue, RecordItem, Run } from '../../packages/contracts/index.ts'
 import {
   changeRecord,
@@ -32,6 +32,7 @@ const verification = z.object({
 })
 const review = z.object({
   decision: z.enum(['approve', 'changes']),
+  complete: z.boolean().optional(),
   comment: text.optional(),
   verification: z.array(verification).max(500).default([]),
 })
@@ -39,7 +40,7 @@ const review = z.object({
 export async function advanceWorkflow(c: Context, issue: Issue, status: 'In Progress' | 'In Review') {
   if (c.migrating) return
   try {
-    await c.update(issue.id, { status, version: issue.version })
+    return await c.update(issue.id, { status, version: issue.version })
   } catch (error) {
     if (error instanceof Fault && ['UNKNOWN_STATUS', 'INVALID_TRANSITION', 'TRANSITION_FORBIDDEN'].includes(error.code))
       return
@@ -65,15 +66,25 @@ export async function submit(c: Context, issue: Issue, run: Run) {
       revision: issue.revision,
       startedAtRevision: run.revision,
     })
+  const previous = await c.db.query(
+    `select id,data,actor_id from records where workspace_id=$1 and issue_id=$2 and kind='submission' order by id desc limit 1`,
+    [c.workspace.id, issue.id],
+  )
+  const prior = previous.rows[0]
+  if (
+    bot &&
+    prior?.actor_id === c.actor.id &&
+    prior.data.status === 'changes' &&
+    prior.data.revision === issue.revision &&
+    prior.data.reviewerId
+  ) {
+    if (input.reviewerId && input.reviewerId !== prior.data.reviewerId) fail(409, 'REVIEWER_CHANGED')
+    input.reviewerId = prior.data.reviewerId
+  }
   if (input.reviewerId) {
     if (input.reviewerId === c.actor.id) fail(403, 'SELF_REVIEW')
     await recipient(c, issue, input.reviewerId)
   }
-  const previous = await c.db.query(
-    `select id,data from records where workspace_id=$1 and issue_id=$2 and kind='submission' order by id desc limit 1`,
-    [c.workspace.id, issue.id],
-  )
-  const prior = previous.rows[0]
   if (prior?.data.status === 'open') {
     await changeRecord(c, prior, { status: 'superseded' })
     await completeTask(c, { ...prior, issueId: issue.id })
@@ -147,6 +158,27 @@ async function assess(c: Context, reviewing: boolean) {
   )
   if (newer.rowCount || !(record.data.status === 'open' || (!reviewing && record.data.status === 'approved')))
     fail(409, 'STALE_SUBMISSION')
+  const botDelivery =
+    c.workspace.botModel &&
+    input &&
+    (await c.db.query(`select 1 from bots where actor_id=$1 and kind='ordinary'`, [author])).rowCount === 1
+  const reviewStage =
+    botDelivery &&
+    issue.status === 'In Review' &&
+    issue.assigneeId === author &&
+    issue.assignment === 'accepted' &&
+    record.data.revision === issue.revision &&
+    !c.migrating
+  if (input?.complete) {
+    if (input.decision !== 'approve') fail(400, 'INVALID_INPUT')
+    if (!reviewStage) fail(409, 'NOT_IN_REVIEW')
+    if (
+      (await c.db.query(`select from runs where issue_id=$1 and status in ('running','suspended')`, [issue.id]))
+        .rowCount
+    )
+      fail(409, 'RUN_ACTIVE')
+  }
+  if (botDelivery && input?.decision === 'changes' && !input.comment) fail(400, 'REVIEW_COMMENT_REQUIRED')
   const checks = input?.verification ?? [parse(verification, c.body)]
   const basis = { submissionId: record.id, revision: record.data.revision, version: record.data.version }
   const criteria = record.data.criteria as { criterion: string; result: string; verificationId?: string }[]
@@ -186,7 +218,15 @@ async function assess(c: Context, reviewing: boolean) {
       decision: input.decision,
     })
     await completeTask(c, record)
-    await c.event('review.completed', issue.id, { ...basis, reviewId: result.id, decision: input.decision })
+    if (input.complete) await c.update(issue.id, { status: 'Done', version: issue.version })
+    const returned =
+      reviewStage && input.decision === 'changes' ? await advanceWorkflow(c, issue, 'In Progress') : undefined
+    await c.event('review.completed', issue.id, {
+      ...basis,
+      reviewId: result.id,
+      decision: input.decision,
+      ...(returned && { rework: { botId: author, issueVersion: returned.version } }),
+    })
     await notify(c, issue, author, `review.${status}`)
   } else await changeRecord(c, record, { criteria, verified })
   return result

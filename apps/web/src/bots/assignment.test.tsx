@@ -7,6 +7,7 @@ import { defaults } from '../model.ts'
 import { Current, type Lang, Language } from '../ui.tsx'
 import { AssignmentStatus } from './AssignmentStatus.tsx'
 import activity from './panels/activity.tsx'
+import delivery from './panels/delivery.tsx'
 
 const admin: Actor = { id: 'human', type: 'human', name: 'Lin', role: 'admin', capabilities: [], status: 'active' }
 const bot: Bot = {
@@ -146,4 +147,31 @@ it.each([
 ])('explains %s in both languages', (reason, zh, en) => {
   expect(thread(reason)).toContain(zh)
   expect(thread(reason, {}, 'en')).toContain(en)
+})
+
+it('requires feedback for rework in Bot delivery and keeps approval separate', () => {
+  const cache = new QueryClient()
+  const client = new Client({ workspace: 'local', version: 'v2' })
+  const submission = {
+    id: 'current',
+    kind: 'submission',
+    actorId: bot.id,
+    issueId: 'issue',
+    createdAt: '',
+    data: { status: 'open', revision: 2 },
+  }
+  cache.setQueryData(['local', admin.id, '/bots/bot/delivery?projectId=alpha'], {
+    records: [submission, { ...submission, id: 'stale', data: { status: 'open', revision: 1 } }],
+    runs: [],
+    stops: [],
+    issues: [{ id: 'issue', revision: 2 }],
+  })
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={cache}>
+      <delivery.Component {...scope} bot={bot} client={client} canManage admin t={(_, en) => en} />
+    </QueryClientProvider>,
+  )
+  expect(html).toMatch(/<button[^>]*disabled[^>]*delivery-changes-current/)
+  expect(html).toContain('delivery-approve-current')
+  expect(html).not.toContain('delivery-approve-stale')
 })

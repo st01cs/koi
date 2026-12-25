@@ -1,14 +1,16 @@
 import { z } from 'zod'
 import type { Bot, Issue, Run } from '../../../../packages/contracts/index.ts'
-import { preference, type agent, type report, type connection } from '../../../../packages/operations/routing.ts'
-import { fail, project, type Context } from '../../core.ts'
+import { type agent, type connection, preference, type report } from '../../../../packages/operations/routing.ts'
+import { type Context, fail, project } from '../../core.ts'
 import { bot } from '../access.ts'
-import { bindingAllowed } from './scope.ts'
 import { digest } from './devices.ts'
+import { bindingAllowed } from './scope.ts'
 
 type Choice = z.infer<typeof preference>
-type Selection = 'preview' | 'automatic'
-import { localBlock, placementFields, type Placement } from './availability.ts'
+type Selection = 'preview' | 'automatic' | 'rework'
+
+import { localBlock, type Placement, placementFields } from './availability.ts'
+
 type Candidate = Placement & {
   isDefault: boolean
   policy: string
@@ -74,7 +76,7 @@ async function candidates(
     cross join lateral profile_load(p.runner_id,p.fingerprint) usage
     cross join lateral routing_load(a.bot_id,a.agent_id,b.runner_id,b.id,a.connection_id) u
     where ($3::uuid is null or b.id=$3) and (not $5 or not p.manual)`,
-      [botId, projectId, bindingId, version, target === 'automatic'],
+      [botId, projectId, bindingId, version, target === 'automatic' || target === 'rework'],
     )
   ).rows
 }
@@ -155,7 +157,8 @@ async function ranked(c: Context, b: Bot, choice: Choice, issue: Issue | undefin
     .map((r) => {
       const item = rank(r, choice, b.state === 'active', issue)
       if (selection === 'preview' || item.reason) return item
-      return { ...item, reason: backgroundBlock(r) }
+      const missingContext = selection === 'rework' && !r.report?.supportsRework
+      return { ...item, reason: backgroundBlock(r) ?? (missingContext ? 'REWORK_UNSUPPORTED' : null) }
     })
     .sort(
       (a, b) =>
@@ -181,11 +184,12 @@ export async function preview(c: Context) {
 export async function automaticRoute(
   c: Context,
   issue: Issue,
+  selection: 'automatic' | 'rework' = 'automatic',
 ): Promise<{ bindingId: string; reason: null } | { bindingId: null; reason: string }> {
   if (issue.assigneeId !== c.actor.id) return { bindingId: null, reason: 'NOT_ASSIGNEE' }
   if (c.actor.type !== 'bot') return { bindingId: null, reason: 'BOT_UNAVAILABLE' }
   const b = await bot(c, c.actor.id)
-  const { items, selected } = await ranked(c, b, { mode: 'Auto' }, issue, 'automatic')
+  const { items, selected } = await ranked(c, b, { mode: 'Auto' }, issue, selection)
   return selected?.bindingId
     ? { bindingId: selected.bindingId, reason: null }
     : { bindingId: null, reason: items[0]?.reason ?? 'NO_CONFIGURATION' }

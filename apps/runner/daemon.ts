@@ -5,7 +5,7 @@ import { type ChatResult, chatResultSchema } from '../../packages/operations/cha
 import type { Profile } from '../../packages/operations/onboarding.ts'
 import { report } from '../../packages/operations/routing.ts'
 import { ClientError } from '../../packages/sdk/index.ts'
-import { accountGrant, allowsBackground, approvedProjects, type Assignment, assignment, selection } from './approval.ts'
+import { type Assignment, accountGrant, allowsBackground, approvedProjects, assignment, selection } from './approval.ts'
 import { scanHints } from './discovery.ts'
 import { executeLocal, isolationAvailable } from './engine.ts'
 import { executeLease, lease } from './lease.ts'
@@ -104,6 +104,7 @@ export async function daemon(
     const pending = report.parse({
       credential: device.credential,
       accepting: false,
+      supportsRework: true,
       isolated: false,
       engines: [],
       tools: [],
@@ -159,6 +160,7 @@ export async function daemon(
     const input = report.parse({
       credential,
       accepting,
+      supportsRework: true,
       paused,
       isolated,
       approvedAgents,
@@ -360,6 +362,7 @@ export async function daemon(
             fingerprint: target.fingerprint,
             mode: target.mode,
             issue,
+            rework: work.rework,
             directives,
             memories,
             ...(!isolated && { isolation: 'trusted-host' as const }),
