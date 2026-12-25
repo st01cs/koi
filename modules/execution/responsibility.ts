@@ -68,6 +68,16 @@ export async function claim(c: Context, issue: Issue, m: Member) {
   eligible(m, issue)
   return assign(c, issue, c.actor.id, 'claim')
 }
+function respond(c: Context, issue: Issue, m: Member, action: 'accept' | 'decline' | 'release', reason?: string) {
+  if (issue.assigneeId !== c.actor.id) fail(403, 'NOT_ASSIGNEE')
+  if (issue.assignment !== (action === 'release' ? 'accepted' : 'pending')) fail(409, 'ASSIGNMENT_CONFLICT')
+  if (action === 'decline' && !reason) fail(400, 'REASON_REQUIRED')
+  if (action === 'accept') eligible(m, issue)
+  return assign(c, issue, action === 'accept' ? c.actor.id : null, action, reason)
+}
+export async function acceptAssignment(c: Context, issue: Issue): Promise<Issue> {
+  return respond(c, issue, await member(c), 'accept')
+}
 export function responsibility(add: Register) {
   add('POST', '/actors/:id/capacity', async (c) => {
     const id = parse(uuid, c.params.id)
@@ -81,17 +91,13 @@ export function responsibility(add: Register) {
     await c.event('actor.capacity', null, { actorId: id, capacity })
     return { actorId: id, capacity }
   })
-  for (const action of ['claim', 'accept', 'decline', 'release'])
+  for (const action of ['claim', 'accept', 'decline', 'release'] as const)
     add('POST', `/issues/:ref/${action}`, async (c) => {
       const issue = await c.issue(parse(z.string().min(1), c.params.ref), true)
       const m = await member(c)
       const input = parse(z.object({ reason: text.optional(), version }), c.body)
       checkVersion(issue, input.version)
       if (action === 'claim') return claim(c, issue, m)
-      if (issue.assigneeId !== c.actor.id) fail(403, 'NOT_ASSIGNEE')
-      if (issue.assignment !== (action === 'release' ? 'accepted' : 'pending')) fail(409, 'ASSIGNMENT_CONFLICT')
-      if (action === 'decline' && !input.reason) fail(400, 'REASON_REQUIRED')
-      if (action === 'accept') eligible(m, issue)
-      return assign(c, issue, action === 'accept' ? c.actor.id : null, action, input.reason)
+      return respond(c, issue, m, action, input.reason)
     })
 }

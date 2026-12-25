@@ -15,7 +15,7 @@ import {
   uuid,
   version,
 } from './common.ts'
-import { submit } from './delivery.ts'
+import { advanceWorkflow, submit } from './delivery.ts'
 import { checkpoint, controlLock, snapshot, validate } from './leased.ts'
 import { acknowledge, consume, oversight, reconcile, request } from './oversight.ts'
 import { assign, claim, eligible, expire } from './responsibility.ts'
@@ -44,9 +44,12 @@ async function runner(c: Context, issue: Issue, data: Run['data']) {
 async function reserveCapacity(c: Context, issue: Issue, take = false) {
   const m = await member(c, c.actor.id, 'exclusive')
   if (take && !issue.assigneeId) issue = await claim(c, issue, m)
-  // Only a version-locked manual dispatch can target a pending assignment. Accept as
-  // the Bot in the lease transaction so a failed reservation rolls back acceptance too.
-  const accepting = c.manualDispatch && c.actor.type === 'bot' && issue.assignment === 'pending'
+  // Only the dispatch coordinator can authorize acceptance in the lease transaction.
+  const accepting =
+    (c.manualDispatch || c.automaticDispatch) &&
+    c.workspace.botModel &&
+    c.actor.type === 'bot' &&
+    issue.assignment === 'pending'
   if (issue.assigneeId !== c.actor.id || (!accepting && issue.assignment !== 'accepted')) fail(403, 'NOT_ACCEPTED')
   eligible(m, issue)
   if (!(await ready(c, issue))) fail(409, 'NOT_READY')
@@ -76,7 +79,10 @@ export async function start(c: Context) {
     revision: issue.revision,
     ...(bot ? { agentId: row.data.agentId, activityId: row.data.activityId, primaryId: row.data.primaryId } : legacy),
   })
-  return camel<Run>(row)
+  const run = camel<Run>(row)
+  if (bot && c.automaticDispatch && run.data?.scope === 'write' && !run.data.primaryId && issue.status === 'To Do')
+    await advanceWorkflow(c, issue, 'In Progress')
+  return run
 }
 
 const transitions = {

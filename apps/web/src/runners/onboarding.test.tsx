@@ -4,9 +4,10 @@ import { expect, it } from 'vitest'
 import type { Profile } from '../../../../packages/operations/onboarding.ts'
 import { type Actor, Client } from '../../../../packages/sdk/index.ts'
 import { type Lang, Language } from '../ui.tsx'
-import { Checks } from './diagnostics.tsx'
-import { mapping } from './Environment.tsx'
-import { firstStep, type Onboarding, type Runner } from './model.ts'
+import { Checks, WorkStatus } from './diagnostics.tsx'
+import { canMap, Environment, ScopeSummary } from './Environment.tsx'
+import { allowsProject, type Choice, initialChoice, mapping } from './scope.ts'
+import { firstStep, type Agent, type GrantRequest, type Onboarding, type Runner } from './model.ts'
 import RunnerSettings from './RunnerSettings.tsx'
 
 const profile: Profile = {
@@ -72,32 +73,143 @@ it('requires an explicit choice with multiple accounts and refuses stale draft s
     expect(firstStep({ ...data, devices: [{ ...runner, ...state }] }, draft)).toEqual({ step: 1 })
   }
 })
-it('requests no project by default, scopes non-code work separately and requires explicit direct writes', () => {
-  const f = new FormData()
-  const project = { id: 'space-project', key: 'WEB', name: 'Web', statuses: [], transitions: {} }
-  expect(mapping(f, project)).toEqual({ mode: 'scratch' })
-  f.set('repository', '@project')
-  expect(mapping(f, project)).toEqual({ mode: 'scratch', projectId: 'space-project' })
-  f.set('repository', 'approved')
-  expect(mapping(f, project)).toEqual({
+const project = { id: 'one-project', key: 'WEB', name: 'Web', statuses: [], transitions: {} }
+const other = { ...project, id: 'two-project', key: 'OPS', name: 'Operations' }
+const projects = [project, other]
+const options = { project, projects, workspace: 'test', d: runner }
+const both = { type: 'selected' as const, projectIds: [other.id, project.id] }
+const workspace = { type: 'workspace' as const, workspaceId: 'test' }
+
+function environment(choice: Choice, lang: Lang = 'en') {
+  return renderToStaticMarkup(
+    <Language.Provider value={lang}>
+      <Environment {...options} choice={choice} change={() => {}} />
+      <ScopeSummary source={mapping(choice)} projects={projects} />
+    </Language.Provider>,
+  )
+}
+
+it('AC-RUN-14 defaults to the current project in scratch, or just chat without a project', () => {
+  const scratch = initialChoice(project)
+  const chat = initialChoice(undefined)
+  expect(mapping(scratch)).toEqual({ mode: 'scratch', projectScope: { type: 'selected', projectIds: [project.id] } })
+  expect(mapping(chat)).toEqual({ mode: 'scratch', projectScope: { type: 'none' } })
+  expect(initialChoice(project, mapping(chat))).toEqual(chat)
+  const html = environment(scratch)
+  expect(html).toMatch(/agent-intent-scratch[^>]*checked/)
+  expect(html).toMatch(/agent-project-one-project[^>]*checked/)
+  expect(html).not.toMatch(/agent-project-two-project[^>]*checked|agent-scope-workspace[^>]*checked|agent-repository/)
+  expect(html).toContain('No background access')
+  expect(environment(chat)).not.toContain('agent-scope-workspace')
+})
+
+it('AC-RUN-20 restores the requested projects rather than replacing them with the current one', () => {
+  for (const scope of [both, workspace]) {
+    const choice = initialChoice(project, { projectScope: scope, background: true, dailyRuns: 8 })
+    expect(mapping(choice)).toEqual({ mode: 'scratch', projectScope: scope })
+    expect(canMap({ ...options, choice })).toBe(true)
+  }
+  const requested = { projectId: project.id, projectScope: both, mode: 'scratch' as const }
+  expect(mapping(initialChoice(other, requested))).toEqual(requested)
+  const selected = initialChoice(project, { projectScope: both })
+  expect(canMap({ ...options, choice: selected, projects: [project] })).toBe(false)
+  expect(canMap({ ...options, choice: { intent: 'scratch', scope: { type: 'selected', projectIds: [] } } })).toBe(false)
+  const all = initialChoice(project, { projectScope: workspace })
+  expect(canMap({ ...options, choice: all, workspace: 'another' })).toBe(false)
+  expect(environment(all, 'zh')).toContain('包括未来新建的项目')
+  expect(environment(all)).toContain('including future projects')
+  expect(environment(all)).not.toMatch(/agent-project-one-project|agent-repository/)
+})
+
+it('AC-RUN-15 limits repository work to one project and requires fresh checkout consent', () => {
+  const d: Runner = { ...runner, report: { ...report, modes: ['worktree', 'checkout'], repositories: ['approved'] } }
+  const repo = { repository: 'approved', projectId: other.id }
+  const tree = initialChoice(project, repo)
+  expect(mapping(tree)).toEqual({
     mode: 'worktree',
-    projectId: 'space-project',
+    projectScope: { type: 'selected', projectIds: [other.id] },
     repository: 'approved',
     directWrite: false,
   })
-  f.set('directWrite', 'on')
-  expect(mapping(f, project)).toEqual({
-    mode: 'checkout',
-    projectId: 'space-project',
-    repository: 'approved',
-    directWrite: true,
-  })
+  expect(canMap({ ...options, d, choice: tree })).toBe(true)
+  expect(canMap({ ...options, choice: tree })).toBe(false)
+  expect(environment(tree)).not.toMatch(/agent-scope-workspace|agent-project-one-project/)
+  const choice = initialChoice(project, { ...repo, mode: 'checkout', directWrite: true })
+  expect(canMap({ ...options, d, choice })).toBe(false)
+  expect(environment(choice)).not.toMatch(/agent-direct-write[^>]*checked/)
+  if (choice.intent !== 'code') throw Error('Expected checkout')
+  const approved = { ...choice, directWrite: true }
+  expect(canMap({ ...options, d, choice: approved })).toBe(true)
+  expect(mapping(approved)).toMatchObject({ mode: 'checkout', directWrite: true })
+  expect(canMap({ ...options, d, choice: { ...approved, projectId: 'hidden' } })).toBe(false)
 })
-function settings(device: Runner, lang: Lang = 'en') {
+
+const agent: Agent = {
+  ...draft,
+  agentId: 'agent',
+  engine: 'codex',
+  model: 'local',
+  policy: 'follow',
+  state: 'active',
+  paused: false,
+  pausedUntil: null,
+  isDefault: true,
+  ready: true,
+  reason: null,
+  activeRuns: 0,
+  version: 1,
+  background: false,
+  dailyRuns: null,
+  mode: 'scratch',
+  projectId: other.id,
+  projectScope: both,
+  bindings: [
+    { projectId: other.id, projectKey: other.key, bindingId: 'unapproved', approved: false },
+    { projectId: project.id, projectKey: project.key, bindingId: 'approved', approved: true },
+  ],
+  capabilities: { chat: true, work: true, code: false, test: false, push: false, autonomous: false },
+}
+
+it('AC-RUN-09 remaps to chat without modifying background grants or limits', () => {
+  const choice = initialChoice(project, { ...agent, projectScope: { type: 'none' }, background: true, dailyRuns: 8 })
+  expect(mapping(choice)).toEqual({ mode: 'scratch', projectScope: { type: 'none' } })
+})
+
+it('AC-RUN-21 checks the issue project and its local approval rather than the primary project', () => {
+  expect(allowsProject(agent, project.id, 'test')).toBe(true)
+  expect(allowsProject(agent, project.id, 'test', 'approved')).toBe(true)
+  expect(allowsProject(agent, project.id, 'test', 'stale')).toBe(false)
+  expect(allowsProject(agent, other.id, 'test')).toBe(false)
+  expect(allowsProject(agent, 'outside', 'test')).toBe(false)
+  expect(allowsProject({ ...agent, projectScope: { type: 'none' } }, project.id, 'test')).toBe(false)
+  const all = { ...agent, projectScope: workspace }
+  expect(allowsProject(all, project.id, 'another')).toBe(false)
+  expect(allowsProject(all, project.id, 'test')).toBe(true)
+  expect(allowsProject({ ...all, repository: 'repo' }, project.id, 'test')).toBe(false)
+  const html = renderToStaticMarkup(
+    <Language.Provider value="en">
+      <WorkStatus agent={agent} projects={projects} />
+    </Language.Provider>,
+  )
+  expect(html).toContain('WEB · Approved locally')
+  expect(html).toContain('OPS · Awaiting local approval')
+  expect(html).toContain('koi-runner approve')
+  expect(html).not.toMatch(/--project|--agent|one-project|two-project/)
+})
+
+function settings(device: Runner, lang: Lang = 'en', admin = false) {
   const client = new Client({ version: 'v2', workspace: 'test' })
-  const actor: Actor = { id: 'me', role: 'member', name: 'Member', status: 'active', capabilities: [], type: 'human' }
+  const actor: Actor = {
+    id: 'me',
+    role: admin ? 'admin' : 'member',
+    name: 'Member',
+    status: 'active',
+    capabilities: [],
+    type: 'human',
+  }
   const bot: Actor = { ...actor, id: 'bot', name: 'Editor', type: 'bot' }
   const queries = new QueryClient()
+  queries.setQueryData(['test', '/projects'], { items: projects })
   queries.setQueryData(['test', 'me', '/devices'], { items: [device] })
   return renderToStaticMarkup(
     <QueryClientProvider client={queries}>
@@ -130,7 +242,7 @@ it('shows the request scope, permits only outstanding owner grants and prevents 
     status: 'pending' as const,
     grants: ['device'],
     required: ['device', 'account', 'project'],
-    scope: { directWrite: true, repository: 'approved', background: true, dailyRuns: 20 },
+    scope: { projectId: other.id, directWrite: true, repository: 'approved', background: true, dailyRuns: 20 },
     expiresAt: '2999-01-01T00:00:00Z',
   }
   const html = settings({ ...runner, requests: [request] })
@@ -168,4 +280,45 @@ it.each([
   expect(html).toContain(instruction)
   expect(html).not.toMatch(/提供商|provider|Runner\s+v?\d+\./i)
   expect(html).not.toMatch(/更新本机工具|升级\s*Codex|Update the local tool|(?:upgrade|update) Codex/i)
+})
+
+it('AC-RUN-20 describes the full reviewed grant and blocks incomplete or cross-workspace approvals', () => {
+  function approval(scope: GrantRequest['scope']) {
+    return settings(
+      {
+        ...runner,
+        requests: [
+          {
+            id: 'review',
+            botId: 'bot',
+            runnerId: runner.id,
+            name: 'Review',
+            profile: 'local',
+            status: 'pending',
+            grants: ['device', 'account'],
+            required: ['device', 'account', 'project'],
+            expiresAt: '2999-01-01T00:00:00Z',
+            scope,
+          },
+        ],
+      },
+      'en',
+      true,
+    )
+  }
+  const selected = approval({ projectScope: both })
+  expect(selected).toContain('OPS · Operations / WEB · Web')
+  expect(selected).toContain('grant-project')
+  expect(selected).not.toMatch(/disabled=""[^>]*grant-project|grant-project[^>]*disabled/)
+  const space = approval({ projectScope: workspace })
+  expect(space).toContain('including future projects')
+  expect(space).toContain('No background access')
+  for (const projectScope of [
+    { ...both, projectIds: [project.id, 'private'] },
+    { ...workspace, workspaceId: 'other' },
+  ]) {
+    const html = approval({ projectScope })
+    expect(html).toMatch(/grant-project[^>]*disabled/)
+    expect(html).not.toContain('private')
+  }
 })

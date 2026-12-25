@@ -1,10 +1,11 @@
 import { runnerLink, onboarding, draft } from '../../../../packages/operations/onboarding.ts'
 import { agent } from '../../../../packages/operations/routing.ts'
-import { fail, project, type Register, type Context } from '../../core.ts'
+import { fail, type Register, type Context } from '../../core.ts'
 import { manage } from './access.ts'
-import { authorize, decide, requestFields, withdraw } from './grants.ts'
+import { authorize, decide, requestFields, requestVisible, withdraw } from './grants.ts'
 import { devices, inventory, overview } from './inventory.ts'
-import { grantProject, mapping, updateScope } from './lifecycle.ts'
+import { updateScope } from './lifecycle.ts'
+import { grantProject, mapping } from './scope.ts'
 import type { Environment } from './availability.ts'
 
 const linkFields = `runner_id as "runnerId",state,paused_until as "pausedUntil",coalesce(paused_until>now(),false) paused`
@@ -68,11 +69,11 @@ async function attach(c: Context) {
   const policy = input.policy ?? 'follow'
   if (policy === 'fixed' && !input.model) fail(422, 'MODEL_REQUIRED')
   const model = policy === 'fixed' ? input.model! : (profile.model ?? 'local')
-  if (input.projectId) await project(c, input.projectId)
-  const mode = mapping(input, report)
+  const grant = await mapping(c, input, report)
+  if (input.background && grant.projectScope.type === 'none') fail(422, 'PROJECT_REQUIRED')
   const name = input.name ?? `${profile.name} · ${device.name}`.slice(0, 100)
-  const request = await authorize(c, botId, input, name, device.owned, device.generation)
-  if (request) return { pending: true, request }
+  const authorization = await authorize(c, botId, { ...input, ...grant }, name, device.owned, device.generation)
+  if (authorization.pending) return authorization
   const spec = {
     provider: profile.engine,
     engine: profile.engine,
@@ -84,7 +85,7 @@ async function attach(c: Context) {
   const connectionId = (
     await c.db.query('insert into routing_connections(bot_id,spec) values($1,$2) returning id', [botId, spec])
   ).rows[0].id
-  const config = agent.parse({ name, connectionId, model, mode })
+  const config = agent.parse({ name, connectionId, model, mode: grant.mode })
   const agentId = (await c.db.query('insert into agent_configs(bot_id) values($1) returning agent_id', [botId])).rows[0]
     .agent_id
   const makeDefault =
@@ -110,7 +111,7 @@ async function attach(c: Context) {
     'insert into agent_config_revisions(bot_id,agent_id,version,connection_id,config) values($1,$2,1,$3,$4)',
     [botId, agentId, connectionId, config],
   )
-  await grantProject(c, botId, agentId, input)
+  await grantProject(c, runnerId, agentId, grant, authorization.approvedBy)
   await c.db.query('delete from onboarding_drafts where bot_id=$1 and actor_id=principal()', [botId])
   await c.event('agent.attached', null, { botId, runnerId, agentId, policy, makeDefault })
   return { agentId, created: true }
@@ -153,7 +154,7 @@ export function registerOnboarding(add: Register) {
     ).rows[0]
     const requests = (
       await c.db.query(
-        `select ${requestFields} from onboarding_requests r where bot_id=$1 and actor_id=principal() and status<>'used' and expires_at>now() order by created_at desc`,
+        `select ${requestFields} from onboarding_requests r where bot_id=$1 and actor_id=principal() and status<>'used' and expires_at>now() and ${requestVisible} order by created_at desc`,
         [botId],
       )
     ).rows

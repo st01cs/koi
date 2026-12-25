@@ -243,3 +243,52 @@ button.b-row:focus-visible {
     padding-inline: 12px;
   }
 }
+.b-policy fieldset {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 16px 16px;
+  margin: 0;
+  font-size: 13px;
+  gap: 12px;
+}
+.b-policy legend {
+  padding: 0 6px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.b-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 8px;
+}
+.b-modes label {
+  padding: 10px 12px;
+  align-items: flex-start;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.b-modes label:hover {
+  background: var(--hover);
+}
+.b-modes label:has(:checked) {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.b-modes input, .b-policy input[type='checkbox'] {
+  flex: none;
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  margin: 2px 0;
+  padding: 0;
+}
+.b-modes small {
+  display: block;
+  font-size: 12px;
+  margin-top: 3px;
+  color: color-mix(in srgb, var(--text) 45%, var(--muted));
+}
+.b-policy .w-btn {
+  margin-left: auto;
+}

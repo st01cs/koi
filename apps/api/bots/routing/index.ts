@@ -5,8 +5,9 @@ import { manage } from './access.ts'
 import { registerOnboarding } from './onboarding.ts'
 import { humanAdmin, registerDevices } from './devices.ts'
 import { preview } from './routes.ts'
+export { bindingAllowed } from './scope.ts'
 export { device } from './devices.ts'
-export { reserve, revalidate } from './routes.ts'
+export { automaticRoute, reserve, revalidate } from './routes.ts'
 
 async function saveAgent(c: Context) {
   const botId = await manage(c)

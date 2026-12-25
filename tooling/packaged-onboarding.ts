@@ -43,7 +43,13 @@ async function until<T>(check: () => Promise<T | undefined>, label: string) {
 }
 type Id = { id: string }
 type Device = Id & { report: { profiles: Profile[]; isolated: boolean } }
-type Agent = { homeSync: string; agentId: string; ready: boolean; capabilities: { work: boolean; chat: boolean } }
+type Agent = {
+  homeSync: string
+  agentId: string
+  ready: boolean
+  bindings: { projectId: string; approved: boolean }[]
+  capabilities: { work: boolean; chat: boolean; autonomous: boolean }
+}
 try {
   await mkdir(dir, { mode: 0o700 })
   await mkdir(bin, { mode: 0o700 })
@@ -99,8 +105,9 @@ esac\n`,
       profile: p.key,
       fingerprint: p.fingerprint,
       consent: true,
-      projectId: project.id,
-      background: p.engine === 'codex',
+      ...(p.engine === 'codex'
+        ? { projectScope: { type: 'workspace', workspaceId: workspace.id }, background: true }
+        : { projectId: project.id }),
       ...(p.engine === 'claude' && { mode: 'worktree', repository: 'demo' }),
       makeDefault: p.engine === 'codex',
     })
@@ -120,7 +127,13 @@ esac\n`,
       JSON.parse(exec('agents')) as {
         state: string
         approved: boolean
-        agents: { agentId: string; approved: boolean }[]
+        agents: {
+          index: number
+          agentId: string
+          approved: boolean
+          workApproved: boolean
+          backgroundApproved: boolean
+        }[]
       }
     await until(async () => {
       const current = assigned()
@@ -129,16 +142,34 @@ esac\n`,
       for (const id of agents.values()) assert.equal(current.agents.find((a) => a.agentId === id)?.approved, false)
       return true
     }, 'assignment')
-    for (const [engine, id] of agents)
-      await until(async () => {
-        try {
-          if (engine === 'claude') exec('approve', '--agent', id, '--path', source)
-          else exec('approve', '--agent', id, '--project', project.id)
-          return true
-        } catch {
-          return undefined
+    for (const [engine, id] of agents) {
+      if (engine === 'codex' || engine === 'claude') {
+        const { index } = assigned().agents.find((a) => a.agentId === id)!
+        const review = spawnSync(binary, ['approve'], {
+          cwd: root,
+          env,
+          input: `${index}\ny\n`,
+          encoding: 'utf8',
+          timeout: 15000,
+        })
+        assert.equal(review.status, 0, review.stderr)
+        assert.match(review.stderr, /Approve\? \[y\/N\]/)
+        assert.match(review.stderr, /Probe/)
+        assert.match(review.stderr, /WEB/)
+        if (engine === 'codex') {
+          assert.match(review.stderr, /all current and future projects/)
+          assert.match(review.stderr, /Background: yes/)
+        } else {
+          assert.match(review.stderr, /worktree/)
+          assert(review.stderr.includes(source))
+          assert.match(review.stderr, /Background: no/)
         }
-      }, 'approval')
+        const choice = assigned().agents.find((a) => a.agentId === id)!
+        assert(choice.approved && choice.workApproved)
+        assert.equal(choice.backgroundApproved, engine === 'codex')
+        console.log(engine, 'one interactive approval without project UUID passed')
+      } else exec('approve', '--agent', id, '--project', project.id)
+    }
     await until(
       async () =>
         (await get()).agents.filter((a) => a.capabilities.work && a.capabilities.chat && a.homeSync === 'synced')
@@ -179,15 +210,29 @@ esac\n`,
       'chat',
     )
     console.log('non-project chat passed')
+    const future = await admin.post<Id>('/projects', { key: 'NEXT', name: 'Future project' })
+    await until(async () => {
+      const enrollments = (await get()).agents
+      const enabled = enrollments.filter((a) => a.bindings.some((b) => b.projectId === future.id && b.approved))
+      if (!enabled.length) return
+      assert.deepEqual(
+        enabled.map((a) => a.agentId),
+        [agents.get('codex')],
+      )
+      assert(enabled[0]!.capabilities.autonomous)
+      return true
+    }, 'new project under workspace scope')
+    console.log('new project only approved for workspace scratch; no second approval')
     for (const manual of [false, true]) {
+      const projectId = manual ? project.id : future.id
       const item = await admin.post<Issue>('/issues', {
-        projectId: project.id,
+        projectId,
         title: 'fixture-work',
         assigneeId: bot.id,
       })
       const issue = await self.post<Issue>(`/issues/${item.id}/accept`, {})
       const { selected } = await self.get<{ selected: { agentId: string; bindingId: string } }>(
-        path + '/route?projectId=' + project.id + (manual ? '&mode=Required&agentId=' + agents.get('claude') : ''),
+        path + '/route?projectId=' + projectId + (manual ? '&mode=Required&agentId=' + agents.get('claude') : ''),
       )
       assert.equal(selected.agentId, agents.get(manual ? 'claude' : 'codex'))
       const endpoint = `/issues/${issue.id}/dispatch`,
@@ -202,6 +247,7 @@ esac\n`,
         assert(items.length <= 1)
         if (!items.length || items[0]!.status === 'running') return
         assert.equal(items[0]!.status, 'succeeded')
+        assert.equal(items[0]!.data?.background, !manual)
         return true
       }, 'issue lease + submit')
       console.log(
@@ -210,6 +256,45 @@ esac\n`,
     }
     assert.equal(await readFile(join(source, 'sample'), 'utf8'), 'uncommitted')
     console.log('original uncommitted file preserved')
+    const codexId = agents.get('codex')!
+    // No Bot token or dispatch request here. The standalone daemon must find this job via heartbeat.
+    await admin.v2(
+      'PUT',
+      path + '/activity/policy',
+      { projectId: future.id, level: 2, assignmentMode: 'execute' },
+      crypto.randomUUID(),
+    )
+    const automatic = await admin.post<Issue>('/issues', {
+      projectId: future.id,
+      title: 'fixture-work automatic',
+      assigneeId: bot.id,
+    })
+    assert.equal(automatic.assignment, 'pending')
+    await until(async () => {
+      const { items } = await admin.get<{ items: Run[] }>('/runs?issueId=' + automatic.id)
+      assert(items.length <= 1)
+      const run = items[0]
+      if (!run || run.status === 'running') return
+      assert.equal(run.status, 'succeeded')
+      assert.equal(run.actorId, bot.id)
+      assert.equal(run.data?.agentId, codexId)
+      assert.equal(run.data?.background, true)
+      const delivered = await admin.get<Issue>('/issues/' + automatic.id)
+      assert.equal(delivered.assignment, 'accepted')
+      assert.equal(delivered.status, 'In Review')
+      return true
+    }, 'automatic pickup via Worker and packaged Runner')
+    console.log('automatic assignment to packaged Runner passed, In Review without explicit acceptance or dispatch')
+    await admin.patch(`${api}/${codexId}`, {
+      action: 'map',
+      mode: 'scratch',
+      projectScope: { type: 'selected', projectIds: [project.id, future.id] },
+    })
+    await until(async () => {
+      const current = assigned().agents.find((a) => a.agentId === codexId)!
+      return current.approved && !current.workApproved && !current.backgroundApproved ? true : undefined
+    }, 'remapping invalidates work grant, preserving chat')
+    console.log('scope replacement blocked work and background, preserving account')
   } finally {
     if (daemon.exitCode === null) {
       const exited = once(daemon, 'exit')

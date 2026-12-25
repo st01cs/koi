@@ -2,13 +2,14 @@ import { ArrowLeft, ChevronRight, RefreshCw, Terminal } from 'lucide-react'
 import { useState } from 'react'
 import type { z } from 'zod'
 import type { onboarding } from '../../../../packages/operations/onboarding.ts'
-import type { AttachResult as Result } from '../../../../packages/sdk/index.ts'
+import type { AttachResult as Result, Project } from '../../../../packages/sdk/index.ts'
 import type { BotPanelProps } from '../bots/panel.ts'
 import { idempotencyKey } from '../idempotency.ts'
 import { Modal, Notice, useAction } from '../ui.tsx'
 import { Connect, RunnerLabel, time, useProfileStatus } from './controls.tsx'
-import { Capabilities, Checks, LiveTest } from './diagnostics.tsx'
-import { Environment, mapping } from './Environment.tsx'
+import { Capabilities, Checks, LiveTest, WorkStatus } from './diagnostics.tsx'
+import { Environment, canMap, ScopeSummary } from './Environment.tsx'
+import { initialChoice, mapping } from './scope.ts'
 import {
   attached,
   available,
@@ -22,33 +23,43 @@ import {
 type Props = BotPanelProps & {
   data: Onboarding
   initial: Step
+  projects: Project[]
+  request: GrantRequest | undefined
   reload: () => void
   close: () => void
   advanced: () => void
 }
-export default function Wizard({ data, bot, t, client, project, initial, reload, close, advanced, go, admin }: Props) {
+export default function Wizard({
+  data,
+  bot,
+  t,
+  client,
+  project,
+  projects,
+  initial,
+  request,
+  reload,
+  close,
+  advanced,
+  go,
+  admin,
+}: Props) {
   const action = useAction()
   const [step, setStep] = useState(initial)
   const [result, setResult] = useState<Result>()
-  const [review, setReview] = useState(() =>
-    initial.step === 3
-      ? data.requests.find(
-          (r) =>
-            r.runnerId === initial.runnerId &&
-            r.profile === initial.profile &&
-            (r.status === 'pending' || r.status === 'approved') &&
-            Date.parse(r.expiresAt) > Date.now(),
-        )?.scope
-      : undefined,
-  )
+  const [review, setReview] = useState(request?.scope)
   const [policy, setPolicy] = useState<'follow' | 'fixed' | 'auto'>(review?.policy ?? 'follow')
-  const [background, setBackground] = useState(review?.background ?? false)
+  const [choice, setChoice] = useState(() => initialChoice(project, review))
+  const [background, setBackground] = useState(choice.intent !== 'chat' && !!review?.background)
+  const [dailyRuns, setDailyRuns] = useState(String(review?.dailyRuns ?? 20))
   const [consent, setConsent] = useState(false)
-  const [scope, setScope] = useState<GrantRequest['scope']>(() =>
-    review?.projectId === project?.id && review ? review : {},
-  )
+  const workspace = client.workspace
+  // A resumed request must keep the original distinction between the default limit and an explicit 20.
+  const defaultLimit = review?.background && review.dailyRuns === undefined && dailyRuns === '20'
+  const scope = { ...mapping(choice), background, ...(background && !defaultLimit && { dailyRuns: Number(dailyRuns) }) }
   const path = `/bots/${bot.id}/onboarding`
   const runner = step.step !== 1 ? data.devices.find((d) => d.id === step.runnerId) : undefined
+  const valid = runner && canMap({ choice, d: runner, project, projects, workspace })
   const profile =
     step.step === 3
       ? runner?.report?.profiles?.find((p) => p.key === step.profile && p.fingerprint === step.fingerprint)
@@ -66,7 +77,8 @@ export default function Wizard({ data, bot, t, client, project, initial, reload,
       await store(next)
       setConsent(false)
       setReview(undefined)
-      setScope({})
+      setChoice(initialChoice(project))
+      setDailyRuns('20')
       setBackground(false)
       setPolicy('follow')
       setStep(next)
@@ -92,7 +104,7 @@ export default function Wizard({ data, bot, t, client, project, initial, reload,
     })
   }
   function submit(f: FormData) {
-    if (step.step !== 3 || !runner || !profile || !consent) return
+    if (step.step !== 3 || !runner || !profile || !valid || !consent) return
     const body: z.infer<typeof onboarding> = {
       runnerId: runner.id,
       profile: profile.key,
@@ -102,9 +114,7 @@ export default function Wizard({ data, bot, t, client, project, initial, reload,
       ...(policy === 'fixed' && { model: String(f.get('model')) }),
       makeDefault: f.has('makeDefault'),
       consent,
-      background,
-      ...(background && { dailyRuns: Number(f.get('dailyRuns')) }),
-      ...mapping(f, project),
+      ...scope,
     }
     void action.run(async () => {
       try {
@@ -142,6 +152,7 @@ export default function Wizard({ data, bot, t, client, project, initial, reload,
             {'pending' in result ? (
               <>
                 <h3>{t('等待授权', 'Awaiting approval')}</h3>
+                <ScopeSummary source={result.request.scope} projects={projects} />
                 <p>
                   {t(
                     '请授权人在空间设置的 Runner 详情中审批，获批后恢复草稿并重新确认。申请到期时间',
@@ -158,6 +169,7 @@ export default function Wizard({ data, bot, t, client, project, initial, reload,
                 {completed ? (
                   <>
                     <Checks agent={completed} d={runner} />
+                    <WorkStatus agent={completed} projects={projects} />
                     <Capabilities agent={completed} />
                     <LiveTest agent={completed} d={runner} bot={bot} client={client} />
                   </>
@@ -375,6 +387,22 @@ export default function Wizard({ data, bot, t, client, project, initial, reload,
                         </small>
                       </div>
                     </div>
+                    {review && (
+                      <p className="r-note">
+                        {t(
+                          '已恢复申请。请重新核对，修改范围需重新审批。',
+                          'Request restored. Review the scope. Changes require new approval.',
+                        )}
+                      </p>
+                    )}
+                    <Environment
+                      {...{ project, projects, workspace, d: runner, choice }}
+                      change={(next) => {
+                        setChoice(next)
+                        if (next.intent === 'chat') setBackground(false)
+                        setConsent(false)
+                      }}
+                    />
                     <div className="r-fields">
                       <label>
                         {t('Agent 名称', 'Agent name')}
@@ -424,78 +452,52 @@ export default function Wizard({ data, bot, t, client, project, initial, reload,
                       />
                       {t('设为此 Bot 的默认 Agent', 'Make this the default Agent for this Bot')}
                     </label>
-                    <details
-                      className="r-card"
-                      open={!!review}
-                      onChange={(e) => {
-                        setConsent(false)
-                        const form = e.currentTarget.closest('form')
-                        if (form) setScope(mapping(new FormData(form), project))
-                      }}
-                    >
-                      <summary>{t('工作环境与后台调用', 'Environment & background access')}</summary>
-                      <div className="w-stack r-body">
-                        {review?.projectId && review.projectId !== project?.id && (
-                          <p role="alert">
-                            {t(
-                              '申请的项目不是当前项目，请重新核对授权范围。',
-                              'This request targets a different project. Review the scope again.',
-                            )}
-                          </p>
-                        )}
-                        <Environment
-                          project={project}
-                          d={runner}
-                          request
-                          repository={
-                            review?.projectId === project?.id && review?.projectId
-                              ? (review.repository ?? '@project')
-                              : null
-                          }
-                          initialMode={review?.mode}
+                    <label className="w-row">
+                      <input
+                        type="checkbox"
+                        data-testid="agent-background"
+                        checked={background}
+                        onChange={(e) => {
+                          setConsent(false)
+                          setBackground(e.target.checked)
+                        }}
+                      />
+                      {t('允许后台调用', 'Allow background runs')}
+                    </label>
+                    {background && (
+                      <label>
+                        {t('每日执行上限', 'Daily run limit')}
+                        <input
+                          type="number"
+                          min="1"
+                          max="100000"
+                          required
+                          name="dailyRuns"
+                          data-testid="agent-daily-runs"
+                          value={dailyRuns}
+                          onChange={(e) => {
+                            setConsent(false)
+                            setDailyRuns(e.target.value)
+                          }}
                         />
-                        <label className="w-row">
-                          <input
-                            type="checkbox"
-                            checked={background}
-                            onChange={(e) => setBackground(e.target.checked)}
-                          />
-                          {t('允许后台调用', 'Allow background runs')}
-                        </label>
-                        {background && (
-                          <label>
-                            {t('每日执行上限', 'Daily run limit')}
-                            <input
-                              type="number"
-                              min="1"
-                              max="100000"
-                              required
-                              name="dailyRuns"
-                              defaultValue={review?.dailyRuns ?? 20}
-                            />
-                          </label>
-                        )}
-                      </div>
-                    </details>
+                      </label>
+                    )}
+                    <ScopeSummary source={scope} projects={projects} />
                     <label className="w-row r-note">
                       <input
                         type="checkbox"
                         required
                         data-testid="agent-consent"
-                        checked={consent}
+                        disabled={!valid}
+                        checked={consent && !!valid}
                         onChange={(e) => setConsent(e.target.checked)}
                       />
                       <span>
                         {t(
-                          `同意 ${bot.name} 使用 ${runner.name} 上的 ${profile.name} 处理聊天和工作${background ? '，含后台调用' : '，不含后台调用'}。`,
-                          `Allow ${bot.name} to use ${profile.name} on ${runner.name} for chat and work${background ? ', including background runs' : ', no background runs'}.`,
+                          `同意 ${bot.name} 在上述范围内使用 ${runner.name} 上的 ${profile.name}。`,
+                          `Allow ${bot.name} to use ${profile.name} on ${runner.name} within this scope.`,
                         )}
                         <small>
-                          {scope.projectId && `${project?.name} · `}
-                          {scope.repository
-                            ? `${scope.repository} · ${scope.directWrite ? t('直接写入', 'Direct writes') : t('隔离工作树', 'Isolated worktree')}`
-                            : t('隔离临时目录', 'Isolated scratch folder')}{' '}
-                          ·{' '}
                           {t(
                             '仅申请所选范围，其他授权人须单独批准。',
                             'Other owners approve their own grants separately.',
@@ -512,6 +514,12 @@ export default function Wizard({ data, bot, t, client, project, initial, reload,
                     )}
                   </p>
                 )}
+                <small>
+                  {t(
+                    '草稿仅保留设备、账号和名称。授权范围以提交的申请为准。',
+                    'Drafts keep the device, account and name. Only submitted requests retain the scope.',
+                  )}
+                </small>
               </form>
             )}
             <Notice error={action.error} retry={reload} />
@@ -553,9 +561,13 @@ export default function Wizard({ data, bot, t, client, project, initial, reload,
                   form="r-confirm"
                   className="w-btn primary"
                   data-testid="agent-confirm"
-                  disabled={action.busy || !consent || !runner || !available(runner) || profile?.status !== 'ready'}
+                  disabled={
+                    action.busy || !consent || !valid || !runner || !available(runner) || profile?.status !== 'ready'
+                  }
                 >
-                  {runner?.owned || review ? t('确认接入', 'Confirm') : t('提交申请', 'Submit request')}
+                  {(runner?.owned && (choice.intent === 'chat' || admin)) || review
+                    ? t('确认接入', 'Confirm')
+                    : t('提交申请', 'Submit request')}
                 </button>
               )}
             </div>

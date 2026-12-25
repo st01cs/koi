@@ -222,7 +222,12 @@ export async function verify(admin: Client, bot: Bot, self: Client, project: Pro
   const review = (r: RecordItem) => `/submissions/${r.id}/review`
   await denied(self.post(review(v1), { decision: 'approve' }), 'SELF_REVIEW')
   await admin.post(review(v1), { decision: 'changes', comment: 'Add coverage' })
-  const revised = await admin.patch<Issue>(ref, { version: accepted.version, description: 'Include coverage' })
+  const update = (version: number) => admin.patch<Issue>(ref, { version, description: 'Include coverage' })
+  await denied(update(accepted.version), 'VERSION_CONFLICT')
+  const submitted = await admin.get<Issue>(ref)
+  assert.equal(submitted.status, 'In Review')
+  assert.equal(submitted.revision, accepted.revision)
+  const revised = await update(submitted.version)
   await denied(submit(accepted.revision), 'REVISION_CHANGED')
   const v2 = await submit(revised.revision)
   assert.equal(v2.data.previousId, v1.id)

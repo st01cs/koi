@@ -1,8 +1,10 @@
 import { z } from 'zod'
 import { type Register, type Context, fail, project } from '../../core.ts'
 import { bot } from '../access.ts'
-import { policy, type Overview } from '../../../../packages/operations/activity.ts'
-import { allowed, createSchedule, controlSchedule, dueChecks } from './schedules.ts'
+import type { Overview } from '../../../../packages/operations/activity.ts'
+import { savePolicy, assignmentStatus } from './assignment/policy.ts'
+import { processAssignments } from './assignment/worker.ts'
+import { createSchedule, controlSchedule, dueChecks } from './schedules.ts'
 import { request, respond, dueWakes, recover } from './wakes.ts'
 import { planFlow, confirmFlow, progressFlows } from './flows.ts'
 
@@ -22,7 +24,10 @@ async function overview(c: Context): Promise<Overview> {
   await project(c, projectId)
   const args = [botId, projectId]
   const p = (
-    await c.db.query(`select level,daily_creates from activity_policies where bot_id=$1 and project_id=$2`, args)
+    await c.db.query(
+      `select level,daily_creates,assignment_mode from activity_policies where bot_id=$1 and project_id=$2`,
+      args,
+    )
   ).rows[0]
   const schedules = (
     await c.db.query(
@@ -52,24 +57,21 @@ async function overview(c: Context): Promise<Overview> {
       args,
     )
   ).rows
-  return { level: p?.level ?? 1, dailyCreates: p?.daily_creates ?? 0, schedules, checks, wakes, flows }
+  return {
+    assignmentMode: p?.assignment_mode ?? 'notify',
+    level: p?.level ?? 1,
+    dailyCreates: p?.daily_creates ?? 0,
+    schedules,
+    checks,
+    wakes,
+    flows,
+  }
 }
 export function register(add: Register) {
   const root = '/bots/:botId/activity'
   add('GET', root, overview)
-  add('PUT', root + '/policy', async (c) => {
-    const botId = await subject(c, 'admin'),
-      data = policy.parse(c.body)
-    await project(c, data.projectId)
-    if (!(await allowed(c, botId, data.projectId, c.actor.id))) fail(403, 'ACTIVITY_DENIED')
-    await c.db.query(
-      `insert into activity_policies(bot_id,project_id,level,daily_creates) values($1,$2,$3,$4)
-    on conflict(workspace_id,bot_id,project_id) do update set level=excluded.level,daily_creates=excluded.daily_creates`,
-      [botId, data.projectId, data.level, data.dailyCreates],
-    )
-    await c.event('activity.policy', null, { botId, ...data })
-    return data
-  })
+  add('GET', '/issues/:ref/assignment-status', assignmentStatus)
+  add('PUT', root + '/policy', async (c) => savePolicy(c, await subject(c, 'admin')))
   add('POST', root + '/schedules', async (c) => createSchedule(c, await subject(c, 'admin')))
   add('POST', root + '/schedules/:id', async (c) => controlSchedule(c, await subject(c, 'admin')))
   add('POST', root + '/wake', async (c) => request(c, (await bot(c, c.params.botId!)).id))
@@ -98,6 +100,7 @@ export async function tick(c: Context) {
   )
     return
   await dueWakes(c)
+  await processAssignments(c)
   await dueChecks(c)
   await progressFlows(c)
 }

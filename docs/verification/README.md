@@ -1,5 +1,30 @@
 # 本地交付与验收记录
 
+## Bot 自动开工与交付送审
+
+2026 年 12 月 25 日，M2.1、M5.2、B4、B7（Q28–29、Q47、Q263，AC-07、AC-26、AC-BOT-11–12 子项）。[复验步骤](../../.agents/skills/verify-koi/features/runner.md#自动接单与执行)及[既有交付处理](../runbook.md#bot-自动接单与执行)。
+
+- 修复前，隔离实例 `run-JMlTD6` 中 WEB-1 已成功执行并有一份待评审提交，领取、交付、结束后均读到 `To Do`。见 `.audit/review/red.log` 和 `before.png`。
+- 修复后，`verify-koi` 同轮 `run-adMiMH`（构建摘要前缀 `f428a359d145`）八条路径通过、清理完成。`audit` 检查 44 张 PNG，人工核对 `.audit/verify-koi/run-adMiMH/` 中五张 `auto-` 截图和 `runner-auto-assignment.ts.stdout`。WEB-1 在领取时进入进行中，提交时已进入评审中，执行结束和刷新后仍在评审中。仅接单的 WEB-2 仍在待处理。运行与交付各一次，未手动接单或派发。首次 Bot 回归发现旧探针复用送审前的版本编辑工作项；改为验证旧版本冲突，回读版本后再编辑、重提。
+- 独立实例 `run-V1MoDj` 使用本机构建、校验并解出的 macOS ARM64 Runner 1.2.0，验证自动领取后交付送审。见 `.audit/review/packaged.log`。仅使用合成引擎，未连接真实模型或变更局域网数据。
+- 专用 PostgreSQL 相关测试 24 项通过，覆盖仅结束不送审、重复交付、后续阶段保护、自定义状态、路径和权限限制。隔离 `pnpm check` 通过，42 个文件、264 项、0 跳过。见 `.audit/review/targeted-final.log`、`.audit/review/check.log`、`.audit/review/audit.log`。
+
+## 项目自动接单与执行
+
+2026 年 12 月 25 日，B4、B7、R3、R5（Q263、Q270–271、Q326，AC-BOT-11–13、AC-RUN-09、14、21 子项）。[复验步骤](../../.agents/skills/verify-koi/features/runner.md#自动接单与执行)及[启用说明](../runbook.md#bot-自动接单与执行)。
+
+- `verify-koi` 在 `run-NxIbfw` 同一构建（摘要前缀 `e7f3633f7905`）完成八条路径、清理和 `audit`。42 张 PNG 通过文件检查，人工核对 `.audit/verify-koi/run-NxIbfw/` 的 `auto-policy.png`、`auto-waiting.png`、`auto-result.png` 三张。浏览器中默认仅通知和 L1 自动接单均为零执行，另一个项目仍仅通知。L2 明确纳入已有待接受项后，缺后台许可时 Thread 显示 `BACKGROUND_DENIED`。恢复后两个并发领取请求仅一个成功。`runner-auto-assignment.ts.stdout` 回读 `pending` → `accepted`，后台运行和交付各一次，未手动接单或派发。
+- 另在隔离实例 `run-b1bkK3` 校验本机构建的 macOS ARM64 Runner 1.2.0 安装包并解出运行。配置新项目自动执行，只创建指派，独立进程通过心跳发现工作并成功完成后台执行。见 `.audit/auto/packaged.log`。两轮均只用合成输入，未调用真实模型，不代签 AC-RUN-24。
+- PostgreSQL 回归先复现暂停期间丢失唤醒、撤回单次授权后重复派发、失效指派阻塞后续任务。修复后复测通过，并验证改派、项目撤权后重授、显式仅分配、定时和停用策略。`5f186cf` 合成库升级及二次迁移通过。隔离 `pnpm check` 通过，41 个文件、257 项、0 跳过。见 `.audit/auto/pg-final.log` 和 `.audit/auto/check.log`。
+
+## Runner 一次确认与项目范围
+
+2026 年 12 月 24 日，R0、R3–R5、R7–R8（Q408、Q414，AC-RUN-02、09、10、14、15、20–23 子项）。[复验步骤](../../.agents/skills/verify-koi/features/runner.md)及[升级步骤](../runbook.md#runner-范围授权升级)。
+
+- `verify-koi` 的 `run-JUfp3k` 完成 `doctor`、`drive runner`、`drive bot` 和清理。Chromium 桌面及 390 × 844、REST、CLI、MCP stdio 交叉回读。一项 Agent 对应两个指定项目；改为全空间后新增项目得到第三条绑定；撤销后为零，账号仍能聊天。证据见 `.audit/verify-koi/run-JUfp3k/` 的 `runner-selected-scope.png`、`runner-workspace-scope.png`、`runner-mobile.png`、`runner-mobile-complete.png`、`runner-runner-flow.ts.stdout`。
+- macOS Apple Silicon 的 Runner 1.2.0 本机构建，校验 SHA-256 后从 `.pkg` 解出运行。Codex 全空间和 Claude 单仓库各一次交互批准，均未输入项目 UUID。新建项目仅前者获得权限；后台执行、手动执行、工作树保护、替换范围、续期与撤销通过。日志 `.audit/scope/package-final/recheck.log`。四种引擎均为合成子进程，未访问真实模型或账号，不代签 AC-RUN-24。
+- 角色变更至下次心跳间，旧路由曾仍可选；修复后立即拒绝。暂停所有者或降低审批人权限后，心跳不再扩展范围。对照 `.audit/scope/role-red.log`、`role-fixed.log`、`suspend-red.log`、`suspend-green.log`。从 `5f186cf` 合成库升级及二次迁移保留旧绑定 ID，不包含新增项目。隔离 PostgreSQL 上 `pnpm check` 通过，37 个文件、232 项、0 跳过，见 `.audit/scope/check.log`。
+
 ## 工作项讨论中的 Bot 工作结果
 
 2026 年 12 月 24 日，M2.3、B4（AC-10、AC-26 子项）。[复验步骤](../../.agents/skills/verify-koi/features/bot.md#bot-自动路径)。

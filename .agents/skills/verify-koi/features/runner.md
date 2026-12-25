@@ -16,14 +16,25 @@
 
 | 范围（部分） | 操作与独立回读 | 图或摘要字段 |
 | --- | --- | --- |
-| AC-RUN-01、04、20 | 拒绝配对码重放、跨空间查询和无关联接入。390 × 844 下从 `mobile-bots` 进入 `bot-tab-routing`，点击 `agent-add`，唯一候选直达第三步。未勾选 `agent-consent` 不能提交。提交后用 REST 查验未获本机批准，再解除。 | `mobile`、`mobile-complete` |
-| AC-RUN-10、20 | 桌面从 `nav-bots` 打开同一 Bot。选择 `runner-pick-<id>` 和 `profile-pick-codex-studio`，保存草稿，刷新后从 `agent-resume-draft` 恢复并确认。并发重复确认返回同一 Agent，CLI 只读到一个默认项。 | `select`、`profiles`、`confirm`、`duplicateCount` |
+| AC-RUN-01、04、20 | 拒绝配对码重放、跨空间查询和无关联接入。390 × 844 下从 `mobile-bots` 进入 `bot-tab-routing`，点击 `agent-add`，唯一候选直达第三步。默认「工作项」只选当前项目，后台关闭。切换整个空间后确认勾选应清空。改回指定项目，勾选第二个项目，未勾选 `agent-consent` 不能提交。提交后用 REST 查验未获本机批准，一项 Agent 对应两条绑定。完成页只提示 `koi-runner approve`，不含 `--project`。模拟批准后再解除。 | `mobile`、`mobile-complete` |
+| AC-RUN-10、20 | 桌面从 `nav-bots` 打开同一 Bot。选择 `runner-pick-<id>` 和 `profile-pick-codex-studio`，保存草稿，刷新后从 `agent-resume-draft` 恢复。检查整个空间含未来项目，勾选后台核对每日上限，关闭后台应重置确认。改为「仅聊天」后确认。并发重复确认返回同一 Agent，CLI 只读到一个默认项。 | `select`、`profiles`、`workspace-scope`、`confirm`、`duplicateCount` |
 | AC-RUN-21 | 完成页显示仍需本机批准。上报批准后重载 `agent-row-<id>`，对照六项能力与 REST。在没有项目和仓库时只有聊天就绪。 | `approval`、`capabilities`、`before` |
-| AC-RUN-09、14、21 | 从待接受的指派开始，不预先用 Bot 令牌接单。网页保存隔离临时目录，核对项目授权提示，模拟设备授权。取消一次、授权后修改工作项，均不能领取；重新确认后未领取仍待接受。撤去项目批准，领取失败且未接受。恢复后仅领取一次，核对 Bot 身份、非后台执行和已接受。 | `manualRun` |
+| AC-RUN-09、14、21 | 从待接受的指派开始，不预先用 Bot 令牌接单。网页「工作环境与仓库」改选「工作项」并勾选两个项目，核对一次授权提示。只上报当前项目的批准。取消一次、授权后修改工作项，均不能领取；重新确认后未领取仍待接受。撤去项目批准，领取失败且未接受。恢复后仅领取一次，核对 Bot 身份、非后台执行和已接受。 | `selected-scope`、`manualRun` |
+| AC-RUN-02、10、14、22 | 拒绝跨空间和不可见项目。CLI 用 `--project-scope` 改为全空间，旧绑定批准无效。新建第三个项目，心跳扩展为 3 项。移除 Bot 的项目访问后，在下一次上报前预览路由就应拒绝。撤销项目后，即使继续上报旧批准也只保留聊天。 | `scopedProjects`：`selected: 2`、`expanded: 3`、`revoked: 0` |
 | AC-RUN-02、22、23 | MCP 不能自批。`bot_agent_add` 产生申请，拒绝追加未申请的项目权限。只批准设备后，非交互 CLI 重试仍待账号授权。补齐后 MCP 明确重试才新增 Agent，不改默认项。 | `grants` |
 | AC-RUN-06、16、21、22 | Web 暂停 Agent，CLI 回读和恢复，MCP 回读并切换默认项。桌面和移动端进入空间设置 `tab-runners`，展开 `runner-row-<id>`，请求重扫并检查设备确认。核对平台暂停、本机暂停和关联暂停的作用域。配置指纹变化后拒绝旧确认，恢复后在设备详情查看分项授权，用 CLI 仅撤销账号，确认设备不再收到此 Agent，再解除。旧 Agent 不能恢复或接单。 | `settings`、`grants`（截图）、`mobile-settings`、`paused`、`localPause`、`linkPaused`、`rejected`、`restored`、`detached` |
 
 **排错**：`FAIL` 中的 `Runner` 阶段名与行号指向本轮失败点。`LOCAL_APPROVAL_REQUIRED` 是接入后尚未上报本机批准的预期状态，不代表模型已测试。若审批后仍未就绪，核对本轮设备上报与申请范围，不要改库或打开真实引擎。`PASS` 只证明上述自动路径，真实多设备和四种引擎的 AC-RUN-24 仍需单独授权与取证。
+
+## 自动接单与执行
+
+`drive runner` 接着运行[指派探针](../../../../tooling/auto-assignment.ts)。使用另一合成空间、真实 Worker 和浏览器、合成设备上报与交付，不访问个人账号。覆盖 B4、B7、R3、R5 的 AC-07、26、AC-BOT-11–13、AC-RUN-09、14、21 子项。按下列顺序核对同一轮 `runner-auto-assignment.ts.stdout` 及五张 `auto-` 图片。
+
+1. 新指派的唤醒进入 `ready` 后仍待接受，默认 `notify`，`notifyRuns=0`。打开 `bot-tab-activity`，选 `assignment-mode-accept`，L1 不勾选已有工作项，保存。新指派自动变为 `accepted`，`acceptOnlyRuns=0`。旧指派不变，另一个项目仍为仅通知。
+2. 撤下设备的后台批准。在 `assignment-level` 选 L2，选 `assignment-mode-execute`，核对已有指派默认未勾选。勾选 `assignment-include-pending` 并用 `assignment-save` 保存。`auto-policy.png` 记录保存前的选择，保存后用 REST 回读项目和策略。打开旧指派，`assignment-status` 与 API 均应显示 `BACKGROUND_DENIED`，见 `auto-waiting.png`。此时零执行。
+3. 恢复后台批准，不改派、不手动接单或派发。Thread 先显示等待领取。两次并发领取只能取到一个任务，之前为 `pending`，之后为 `accepted`。核对 Bot、Agent、绑定、唤醒关联的 Run ID 和 `background=true`。领取前 WEB-1 在「待处理」，领取后在「进行中」（`auto-progress.png`）。任务载荷、详情和 REST 状态须一致。
+4. 正式提交后、结束执行前，REST 应返回 `In Review`，工作说明修订号不变。执行结束不再增加工作项版本。`auto-result.png` 显示一份待评审结果，不再有等待提示。刷新看板，`auto-review.png` 中 WEB-1 在「评审中」，仅接单的 WEB-2 仍在「待处理」。检查 `workflow` 依次为 `To Do`、`In Progress`、`In Review`、`In Review`。再次领取为空，`runs=1`、`submissions=1`、`manualPosts` 两项均为 0。
+5. 另在专用测试库运行 `apps/api/bots/activity/assignment/assignment.test.ts`、`apps/api/bots/routing/automatic.test.ts` 和 [workflow.test.ts](../../../../apps/api/bots/routing/workflow.test.ts)，核对暂停与恢复、限额、撤权、改派、导入静默、撤回与重复调度。确认未提交不送审、重复交付不重复转换、保留后续阶段、自定义流程和角色限制生效。要验证真实独立进程的心跳和领取，另跑下方[安装包探针](#独立-runner-探针)。
 
 ## 交互配对与 Codex 真实测试
 
@@ -52,7 +63,7 @@ AC-RUN-05、06、07、21 回归。先执行 `pnpm exec vitest run apps/runner/di
 
 ## 独立 Runner 探针
 
-覆盖 AC-RUN-03–05、08–09、13–15、17 的本机子集。另开 `verify.mjs launch`，等待 `READY` 并输入 `doctor`。在第二个终端从仓库根执行，替换为**同轮**的 `starting.cwd` 和 `READY.url`。仅用于验收脚本新建的回环实例，不能使用日常开发服务。需要 Node 26、Git 和可用的原生隔离。macOS 还需本机构建工具。不要在常用账户中运行外部引擎。
+覆盖 AC-RUN-02–05、08–10、13–15、17、22 的本机子集。另开 `verify.mjs launch`，等待 `READY` 并输入 `doctor`。在第二个终端从仓库根执行，替换为**同轮**的 `starting.cwd` 和 `READY.url`。仅用于验收脚本新建的回环实例，不能使用日常开发服务。需要 Node 26、Git 和可用的原生隔离。macOS 还需本机构建工具。不要在常用账户中运行外部引擎。
 
 ```sh
 set -e
@@ -60,11 +71,17 @@ OUT="$PWD/.audit/verify-koi/package-$(date +%s)"
 mkdir -p "$OUT"
 cd '<starting.cwd>'
 node --import tsx tooling/package-runner.ts "$OUT"
-API_URL='<READY.url>' KOI_ISOLATED_RUNNER_TEST=1 node --import tsx tooling/packaged-onboarding.ts "$OUT/koi-runner" >"$OUT/probe.log" 2>&1
+(cd "$OUT" && shasum -a 256 -c *.sha256)
+BIN="$OUT/koi-runner"
+if [ "$(uname -s)" = Darwin ]; then
+  pkgutil --expand-full "$OUT"/*.pkg "$OUT/unpacked"
+  BIN="$OUT/unpacked/Payload/koi-runner"
+fi
+API_URL='<READY.url>' KOI_ISOLATED_RUNNER_TEST=1 node --import tsx tooling/packaged-onboarding.ts "$BIN" >"$OUT/probe.log" 2>&1
 cat "$OUT/probe.log"
 ```
 
-[探针](../../../../tooling/packaged-onboarding.ts)创建私有临时 HOME、四个合成可执行程序、带未提交修改的 Git 仓库和独立 Bot。要求看到实际独立进程配对、四次本机批准、Bot Home 与单 Agent 指令隔离、四个模拟子进程响应、非项目对话、后台及显式单次执行、工作树保护、续期与撤销。检查日志末尾 `release=false` 和退出码，失败时保留脱敏错误，不把 `--version` 当成执行证明。结束后回原 PTY 输入 `cleanup`，核对 `CLEAN`。这条路径不安装用户服务、不连接真实账号，也不替代 AC-RUN-24。
+[探针](../../../../tooling/packaged-onboarding.ts)创建私有临时 HOME、四个合成可执行程序、带未提交修改的 Git 仓库和独立 Bot。要求看到实际独立进程配对、四次本机批准、Bot Home 与单 Agent 指令隔离、四个模拟子进程响应、非项目对话、后台及显式单次执行、工作树保护、续期与撤销。核对 Codex 与 Claude 各一次交互批准，不输入项目 UUID。新建项目仅全空间临时目录获得授权，工作树不扩大。另对新项目启用 L2 自动执行，只创建指派，不调用接单或派发，检查 `automatic assignment to packaged Runner passed`，确认后台运行成功、由正确的 Bot 和 Agent 执行，工作项已进入 `In Review`。变更范围后，旧工作与后台授权失效，账号仍可聊天。检查日志末尾 `release=false` 和退出码，失败时保留脱敏错误，不把 `--version` 当成执行证明。结束后回原 PTY 输入 `cleanup`，核对 `CLEAN`。这条路径不安装用户服务、不连接真实账号，也不替代 AC-RUN-24。
 
 ## 隔离与判定
 

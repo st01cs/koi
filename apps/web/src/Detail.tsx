@@ -7,6 +7,7 @@ import { issueTypes, priorities } from './model.ts'
 import { Editor, Description } from './Editor.tsx'
 import { Execution } from './Execution.tsx'
 import { SprintOptions } from './Work.tsx'
+import { AssignmentStatus } from './bots/AssignmentStatus.tsx'
 
 export function CreateIssue({ initial, close }: { initial: Partial<Issue>; close: () => void }) {
   const { client, project, actors, refresh, openIssue } = useScope(),
@@ -245,10 +246,7 @@ function IssueBody({ issue: i }: { issue: Issue }) {
       {assignedBot && (
         <p className="w-small" data-testid="issue-bot-assignment">
           {i.assignment === 'pending'
-            ? t(
-                '待 Bot 接受。指派不会自动开工。管理员可在 Bot → Agent 中授权手动执行一次。',
-                'Awaiting Bot acceptance. Assignment does not start work. An admin can authorize one run in Bot → Agent.',
-              )
+            ? t('待 Bot 接受。', 'Awaiting Bot acceptance.')
             : t(
                 'Bot 已接受指派。执行进度请查看 Bot 的「交付」页。',
                 'Accepted by the Bot. Check the Bot’s Delivery tab for progress.',
@@ -582,6 +580,7 @@ function Discussion({ issue: i, records }: { issue: Issue; records: RecordItem[]
           </article>
         )
       })}
+      <AssignmentStatus issue={i} />
       {reply && (
         <button type="button" className="w-btn" onClick={() => to('')}>
           × <span className="w-trunc">{reply.text.slice(0, 40)}</span>

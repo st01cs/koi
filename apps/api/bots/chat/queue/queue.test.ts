@@ -397,7 +397,7 @@ test.skipIf(!local)(
       await db.query('update agent_placements set background=true,daily_runs=20 where agent_id=$1', [agentId])
       await call('PATCH ' + onboardingPath + '/:agentId', { action: 'map', projectId, mode: 'scratch' })
       const bindingId = (await db.query('select id from routing_bindings where agent_id=$1', [agentId])).rows[0].id
-      await report({ approved: [bindingId] })
+      await report({ approved: [bindingId], backgroundAgents: [agentId] })
       const add = (count: number, background: boolean) =>
         db.query(
           `insert into runs(issue_id,actor_id,status,lease_until,revision,data) select $1,$2,'succeeded',now(),1,$3 from generate_series(1,$4::int)`,
@@ -409,6 +409,9 @@ test.skipIf(!local)(
         (await call<{ agents: { capabilities: { autonomous: boolean } }[] }>('GET ' + onboardingPath)).agents[0]!
           .capabilities
       expect(await status()).toMatchObject({ work: true, chat: true, autonomous: true })
+      await report({ approved: [bindingId], backgroundAgents: [] })
+      expect(await status()).toMatchObject({ work: true, chat: true, autonomous: false })
+      await report({ approved: [bindingId], backgroundAgents: [agentId] })
       await add(1, true)
       expect(await status()).toMatchObject({ work: true, chat: true, autonomous: false })
       await db.query(`select set_config('app.actor_id',$1,true)`, [botId])

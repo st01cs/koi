@@ -63,6 +63,8 @@ cli bot onboarding atlas --json
 
 `--json`, `--jsonl`, `--input` and `--non-interactive` never prompt. The CLI looks up the current fingerprint unless you pin one with `--fingerprint`. On `PROFILE_CHANGED`, inspect `runner agents` before changing the pin. Use `--project-id` to request project scope. Onboarding ignores saved or inherited project defaults.
 
+For `bot agent add` or `bot agent update ... --action map`, use `--project-scope '{"type":"selected","projectIds":["<project-uuid>","<second-uuid>"]}'` for scratch work. `{"type":"workspace","workspaceId":"<workspace-uuid>"}` explicitly includes future projects in that workspace. `{"type":"none"}` removes work access. A repository requires one selected project. After approval in koi, the device owner reviews the requested permissions with `koi-runner approve` once.
+
 `pending: true` means the server recorded a request, not an Agent. Authorized people review its scope in `device list` and decide independently. For example, a device owner can run `cli runner grant "$RUNNER_ID" "$REQUEST_ID" --action approve --grants device,account` or use `--action deny` without `--grants`. Project access needs a separate `project` grant. After approval, repeat the same add operation with a fresh idempotency key. For a network retry of an unchanged write, reuse the original key.
 
 A device owner can revoke a single scope with `cli runner withdraw "$RUNNER_ID" "$AGENT_ID" --revoke account`. Other choices are `project`, `background`, and `device` (detach that Agent). `cli work dispatch "$ISSUE" --binding-id "$BINDING_ID" --version "$VERSION" --manual true` authorizes one potentially billable run as a human administrator. This is separate from unattended authorization. MCP cannot set `manual` or grant scopes.

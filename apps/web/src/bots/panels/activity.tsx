@@ -1,9 +1,149 @@
 import { idempotencyKey } from '../../idempotency.ts'
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import type { Overview } from '../../../../../packages/operations/activity.ts'
+import type { AssignmentMode, Overview } from '../../../../../packages/operations/activity.ts'
 import { Notice, useAction } from '../../ui.tsx'
 import type { BotPanel, BotPanelProps } from '../panel.ts'
+
+type Policy = Pick<Overview, 'assignmentMode' | 'level' | 'dailyCreates'>
+
+function AssignmentPolicy({
+  policy,
+  admin,
+  busy,
+  t,
+  save,
+}: Pick<BotPanelProps, 'admin' | 't'> & {
+  policy: Policy
+  busy: boolean
+  save: (values: Policy & { includePending: boolean }) => void
+}) {
+  const [mode, setMode] = useState<AssignmentMode>(policy.assignmentMode ?? 'notify')
+  const [level, setLevel] = useState(policy.level)
+  const [includePending, setIncludePending] = useState(false)
+  const modes = {
+    notify: {
+      title: t('仅通知', 'Notify only'),
+      detail: t('不自动接受或执行。', 'No automatic acceptance or run.'),
+      min: 0,
+    },
+    accept: {
+      title: t('自动接单', 'Auto-accept'),
+      detail: t('就绪后接受，不启动执行。', 'Accept when ready without starting a run.'),
+      min: 1,
+    },
+    execute: {
+      title: t('自动接单并执行', 'Auto-accept and run'),
+      detail: t(
+        '需后台授权。Runner 领取时接受并执行，可能产生费用。',
+        'Requires background access. Accept and run on Runner pickup. Charges may apply.',
+      ),
+      min: 2,
+    },
+  }
+  const selected = modes[mode]
+  const invalid = level < selected.min
+  if (!admin)
+    return (
+      <p>
+        {t('本项目的新指派', 'New assignments in this project')} · {selected.title}
+      </p>
+    )
+  return (
+    <form
+      className="b-policy"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (busy || invalid) return
+        const dailyCreates = Number(new FormData(e.currentTarget).get('creates'))
+        save({ assignmentMode: mode, level, dailyCreates, includePending })
+        setIncludePending(false)
+      }}
+    >
+      <fieldset disabled={busy} className="w-stack">
+        <legend>{t('本项目的新指派', 'New assignments in this project')}</legend>
+        <div className="b-modes">
+          {(['notify', 'accept', 'execute'] as const).map((value) => {
+            const option = modes[value]
+            return (
+              <label key={value} className="w-row">
+                <input
+                  type="radio"
+                  name="assignmentMode"
+                  data-testid={`assignment-mode-${value}`}
+                  value={value}
+                  checked={mode === value}
+                  onChange={() => {
+                    setMode(value)
+                    setIncludePending(false)
+                  }}
+                />
+                <span>
+                  <strong>{option.title}</strong>
+                  {option.min > 0 && <span className="w-small"> · L{option.min}+</span>}
+                  <small>{option.detail}</small>
+                </span>
+              </label>
+            )
+          })}
+        </div>
+        <div className="b-fields">
+          <label>
+            {t('自治上限', 'Autonomy ceiling')}
+            <select
+              name="level"
+              data-testid="assignment-level"
+              value={level}
+              onChange={(e) => {
+                setLevel(Number(e.target.value))
+                setIncludePending(false)
+              }}
+            >
+              {[
+                t('观察', 'Observe'),
+                t('草稿', 'Draft'),
+                t('执行', 'Execute'),
+                t('协作', 'Collaborate'),
+                t('建单', 'Create'),
+              ].map((name, i) => (
+                <option value={i} key={name}>
+                  L{i} · {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {t('每日建单上限', 'Daily issue limit')}
+            <input name="creates" type="number" min="0" max="100" required defaultValue={policy.dailyCreates} />
+          </label>
+        </div>
+        {invalid && (
+          <p role="alert" className="w-error">
+            {t(
+              `${selected.title}至少需要 L${selected.min}。请调整自治上限或选择其他方式。`,
+              `${selected.title} requires L${selected.min} or higher. Change the ceiling or choose another mode.`,
+            )}
+          </p>
+        )}
+        <div className="w-row wrap">
+          <label className="w-row">
+            <input
+              type="checkbox"
+              data-testid="assignment-include-pending"
+              checked={includePending}
+              disabled={mode === 'notify' || invalid}
+              onChange={(e) => setIncludePending(e.target.checked)}
+            />
+            {t('本次也处理已有待接单的工作项', 'Include existing pending assignments this time')}
+          </label>
+          <button type="submit" className="w-btn primary" data-testid="assignment-save" disabled={invalid}>
+            {t('保存项目策略', 'Save project policy')}
+          </button>
+        </div>
+      </fieldset>
+    </form>
+  )
+}
 
 function Activity({ bot, project, client, canManage, admin, t, notify, openIssue }: BotPanelProps) {
   const root = `/bots/${bot.id}/activity`,
@@ -83,55 +223,21 @@ function Activity({ bot, project, client, canManage, admin, t, notify, openIssue
         </button>
       </div>
       <Notice error={action.error || error} retry={reload} />
+      <AssignmentPolicy
+        key={`${path}:${data.assignmentMode}:${data.level}:${data.dailyCreates}`}
+        policy={data}
+        admin={admin}
+        busy={busy}
+        t={t}
+        save={(values) => save('/policy', { projectId, ...values }, 'PUT')}
+      />
+      <h3>{t('心跳与例行任务', 'Heartbeat and routines')}</h3>
       <div className="b-note">
         {t(
           '检查只统计当前项目待办，不调用模型、不续租。周期检查默认关闭。',
           'Checks count current project work. They never call a model or renew a lease. Schedules are off by default.',
         )}
       </div>
-      {admin && (
-        <details>
-          <summary>{t('自治上限', 'Autonomy ceiling')}</summary>
-          <form
-            key={`${projectId}:${data.level}:${data.dailyCreates}`}
-            className="b-fields"
-            onSubmit={(e) => {
-              e.preventDefault()
-              const f = new FormData(e.currentTarget)
-              save(
-                '/policy',
-                { projectId, level: Number(f.get('level')), dailyCreates: Number(f.get('creates')) },
-                'PUT',
-              )
-            }}
-          >
-            <label>
-              {t('级别', 'Level')}
-              <select name="level" data-testid="activity-level" defaultValue={data.level}>
-                {[
-                  t('观察', 'Observe'),
-                  t('草稿', 'Draft'),
-                  t('执行', 'Execute'),
-                  t('协作', 'Collaborate'),
-                  t('建单', 'Create'),
-                ].map((name, i) => (
-                  <option value={i} key={name}>
-                    L{i} · {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {t('每日建单上限', 'Daily issue limit')}
-              <input name="creates" type="number" min="0" max="100" required defaultValue={data.dailyCreates} />
-            </label>
-            <button className="w-btn" type="submit" disabled={busy}>
-              {t('更新上限', 'Update ceiling')}
-            </button>
-          </form>
-        </details>
-      )}
-      <h3>{t('心跳与例行任务', 'Heartbeat and routines')}</h3>
       {!data.schedules.length && <p>{t('尚未安排检查。', 'No checks scheduled.')}</p>}
       {data.schedules.map((s) => (
         <section className="b-note w-stack" key={s.id} data-testid={`activity-job-${s.id}`}>

@@ -318,3 +318,67 @@
   max-width: 1120px;
   margin: auto;
 }
+
+.r-intent {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.r-intent legend {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.r-intent > div {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.r-intent label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  cursor: pointer;
+}
+.r-intent label:has(:checked) {
+  background: var(--tint);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.r-page input[type="radio"] {
+  flex: none;
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+}
+.r-page label:has(input[type="radio"]), .r-projects label {
+  cursor: pointer;
+  min-height: 36px;
+}
+.r-projects {
+  padding-inline: 12px;
+  max-height: 174px;
+  overflow: auto;
+  border-left: 2px solid var(--line);
+  margin-left: 7px;
+}
+.r-page .r-projects label.w-row {
+  align-items: center;
+}
+@media (max-width: 640px) {
+  .r-intent label {
+    justify-content: center;
+    padding: 6px 4px;
+    gap: 5px;
+    font-size: 13px;
+    line-height: 1.25;
+  }
+  .r-page label:has(input[type="radio"]), .r-projects label {
+    min-height: 42px;
+  }
+}

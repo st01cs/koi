@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { chromium, type Page } from 'playwright'
 import { connect } from '../apps/mcp/client.ts'
-import type { Profile } from '../packages/operations/onboarding.ts'
+import type { Profile, ProjectScope } from '../packages/operations/onboarding.ts'
 import { type Bot, Client, ClientError, type Issue, type Run } from '../packages/sdk/index.ts'
 import { setup } from './bot-flow.ts'
 import { baseUrl } from './fixture.ts'
@@ -22,7 +22,15 @@ const primary: Profile = {
 }
 const alternate: Profile = { ...primary, key: 'codex-studio', name: 'Codex Studio', fingerprint: 'studio-v1' }
 const capabilities = { chat: true, work: false, code: false, test: false, push: false, autonomous: false }
+type Assignment = {
+  agentId: string
+  bindingId?: string
+  scopeId?: string
+  projectScope: ProjectScope
+  bindings: { bindingId: string; projectId: string; projectKey: string }[]
+}
 type Agent = {
+  projectScope: ProjectScope
   agentId: string
   runnerId: string
   profile: string
@@ -45,6 +53,7 @@ type Device = { id: string; online: boolean; scanRequested: boolean; paused: boo
 let phase = 'setup'
 async function verify() {
   const { admin, owner, workspace, project } = await setup()
+  const second = await admin.post<{ id: string }>('/projects', { key: 'OPS', name: '运营协作' })
   const bot = await admin.post<Bot>('/bots', { name: 'Orion', username: 'orion', template: 'engineer' })
   const root = `/bots/${bot.id}`
   await admin.patch(root, { version: bot.version, state: 'active' })
@@ -69,27 +78,24 @@ async function verify() {
     secrets.push(credential, pairCode)
     await assert.rejects(pair(), { code: 'PAIR_DENIED' })
     const report = (approvedAgents: string[] = [], inventory = profiles, paused = false, approved: string[] = []) =>
-      runner.post<{ scanRequested: boolean; assignments: { agentId: string; bindingId?: string }[] }>(
-        path + '/report',
-        {
-          credential,
-          engines: ['codex'],
-          profiles: inventory,
-          scannedAt: new Date().toISOString(),
-          paused,
-          runnerVersion: 'synthetic',
-          repositories: [],
-          modes: ['scratch', 'worktree'],
-          approvedAgents,
-          isolated: true,
-          accepting: true,
-          tools: [],
-          slots: 1,
-          os: 'synthetic',
-          arch: 'synthetic',
-          approved,
-        },
-      )
+      runner.post<{ scanRequested: boolean; assignments: Assignment[]; pendingBindings: string[] }>(path + '/report', {
+        credential,
+        engines: ['codex'],
+        profiles: inventory,
+        scannedAt: new Date().toISOString(),
+        paused,
+        runnerVersion: 'synthetic',
+        repositories: [],
+        modes: ['scratch', 'worktree'],
+        approvedAgents,
+        isolated: true,
+        accepting: true,
+        tools: [],
+        slots: 1,
+        os: 'synthetic',
+        arch: 'synthetic',
+        approved,
+      })
     await report()
     const lease = async (bindingId: string) => {
       const { job } = await runner.post<{ job: null | { run: Run; token: string } }>(path + '/lease', {
@@ -146,6 +152,16 @@ async function verify() {
       await narrow('agent-add').click()
       await narrow('wizard-step-3').waitFor()
       assert.equal(await narrow('agent-consent').isChecked(), false)
+      assert(await narrow('agent-intent-scratch').isChecked())
+      assert(await narrow(`agent-project-${project.id}`).isChecked())
+      assert(!(await narrow(`agent-project-${second.id}`).isChecked()))
+      assert(!(await narrow('agent-background').isChecked()))
+      await narrow('agent-consent').check()
+      await narrow('agent-scope-workspace').check()
+      assert(!(await narrow('agent-consent').isChecked()))
+      await narrow('agent-scope-selected').check()
+      await narrow(`agent-project-${second.id}`).check()
+      await narrow('wizard-step-3').evaluate((el) => el.scrollIntoView({ block: 'start' }))
       await shot(mobile, 'mobile')
       assert(await narrow('agent-confirm').isDisabled())
       await assert.rejects(admin.post(onboarding, choice), { code: 'LINK_REQUIRED' })
@@ -156,7 +172,23 @@ async function verify() {
       assert.equal(first.runnerId, workshop.id)
       assert.equal(first.profile, primary.key)
       assert.equal(first.reason, 'LOCAL_APPROVAL_REQUIRED')
+      assert.deepEqual(first.projectScope, { type: 'selected', projectIds: [project.id, second.id] })
+      const reported = await workshop.report()
+      assert.equal(reported.assignments.length, 1)
+      const scope = reported.assignments[0]!
+      assert.deepEqual(scope.projectScope, first.projectScope)
+      assert.equal(scope.bindings.length, 2)
+      assert(scope.scopeId)
+      const text = await narrow('agent-complete').innerText()
+      assert(text.includes('koi-runner approve') && !text.includes('--project'))
       await shot(mobile, 'mobile-complete')
+      await workshop.report(
+        [first.agentId],
+        undefined,
+        false,
+        scope.bindings.map((b) => b.bindingId),
+      )
+      assert.equal((await snapshot()).agents[0]?.capabilities.work, true)
       await narrow('agent-done').click()
       await admin.patch(`${onboarding}/${first.agentId}`, { action: 'detach' })
       await narrow('agent-wizard').waitFor({ state: 'hidden' })
@@ -199,6 +231,13 @@ async function verify() {
       phase = 'confirm'
       const name = 'Studio Builder'
       await id('agent-name').fill(name)
+      await id('agent-scope-workspace').check()
+      await id('agent-background').check()
+      await id('agent-consent').check()
+      await shot(page, 'workspace-scope')
+      await id('agent-background').uncheck()
+      assert(!(await id('agent-consent').isChecked()))
+      await id('agent-intent-chat').check()
       await id('agent-consent').check()
       await shot(page, 'confirm')
       await id('agent-confirm').click()
@@ -228,6 +267,8 @@ async function verify() {
     const heartbeat = (profiles?: Profile[]) => device.report([agentId], profiles)
     const assignment = (await heartbeat()).assignments.find((x) => x.agentId === agentId)
     assert(assignment)
+    assert.deepEqual(assignment.projectScope, { type: 'none' })
+    assert.deepEqual(assignment.bindings, [])
     const approved = (await snapshot()).agents[0]!
     assert(approved.ready)
     assert.deepEqual(approved.capabilities, capabilities)
@@ -366,13 +407,21 @@ async function verify() {
     await page.reload()
     await row.getByTestId('agent-details').click()
     await row.getByText('工作环境与仓库', { exact: true }).click()
+    await row.getByTestId('agent-intent-scratch').check()
+    await row.getByTestId(`agent-project-${second.id}`).check()
+    await row.getByTestId('agent-map').scrollIntoViewIfNeeded()
+    await shot(page, 'selected-scope')
+    const saved = page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && r.url().endsWith(`${onboarding}/${agentId}`),
+    )
     await row.getByTestId('agent-map').click()
-    await row
-      .getByTestId('agent-work-setup')
-      .getByText('koi-runner approve --project ' + project.id)
-      .waitFor()
-    const bindingId = (await heartbeat()).assignments.find((a) => a.agentId === agentId)?.bindingId
+    assert((await saved).ok())
+    await row.getByText('koi-runner approve', { exact: true }).first().waitFor()
+    const mapped = (await heartbeat()).assignments.find((a) => a.agentId === agentId)!
+    assert.equal(mapped.bindings.length, 2)
+    const bindingId = mapped.bindings.find((b) => b.projectId === project.id)?.bindingId
     assert(bindingId)
+    assert.equal((await snapshot()).agents[0]?.capabilities.work, false)
     const dispatch = issuePath + '/dispatch'
     const body = { bindingId, version: item.version, manual: true }
     await assert.rejects(admin.post(dispatch, body), { code: 'NOT_ACCEPTED' })
@@ -400,12 +449,48 @@ async function verify() {
     await heartbeat()
     await assert.rejects(device.lease(bindingId), { code: 'DEVICE_REFUSED' })
     await pending()
-    await approveWork()
+    assert.deepEqual((await approveWork()).pendingBindings, [bindingId])
     const run = await device.lease(bindingId)
     assert.equal(run?.actorId, bot.id)
     assert.equal(run?.data?.background, false)
     assert.equal((await admin.get<Issue>(issuePath)).assignment, 'accepted')
     assert.equal(await device.lease(bindingId), null)
+    phase = 'workspace grant, future project, revocation'
+    const workspaceScope = { type: 'workspace', workspaceId: workspace.id }
+    const map = (projectScope: ProjectScope) =>
+      admin.patch(`${onboarding}/${agentId}`, { action: 'map', projectScope, mode: 'scratch' })
+    await assert.rejects(map({ type: 'workspace', workspaceId: other.workspace.id }))
+    await assert.rejects(map({ type: 'selected', projectIds: [other.project.id] }))
+    cli('bot', 'agent', 'update', bot.id, agentId, '--action', 'map', '--project-scope', JSON.stringify(workspaceScope))
+    const workspaceGrant = (await approveWork()).assignments[0]!
+    assert.notEqual(workspaceGrant.scopeId, mapped.scopeId)
+    assert.deepEqual(workspaceGrant.projectScope, workspaceScope)
+    assert.equal((await snapshot()).agents[0]?.capabilities.work, false)
+    const future = await admin.post<{ id: string }>('/projects', { key: 'LAB', name: '实验项目' })
+    const expanded = (await heartbeat()).assignments[0]!
+    assert.equal(expanded.scopeId, workspaceGrant.scopeId)
+    assert(expanded.bindings.some((b) => b.projectId === future.id))
+    assert.equal(expanded.bindings.length, 3)
+    const ids = expanded.bindings.map((b) => b.bindingId)
+    await device.report([agentId], undefined, false, ids)
+    assert.equal(readCLI().agents[0]?.capabilities.work, true)
+    phase = 'deny hidden project before next heartbeat'
+    const route = () =>
+      admin.get<{ selected: { bindingId: string } | null }>(
+        `${root}/route?mode=Required&agentId=${agentId}&projectId=${future.id}`,
+      )
+    const futureBinding = expanded.bindings.find((b) => b.projectId === future.id)!.bindingId
+    assert.equal((await route()).selected?.bindingId, futureBinding)
+    await admin.post(`/projects/${future.id}/roles`, { actorId: bot.id, role: 'none' })
+    assert.equal((await route()).selected, null)
+    const restricted = await device.report([agentId], undefined, false, ids)
+    assert(!restricted.assignments[0]!.bindings.some((b) => b.projectId === future.id))
+    await admin.post(`/projects/${future.id}/roles`, { actorId: bot.id, role: 'member' })
+    phase = 'withdraw all work, retain chat'
+    await admin.patch(`${device.path}/agents/${agentId}/grants`, { revoke: 'project' })
+    const revoked = (await device.report([agentId], undefined, false, ids)).assignments[0]!
+    assert.equal(revoked.bindings.length, 0)
+    assert.deepEqual(readCLI().agents[0]?.capabilities, capabilities)
     phase = 'settings'
     async function settings(p: Page) {
       await p.getByTestId('nav-settings').click()
@@ -492,6 +577,11 @@ async function verify() {
         localPause: local.reason,
         localApproval: approved.ready,
         manualRun: run.id,
+        scopedProjects: {
+          selected: mapped.bindings.length,
+          expanded: expanded.bindings.length,
+          revoked: revoked.bindings.length,
+        },
         linkPaused: blocked.agents[0]?.reason,
         restored: restored.agents[0]?.ready,
         capabilities: approved.capabilities,

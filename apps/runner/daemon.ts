@@ -2,9 +2,10 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { type ChatResult, chatResultSchema } from '../../packages/operations/chat.ts'
-import { engine, modelName, type Profile, profile, repositoryAlias } from '../../packages/operations/onboarding.ts'
+import type { Profile } from '../../packages/operations/onboarding.ts'
 import { report } from '../../packages/operations/routing.ts'
 import { ClientError } from '../../packages/sdk/index.ts'
+import { accountGrant, allowsBackground, approvedProjects, type Assignment, assignment, selection } from './approval.ts'
 import { scanHints } from './discovery.ts'
 import { executeLocal, isolationAvailable } from './engine.ts'
 import { executeLease, lease } from './lease.ts'
@@ -13,22 +14,6 @@ import { record } from './retention.ts'
 import { bounded } from './shared.ts'
 import { syncHome } from './workspace.ts'
 
-const selection = z.object({
-  botId: z.uuid(),
-  agentId: z.uuid(),
-  profile: profile.shape.key,
-  fingerprint: profile.shape.fingerprint,
-  engine,
-  model: modelName,
-})
-const assignment = selection.extend({
-  name: profile.shape.name.optional(),
-  bindingId: z.uuid().nullable(),
-  mode: z.enum(['scratch', 'worktree', 'checkout']),
-  repository: repositoryAlias.nullish(),
-  projectId: z.uuid().nullish(),
-})
-type Assignment = z.infer<typeof assignment>
 const chat = selection.extend({
   id: z.uuid(),
   prompt: z.string().min(1).max(65536),
@@ -53,6 +38,7 @@ const response = z.object({
   scanRequested: z.boolean(),
   paused: z.boolean(),
   assignments: snapshot.shape.assignments,
+  pendingBindings: z.array(z.uuid()).max(10000).optional(),
   chat: chat.nullish(),
   lastSeen: z.iso.datetime().optional(),
 })
@@ -74,31 +60,8 @@ function approved(target: z.infer<typeof selection>, grants: Grant[], profiles: 
       p.fingerprint === target.fingerprint,
   )
   if (!ready) return
-  return grants.find(
-    (g) =>
-      g.botId === target.botId &&
-      g.agentId === target.agentId &&
-      g.profile === target.profile &&
-      g.fingerprint === target.fingerprint &&
-      (isolated || g.trustedHost),
-  )
-}
-function forProject(target: Assignment, g: Grant | undefined, isolated: boolean) {
-  if (
-    !g ||
-    !target.bindingId ||
-    target.bindingId !== g.bindingId ||
-    target.mode !== g.mode ||
-    !target.projectId ||
-    g.projectId !== target.projectId
-  )
-    return false
-  if (target.mode === 'scratch') return !target.repository
-  return (
-    !!g.source &&
-    target.repository === g.source.alias &&
-    (target.mode === 'worktree' || (isolated && g.source.directWrite))
-  )
+  const grant = accountGrant(target, grants)
+  if (grant && (isolated || grant.trustedHost)) return grant
 }
 
 function testFailure(error: unknown, timedOut: boolean) {
@@ -147,6 +110,7 @@ export async function daemon(
       modes: [],
       approved: [],
       approvedAgents: [],
+      backgroundAgents: [],
       slots: 1,
       runnerVersion: version,
       os: process.platform,
@@ -181,8 +145,16 @@ export async function daemon(
     const { grants, repositories } = await local.grantsForExecution()
     const paused = !!(await local.paused())
     const allow = (a: Assignment) => approved(a, grants, cache.profiles, isolated)
-    const approvedAgents = assignments.filter(allow).map((a) => a.agentId)
-    const bindings = assignments.filter((a) => forProject(a, allow(a), isolated)).map((a) => a.bindingId!)
+    const approvedAgents: string[] = []
+    const backgroundAgents: string[] = []
+    const bindings = assignments.flatMap((target) => {
+      const grant = allow(target)
+      if (!grant) return []
+      approvedAgents.push(target.agentId)
+      const projects = approvedProjects(target, grant, workspace, isolated)
+      if (projects.length && allowsBackground(target, grant)) backgroundAgents.push(target.agentId)
+      return projects.map(({ bindingId, projectId }) => ({ bindingId, projectId, target, grant }))
+    })
     const accepting = idle && !paused && !signal.aborted && approvedAgents.length > 0
     const input = report.parse({
       credential,
@@ -193,7 +165,8 @@ export async function daemon(
       homeSync: [...homes.values()]
         .filter((h) => approvedAgents.includes(h.agentId) && Date.now() - h.checked < 60000)
         .map(({ agentId, state, revision }) => ({ agentId, state, revision })),
-      approved: bindings,
+      approved: bindings.map((b) => b.bindingId),
+      backgroundAgents,
       slots: 1,
       tools,
       runnerVersion: version,
@@ -243,7 +216,13 @@ export async function daemon(
     // Use the server clock for the lease length. Count network and Home sync time against it.
     const serverTime = reply.lastSeen ? Date.parse(reply.lastSeen) : sentAt
     const job = reply.chat && { ...reply.chat, deadline: sentAt + (Date.parse(reply.chat.expiresAt) - serverTime) }
-    return { accepting: accepting && !reply.paused, approvedAgents, bindings, job }
+    const pending = reply.pendingBindings && new Set(reply.pendingBindings)
+    return {
+      accepting: accepting && !reply.paused,
+      approvedAgents,
+      bindings: pending ? bindings.filter((b) => pending.has(b.bindingId)) : bindings,
+      job,
+    }
   }
   async function answer(
     job: z.infer<typeof chat> & { deadline: number },
@@ -317,11 +296,21 @@ export async function daemon(
     }
     if (scanRequested) return 250
     if (!accepting || !bindings.length || signal.aborted) return 2500
-    const bindingId = bindings[nextBinding++ % bindings.length]!
-    const target = assignments.find((a) => a.bindingId === bindingId)
-    if (!target || homes.get(target.agentId)?.state === 'conflict' || (await local.paused())) return 2500
-    const grant = approved(target, (await local.grantsForExecution()).grants, cache.profiles, isolated)
-    if (!grant || !forProject(target, grant, isolated)) return 2500
+    const { bindingId, projectId, target, grant } = bindings[nextBinding++ % bindings.length]!
+    // The report acknowledged the previous snapshot. Check the reply and the current local
+    // grant before reserving, and again after each in-flight report or checkpoint.
+    async function stillApproved() {
+      const current = assignments.find((a) => same(a, target))
+      if (!current || current.background !== target.background || (await local.paused())) return false
+      const active = approved(current, (await local.grantsForExecution()).grants, cache.profiles, isolated)
+      return (
+        JSON.stringify(active) === JSON.stringify(grant) &&
+        approvedProjects(current, active, workspace, isolated).some(
+          (b) => b.bindingId === bindingId && b.projectId === projectId,
+        )
+      )
+    }
+    if (homes.get(target.agentId)?.state === 'conflict' || !(await stillApproved())) return 2500
     const exchange = await bounded(api.post(`${path}/lease`, { credential, bindingId })).catch((error) => {
       // A refused binding does not imply a revoked device. Reconcile on the next report.
       if (denied(error)) return { job: null }
@@ -333,13 +322,15 @@ export async function daemon(
     if (
       run.actorId !== target.botId ||
       run.data.agentId !== target.agentId ||
-      issue.projectId !== target.projectId ||
-      run.data.connectionAuth !== cache.profiles.find((p) => p.key === target.profile)?.auth
+      issue.projectId !== projectId ||
+      (run.data.background === undefined && target.background !== undefined) ||
+      (run.data.background && !allowsBackground(target, grant)) ||
+      run.data.connectionAuth !== cache.profiles.find((p) => p.key === target.profile)?.auth ||
+      !(await stillApproved())
     )
       throw Error('DEVICE_REFUSED')
     async function check() {
-      const current = approved(target!, (await local.grantsForExecution()).grants, cache.profiles, isolated)
-      if (JSON.stringify(current) !== JSON.stringify(grant)) throw Error('GRANT_CHANGED')
+      if (!(await stillApproved())) throw Error('GRANT_CHANGED')
     }
     const success = await executeLease(
       { baseUrl, workspace, deviceId, tools },
@@ -347,15 +338,16 @@ export async function daemon(
       work,
       credential,
       async () => {
-        await check()
         await announce(credential, false)
+        await check()
       },
       signal,
       async (stop, checkpoint) => {
         await check()
-        const source = grant.source
+        const source = grant.repositories[0]?.source
         const artifacts = [`runner:${run.id}`]
         await checkpoint('Local execution authorized.', artifacts)
+        await check()
         const summary = await executeLocal(
           {
             root,

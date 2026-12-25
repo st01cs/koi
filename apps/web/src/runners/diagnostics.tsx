@@ -2,14 +2,37 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { ChatJobStatus } from '../../../../packages/operations/chat.ts'
 import type { Home } from '../../../../packages/operations/home.ts'
+import type { Project } from '../../../../packages/sdk/index.ts'
 import type { BotPanelProps } from '../bots/panel.ts'
 import { idempotencyKey } from '../idempotency.ts'
 import { Notice, useAction, useGet, useText } from '../ui.tsx'
+import { ScopeSummary } from './Environment.tsx'
+import { projectScopeOf } from './scope.ts'
 import type { Agent, Runner } from './model.ts'
 
+function LocalApproval() {
+  const t = useText()
+  return (
+    <div>
+      {t(
+        '等待 Runner 同步后，请设备所有者在本机运行以下命令，核对账号、项目和后台范围，确认后刷新。',
+        'After Runner sync, ask the owner to run this command locally, check the account, projects and background access, then refresh.',
+      )}
+      <div>
+        <code>koi-runner approve</code>
+      </div>
+    </div>
+  )
+}
 export function Repair({ agent }: { agent: Pick<Agent, 'ready' | 'reason'> }) {
   const t = useText()
   if (agent.ready) return null
+  if (agent.reason === 'LOCAL_APPROVAL_REQUIRED')
+    return (
+      <div className="r-note">
+        <LocalApproval />
+      </div>
+    )
   const fixes: Record<string, string> = {
     DEVICE_OFFLINE: t('重新连接 Runner。', 'Reconnect the Runner.'),
     ACCOUNT_UNAVAILABLE: t('在设备上登录后重新扫描。', 'Sign in on the device, then rescan.'),
@@ -21,10 +44,6 @@ export function Repair({ agent }: { agent: Pick<Agent, 'ready' | 'reason'> }) {
     PAUSED: t('检查 Agent、关联、空间及本机暂停状态。', 'Check Agent, link, workspace and local pauses.'),
     DRAINING: t('正在等待解除，如需继续请取消等待。', 'Draining. Cancel the drain to continue.'),
     DEVICE_REFUSED: t('请在设备上恢复接单。', 'Resume accepting work on the device.'),
-    LOCAL_APPROVAL_REQUIRED: t(
-      '请设备所有者在本机运行 koi-runner approve，确认授权后刷新。',
-      'Ask the owner to run koi-runner approve locally, then refresh.',
-    ),
     ISOLATION_REQUIRED: t('核对隔离能力与信任等级。', 'Review isolation support and trust level.'),
     BOT_UNAVAILABLE: t('请在概览页检查并启用 Bot。', 'Review and enable the Bot in Overview.'),
     CONNECTION_UNAVAILABLE: t('检查账号授权及模型连接。', 'Check account access and the model connection.'),
@@ -67,6 +86,32 @@ export function Checks({
     </div>
   )
 }
+export function WorkStatus({ agent, projects }: { agent: Agent; projects: Project[] }) {
+  const t = useText()
+  const scope = projectScopeOf(agent)
+  const pending = agent.bindings?.some((b) => !b.approved) || (!agent.bindings && !agent.capabilities.work)
+  return (
+    <div className="r-note" data-testid="agent-work-setup">
+      <ScopeSummary source={agent} projects={projects} testId="agent-current-scope" />
+      {!!agent.bindings?.length && (
+        <div className="w-row wrap">
+          {agent.bindings.map((b) => (
+            <span className="r-status" key={b.bindingId} data-ready={b.approved}>
+              {b.projectKey} ·{' '}
+              {b.approved ? t('本机已批准', 'Approved locally') : t('待本机批准', 'Awaiting local approval')}
+            </span>
+          ))}
+        </div>
+      )}
+      {agent.ready &&
+        scope.type !== 'none' &&
+        (pending ||
+          (agent.background && agent.capabilities.work && !agent.dailyExceeded && !agent.capabilities.autonomous)) && (
+          <LocalApproval />
+        )}
+    </div>
+  )
+}
 export function Capabilities({ agent }: { agent: Agent }) {
   const t = useText()
   const labels = {
@@ -82,13 +127,15 @@ export function Capabilities({ agent }: { agent: Agent }) {
       {(Object.keys(labels) as (keyof typeof labels)[]).map((key) => {
         const ready = agent.capabilities[key]
         const fix =
-          key === 'autonomous'
-            ? t('检查后台授权', 'Check background access')
-            : key === 'push'
-              ? t('检查推送权限', 'Review push access')
-              : ['test', 'code'].includes(key) && !agent.repository
-                ? t('关联仓库', 'Map a repository')
-                : t('检查环境与路由', 'Check environment and route')
+          key === 'work' && !agent.manual && projectScopeOf(agent).type === 'none'
+            ? t('仅聊天 · 请配置项目', 'Chat only · Select projects')
+            : key === 'autonomous'
+              ? t('检查后台授权', 'Check background access')
+              : key === 'push'
+                ? t('检查推送权限', 'Review push access')
+                : ['test', 'code'].includes(key) && !agent.repository
+                  ? t('关联仓库', 'Map a repository')
+                  : t('检查环境与路由', 'Check environment and route')
         return (
           <div key={key} data-testid={`capability-${key}`} data-ready={ready}>
             <b>{labels[key]}</b>

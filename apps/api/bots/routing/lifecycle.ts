@@ -1,40 +1,9 @@
 import { z } from 'zod'
 import type { PoolClient } from 'pg'
 import { agentAction, linkAction } from '../../../../packages/operations/onboarding.ts'
-import { fail, project, type Context } from '../../core.ts'
+import { fail, type Context } from '../../core.ts'
 import { manage, pauseUntil } from './access.ts'
-import type { Environment } from './availability.ts'
-
-export type Mapping = {
-  projectId?: string | undefined
-  mode?: string | undefined
-  repository?: string | undefined
-  directWrite?: boolean | undefined
-}
-export function mapping(input: Mapping, report: Environment) {
-  const mode = input.mode ?? (input.repository ? 'worktree' : 'scratch')
-  if ((mode === 'scratch') !== !input.repository || (mode !== 'scratch' && !input.projectId))
-    fail(422, 'REPOSITORY_REQUIRED')
-  if (input.repository && !report.repositories?.includes(input.repository)) fail(403, 'REPOSITORY_DENIED')
-  if (mode === 'checkout' && !input.directWrite) fail(403, 'DIRECT_WRITE_REQUIRED')
-  if (!report.modes.includes(mode as 'worktree' | 'checkout' | 'scratch')) fail(409, 'ENVIRONMENT_MISMATCH')
-  return mode
-}
-export async function grantProject(c: Context, botId: string, agentId: string, input: Mapping) {
-  if (!input.projectId) return
-  await c.db.query(
-    `insert into routing_bindings(bot_id,agent_id,runner_id,project_id,connection_id,model,mode,slots,valid_until,repository)
- select p.bot_id,p.agent_id,p.runner_id,$3,r.connection_id,r.config->>'model',r.config->>'mode',1,now()+interval '30 days',$4 from agent_placements p
- join agent_config_revisions r on r.agent_id=p.agent_id where p.bot_id=$1 and p.agent_id=$2 and p.state='active' order by r.version desc limit 1`,
-    [botId, agentId, input.projectId, input.repository],
-  )
-  await c.event('agent.project_authorized', null, {
-    botId,
-    agentId,
-    projectId: input.projectId,
-    mode: input.mode ?? (input.repository ? 'worktree' : 'scratch'),
-  })
-}
+import { grantProject, mapping } from './scope.ts'
 
 // Called after an explicit detach and on subsequent reports. A paused or suspended Run still owns its slot.
 export async function finishDraining(db: PoolClient, runnerId: string) {
@@ -99,15 +68,16 @@ export async function updateScope(c: Context) {
       )
     ).rows[0]
     if (!row || device.state !== 'active') fail(409, 'AGENT_UNAVAILABLE')
+    let grant: Awaited<ReturnType<typeof mapping>> | undefined
     if (action === 'rename') {
       if (!change.name) fail(422, 'NAME_REQUIRED')
       row.config.name = change.name
     } else {
       if (!c.admin || !device.owned || row.manual) fail(403, 'GRANT_DENIED')
       if (!device.online) fail(409, 'DEVICE_OFFLINE')
-      if (!change.projectId) fail(422, 'PROJECT_REQUIRED')
-      await project(c, change.projectId)
-      row.config.mode = mapping(change, device.report)
+      if (!change.projectId && !change.projectScope) fail(422, 'PROJECT_REQUIRED')
+      grant = await mapping(c, change, device.report)
+      row.config.mode = grant.mode
       await c.db.query(
         `update routing_bindings set state='revoked',generation=generation+1 where agent_id=$1 and state<>'revoked'`,
         [agentId],
@@ -117,7 +87,7 @@ export async function updateScope(c: Context) {
       'insert into agent_config_revisions(bot_id,agent_id,version,connection_id,config) values($1,$2,$3,$4,$5)',
       [botId, agentId, row.version + 1, row.connection_id, row.config],
     )
-    if (action === 'map') await grantProject(c, botId, agentId, change)
+    if (grant) await grantProject(c, runnerId, agentId, grant, c.actor.id)
   } else {
     if (agentId && device.state === 'draining' && action === 'cancel') fail(409, 'LINK_DRAINING')
     const state = action === 'cancel' ? 'active' : action === 'stop' ? 'detached' : 'draining'

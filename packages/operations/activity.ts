@@ -18,11 +18,23 @@ export const cadence = z.discriminatedUnion('type', [
       .describe('minute hour * * weekday; Sunday=0; supports */n minutes'),
   }),
 ])
-export const policy = z.strictObject({
-  ...scope,
-  level: z.int().min(0).max(4),
-  dailyCreates: z.int().min(0).max(100).default(0),
-})
+export const assignmentMode = z.enum(['notify', 'accept', 'execute'])
+export type AssignmentMode = z.infer<typeof assignmentMode>
+export type AssignmentStatus = {
+  status: 'idle' | 'waiting' | 'queued'
+  reason: string | null
+  botId: string | null
+}
+export const policy = z
+  .strictObject({
+    ...scope,
+    level: z.int().min(0).max(4),
+    dailyCreates: z.int().min(0).max(100).default(0),
+    assignmentMode: assignmentMode.default('notify'),
+    includePending: z.boolean().default(false),
+  })
+  .refine((p) => p.level >= { notify: 0, accept: 1, execute: 2 }[p.assignmentMode], { path: ['level'] })
+  .refine((p) => !p.includePending || p.assignmentMode !== 'notify', { path: ['includePending'] })
 export const schedule = z.strictObject({
   ...scope,
   task: z.enum(['heartbeat', 'blocked', 'review']),
@@ -71,6 +83,7 @@ export const confirm = z.strictObject({ stage: z.int().min(0).max(5), reason })
 export type Schedule = z.infer<typeof schedule>
 export type Stage = z.infer<typeof flow>['stages'][number]
 export type Overview = {
+  assignmentMode: AssignmentMode
   level: number
   dailyCreates: number
   schedules: {
@@ -116,10 +129,18 @@ export function registerActivity(add: AddOperation) {
   )
   add(
     'activity policy',
-    'Set autonomy ceiling / 设置自治上限',
+    'Set autonomy and assignment policy / 设置自治上限与接单策略',
     'PUT',
     root + '/policy',
     { ...bot, ...policy.shape },
+    'cli',
+  )
+  add(
+    'activity assignment',
+    'Inspect automatic assignment / 查看自动接单状态',
+    'GET',
+    '/issues/:ref/assignment-status',
+    { ref: z.string().min(1) },
     'extended',
   )
   add(

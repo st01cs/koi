@@ -6,10 +6,22 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { profile } from '../../packages/operations/onboarding.ts'
 import { ClientError, product } from '../../packages/sdk/index.ts'
+import { accountGrant, allowsBackground, approvedProjects, type Assignment, requestedProjects } from './approval.ts'
 import { daemon, lastReport } from './daemon.ts'
 import { resolveProfile } from './discovery.ts'
 import { isolationAvailable } from './engine.ts'
-import { deviceClient, directory, exclusive, Local, LocalError, readCA, running, save, version } from './local.ts'
+import {
+  deviceClient,
+  directory,
+  exclusive,
+  type Grant,
+  Local,
+  LocalError,
+  readCA,
+  running,
+  save,
+  version,
+} from './local.ts'
 import { repository } from './repository.ts'
 import { cleanup, exportRun } from './retention.ts'
 import { installed, start, stop } from './service.ts'
@@ -31,6 +43,8 @@ const help = `${runner} ${version}
 Interactive connect stays online in the foreground unless you choose the user service.
 Noninteractive connect reports once unless --foreground or --background is set.
 Pairing alone never grants execution. Use approve after connecting an Agent.
+Run approve without a selector to review projects, environment and background work.
+Scripted --agent approves the account only. --project or --path pins one binding.
 Only start, restart or confirmed background setup installs a per-user service.
 Set KOI_RUNNER_HOME to a private directory for a separate installation.`
 const string = { type: 'string' } as const
@@ -144,18 +158,23 @@ async function assignmentStatus(local: Local, lastSeen: string | undefined, coun
 }
 async function select(local: Local, last: Awaited<ReturnType<typeof lastReport>>) {
   if (!last || Date.now() - Date.parse(last.lastSeen) >= 7 * 86400000) return []
-  const grants = await local.grants()
-  return last.assignments.map((a, i) => ({
-    ...a,
-    index: i + 1,
-    approved: grants.some(
-      (g) =>
-        g.botId === a.botId && g.profile === a.profile && g.fingerprint === a.fingerprint && g.agentId === a.agentId,
-    ),
-  }))
+  const { grants } = await local.grantsForExecution()
+  const session = await local.session()
+  return last.assignments.map((a, i) => {
+    const grant = accountGrant(a, grants)
+    const projects = session ? approvedProjects(a, grant, session.workspace, last.isolated) : []
+    return {
+      ...a,
+      index: i + 1,
+      approved: !!grant,
+      workApproved: projects.length > 0,
+      approvedProjects: projects,
+      backgroundApproved: projects.length > 0 && allowsBackground(a, grant),
+    }
+  })
 }
-async function change(local: Local, args: string[], allow: boolean) {
-  const { values: v } = parseArgs({
+function approvalOptions(args: string[]) {
+  return parseArgs({
     args,
     options: {
       agent: string,
@@ -170,16 +189,102 @@ async function change(local: Local, args: string[], allow: boolean) {
       baseline: string,
       snapshot: { type: 'string', multiple: true },
     },
-  })
+  }).values
+}
+async function proposeGrant(
+  local: Local,
+  selected: Assignment,
+  workspace: string,
+  v: ReturnType<typeof approvalOptions>,
+  interactive: boolean,
+) {
+  const requested = requestedProjects(selected, workspace)
+  const explicit = v.project !== undefined || v.path !== undefined
+  const review = interactive && !explicit
+  const scope = selected.projectScope
+  const scoped = review && selected.scopeId && scope?.type !== 'none' ? scope : undefined
+  if (!requested || (scoped?.type === 'selected' && requested.length !== scoped.projectIds.length))
+    throw new LocalError('Incomplete or inconsistent project scope. Check the assignment in Web and retry.')
+  const project = v.project !== undefined ? requested.find((b) => b.projectId === v.project) : requested[0]
+  if (explicit && !project) throw new LocalError('Project does not match an active binding.')
+  const exact =
+    !scoped && (review || explicit) && project
+      ? { projectId: project.projectId, bindingId: project.bindingId }
+      : undefined
+  const work = !!(scoped || exact)
+  const repository = work && selected.mode !== 'scratch'
+  const directWrite = repository && selected.mode === 'checkout'
+  if (
+    !repository &&
+    ((selected.repository && work) ||
+      v.repository !== undefined ||
+      v.path !== undefined ||
+      v['direct-write'] ||
+      v.baseline ||
+      v.snapshot)
+  )
+    throw new LocalError('Check project, repository, path and direct write consent.')
+  const repositories: Grant['repositories'] = []
+  if (repository) {
+    if (
+      !project ||
+      (!review && (!v.path || !!v['direct-write'] !== directWrite)) ||
+      (v.repository !== undefined && v.repository !== selected.repository) ||
+      (v['direct-write'] && !directWrite) ||
+      (directWrite && (v.baseline || v.snapshot))
+    )
+      throw new LocalError('Check project, repository, path and direct write consent.')
+    const source = (await local.repositories()).find((r) => r.alias === selected.repository)
+    if (!source || (v.path && (await realpath(v.path)) !== source.path) || (directWrite && !source.directWrite))
+      throw new LocalError('Path or checkout permission does not match sources.json.')
+    if (directWrite && !(await isolationAvailable())) throw new LocalError('Direct write requires OS isolation.')
+    repositories.push({
+      projectId: project.projectId,
+      bindingId: project.bindingId,
+      source: { ...source, directWrite, baseline: v.baseline, snapshot: v.snapshot },
+    })
+  }
+  const grant: Grant = {
+    agentId: selected.agentId,
+    botId: selected.botId,
+    profile: selected.profile,
+    fingerprint: selected.fingerprint,
+    trustedHost: !!v['trusted-host'],
+    capabilities: { chat: true, work, background: review && work && !!selected.background },
+    projectScope: scoped ?? (exact ? { type: 'selected', projectIds: [exact.projectId] } : { type: 'none' }),
+    ...(work && selected.scopeId && { scopeId: selected.scopeId }),
+    ...(!repository && exact && { pinnedBinding: exact }),
+    repositories,
+  }
+  const projects = scoped ? requested : exact && project ? [project] : []
+  return { grant, projects, directWrite }
+}
+async function change(local: Local, args: string[], allow: boolean) {
+  const v = approvalOptions(args)
+  const interactive = v.agent === undefined && v.bot === undefined && v.profile === undefined
+  using input = interactive ? createInterface({ input: process.stdin, output: process.stderr }) : undefined
+  const answers = input?.[Symbol.asyncIterator]()
+  async function prompt(question: string) {
+    process.stderr.write(question)
+    const line = await answers?.next()
+    if (!line || line.done) throw new LocalError('Input required.')
+    return line.value.trim()
+  }
   let name = v.agent
   const assignments = await select(local, await lastReport(local))
-  const interactive = !name && !v.bot && !v.profile
   if (interactive) {
     if (!assignments.length) throw new LocalError('No assigned Agents. Attach one in Web and check status.')
-    print(assignments)
-    name = await ask('Select Agent by name or number: ')
+    if (allow && assignments.length === 1) name = assignments[0]!.agentId
+    else {
+      for (const a of assignments)
+        console.error(
+          `${a.index}. Bot: ${JSON.stringify(a.botName ?? a.botId)}  Agent: ${JSON.stringify(a.name ?? a.agentId)}  ${a.profile}`,
+        )
+      name = await prompt('Select Agent by name or number: ')
+    }
   }
-  if (name && (v.bot || v.profile)) throw new LocalError('Choose either --agent or --bot with --profile.')
+  if (v.agent !== undefined && (v.bot !== undefined || v.profile !== undefined))
+    throw new LocalError('Choose either --agent or --bot with --profile.')
   const matches = assignments.filter((a) =>
     name
       ? a.name === name || String(a.index) === name || a.agentId === name
@@ -195,7 +300,9 @@ async function change(local: Local, args: string[], allow: boolean) {
     return print({ approved: false })
   }
   const selected = target!
-  const { metadata: current, provider } = await resolveProfile(selected, await local.options()).catch((error) => {
+  const session = await local.connected()
+  const previous = (await local.grants()).find((g) => g.botId === bot && g.profile === key)
+  const { provider } = await resolveProfile(selected, await local.options()).catch((error) => {
     if (error instanceof Error && error.message === 'PROFILE_CHANGED')
       throw new LocalError('Profile changed or unavailable. Rescan and confirm in Web.')
     throw error
@@ -205,48 +312,42 @@ async function change(local: Local, args: string[], allow: boolean) {
     throw new LocalError(
       'This provider can run a local authentication command. Review it and approve interactively or use --allow-provider-command.',
     )
-  const destination = provider ? ` via ${new URL(provider.settings.base_url).origin}` : ''
-  const directWrite = !!v['direct-write']
-  const alias = v.repository ?? (v.path ? selected.repository : undefined)
-  const projectId = v.project ?? (v.path ? selected.projectId : undefined)
-  if (projectId && projectId !== selected.projectId) throw new LocalError('Project does not match assignment.')
-  if (
-    !!alias !== !!v.path ||
-    (!v.path && (directWrite || v.baseline || v.snapshot)) ||
-    (v.path &&
-      (!projectId ||
-        alias !== selected.repository ||
-        selected.mode === 'scratch' ||
-        directWrite !== (selected.mode === 'checkout'))) ||
-    (directWrite && (v.baseline || v.snapshot))
-  )
-    throw new LocalError('Check project, repository, path and direct write consent.')
-  const path = v.path && (await realpath(v.path))
-  const repository = (await local.repositories()).find((r) => r.alias === alias && r.path === path)
-  if (directWrite && !(await isolationAvailable())) throw new LocalError('Direct write requires OS isolation.')
-  if (path && (!repository || (directWrite && !repository.directWrite)))
-    throw new LocalError('Path or checkout permission does not match sources.json.')
-  if (projectId && (!selected.bindingId || (!path && selected.mode !== 'scratch')))
-    throw new LocalError('Project requires an active binding and explicit repository path.')
-  if (
-    interactive &&
-    !/^y(es)?$/i.test(
-      await ask(
-        `Approve ${JSON.stringify(selected.name ?? selected.agentId)} for ${key}${destination}${command ? ' (allow local provider authentication command)' : ''}${path ? ` at ${path}` : ''}${directWrite ? ' (direct write)' : ''}? [y/N] `,
-      ),
-    )
-  )
-    return
-  await local.change(bot, key, {
+  const { grant, projects, directWrite } = await proposeGrant(local, selected, session.workspace, v, interactive)
+  const { work } = grant.capabilities
+  if (!work && !interactive && previous?.capabilities.work) {
+    if (!accountGrant(selected, [previous]))
+      throw new LocalError('Another account has project approval. Review with approve or deny it first.')
+    return print({ approved: true, agentId: selected.agentId, workApproved: selected.workApproved, unchanged: true })
+  }
+  if (interactive) {
+    const source = grant.repositories[0]?.source
+    const all = grant.projectScope.type === 'workspace'
+    const destination = provider ? ` via ${new URL(provider.settings.base_url).origin}` : ''
+    const names = projects.map((p) => p.projectKey).join(', ')
+    const lines = [
+      `Bot: ${JSON.stringify(selected.botName ?? selected.botId)}`,
+      `Agent: ${JSON.stringify(selected.name ?? selected.agentId)} (${key}, ${selected.engine}, ${selected.model})${destination}`,
+      `Workspace: ${session.workspace} at ${session.baseUrl}`,
+      `Projects: ${all ? 'all current and future projects' + (names ? ` (${names})` : '') : names || 'none (account only)'}`,
+      `Environment: ${work ? selected.mode : 'chat only'}${source ? ` ${source.alias} at ${JSON.stringify(source.path)}` : ''}${directWrite ? ' (direct write)' : ''}`,
+      `Background: ${grant.capabilities.background ? `yes (${selected.dailyRuns ?? 'unlimited'} runs/day)` : 'no'}`,
+    ]
+    if (grant.trustedHost) lines.push('Warning: allow work on the trusted host without OS isolation.')
+    if (command) lines.push('Warning: allow a local provider authentication command.')
+    if (previous) lines.push('Warning: this replaces the previous local approval and may expand access.')
+    if (all) lines.push('Warning: new workspace projects will be included automatically. No repository access.')
+    console.error(lines.join('\n'))
+    if (directWrite && !v['direct-write']) {
+      if ((await prompt('Type write to approve direct writes: ')) !== 'write') return
+    } else if (!/^y(es)?$/i.test(await prompt('Approve? [y/N] '))) return
+  }
+  await local.change(bot, key, { grant, previous, session })
+  print({
+    approved: true,
     agentId: selected.agentId,
-    botId: bot,
-    profile: key,
-    fingerprint: current.fingerprint,
-    trustedHost: !!v['trusted-host'],
-    ...(projectId && { projectId, bindingId: selected.bindingId!, mode: selected.mode }),
-    ...(repository && { source: { ...repository, directWrite, baseline: v.baseline, snapshot: v.snapshot } }),
+    projectId: projects.length === 1 ? projects[0]?.projectId : undefined,
+    directWrite,
   })
-  print({ approved: true, agentId: selected.agentId, projectId, directWrite })
 }
 async function main() {
   const [cmd, ...args] = process.argv.slice(2)
@@ -317,6 +418,7 @@ async function main() {
         ...(await assignmentStatus(local, last?.lastSeen, agents.length)),
         lastSeen: last?.lastSeen,
         approved: agents.some((a) => a.approved),
+        workApproved: agents.some((a) => a.workApproved),
         inventory: (await local.inventory()) ?? null,
         agents,
       })

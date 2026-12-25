@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { response, resume, wake } from '../../../../packages/operations/activity.ts'
 import { fail, type Context } from '../../core.ts'
-import { allowed } from './schedules.ts'
+import { pending } from './assignment/policy.ts'
+import { allowed, activityAccess } from './schedules.ts'
 
 type Wake = {
   id: string
@@ -88,6 +89,19 @@ async function live(c: Context, w: Wake) {
 async function deliver(c: Context, w: Wake) {
   const current = await live(c, w)
   if (!current?.ready) {
+    // A temporary stop may predate the first delivery. Never retry a revoked assignment.
+    if (
+      !current &&
+      w.source === 'issue.assigned' &&
+      (await activityAccess(c, w.bot_id, w.project_id, w.actor_id, w.id)) === 'paused' &&
+      (await c.db.query(`select 1 ${pending} and w.id=$1`, [w.id])).rowCount
+    ) {
+      await c.db.query(
+        `update activity_wakes set state='blocked',reason='ACTIVITY_DENIED',due_at=clock_timestamp()+interval '5 seconds' where id=$1`,
+        [w.id],
+      )
+      return
+    }
     await c.db.query(`update activity_wakes set state=$2,due_at=clock_timestamp()+interval '60 seconds' where id=$1`, [
       w.id,
       current ? 'blocked' : 'stale',

@@ -19,6 +19,7 @@ import { Notice, type Scope, tone, useGet, useText } from '../ui.tsx'
 import { BotForm } from './BotForm.tsx'
 import { roles, states, templates, useIdentityAction } from './identity.ts'
 import type { BotPanel, BotPanelProps } from './panel.ts'
+import { routingReasons } from './routingReasons.ts'
 import './bots.css'
 
 const overview: BotPanel = { id: 'overview', order: 1, label: ['概览', 'Overview'], Component: Overview }
@@ -345,20 +346,7 @@ function Readiness({ client, project, bot, go }: Props & { bot: Bot }) {
     client,
     `/bots/${bot.id}/route?${params}`,
   )
-  const fixes: Record<string, string> = {
-    AGENT_DISABLED: t('启用 Agent。', 'Enable an Agent.'),
-    CONNECTION_UNAVAILABLE: t('检查模型连接。', 'Check the model connection.'),
-    NO_BINDING: t('检查 Agent 的工作环境与项目授权。', 'Check the Agent environment and project access.'),
-    BINDING_UNAVAILABLE: t('核对项目和绑定范围。', 'Check the project and binding scope.'),
-    DEVICE_OFFLINE: t('重新连接 Runner。', 'Reconnect the Runner.'),
-    DEVICE_REFUSED: t('请在设备上核准绑定。', 'Approve the binding on the device.'),
-    ISOLATION_REQUIRED: t('检查设备隔离与信任等级。', 'Check device isolation and trust.'),
-    ENVIRONMENT_MISMATCH: t('核对引擎、模式和工具。', 'Check engine, mode and tools.'),
-    BUDGET_EXHAUSTED: t('核对每日预算。', 'Review the daily budget.'),
-    AT_CAPACITY: t('等待空闲槽位。', 'Wait for a free slot.'),
-    BOT_UNAVAILABLE: t('请先检查 Bot 状态。', 'Check the Bot state.'),
-    NO_CONFIGURATION: t('添加执行配置。', 'Add an execution configuration.'),
-  }
+  const fixes = routingReasons(t)
   const result = preview.error ? undefined : preview.data
   const reasons = new Set(result?.items.map((item) => item.reason))
   if (result && !result.items.length) reasons.add('NO_CONFIGURATION')

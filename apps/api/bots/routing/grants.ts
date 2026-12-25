@@ -1,11 +1,17 @@
 import { z } from 'zod'
-import { decision, withdrawal, type onboarding } from '../../../../packages/operations/onboarding.ts'
+import { decision, withdrawal, type onboarding, type ProjectScope } from '../../../../packages/operations/onboarding.ts'
 import { fail, type Context } from '../../core.ts'
 import { human } from './access.ts'
 
 export const requestFields = `r.id,r.bot_id as "botId",r.runner_id as "runnerId",r.profile,r.name,r.status,r.expires_at as "expiresAt",r.grants,r.required,r.scope-'fingerprint' as scope`
 
-type Selection = z.infer<typeof onboarding>
+// Approval covers the entire selection. Never present a shortened request.
+export const requestVisible = `not exists(
+  select from jsonb_array_elements_text(coalesce(r.scope->'projectScope'->'projectIds',
+    case when r.scope ? 'projectId' then jsonb_build_array(r.scope->'projectId') else '[]'::jsonb end)) requested(id)
+  where not exists(select from projects where id=requested.id::uuid))`
+
+type Selection = z.infer<typeof onboarding> & { projectScope: ProjectScope }
 export async function authorize(
   c: Context,
   botId: string,
@@ -14,12 +20,14 @@ export async function authorize(
   owned: boolean,
   generation: number,
 ) {
-  const required = ['device', 'account', ...(input.projectId ? ['project'] : [])]
+  const project = input.projectScope.type !== 'none'
+  const required = ['device', 'account', ...(project ? ['project'] : [])]
   const scope = {
     generation,
     fingerprint: input.fingerprint,
     background: !!input.background,
     dailyRuns: input.dailyRuns,
+    projectScope: input.projectScope,
     projectId: input.projectId,
     repository: input.repository,
     mode: input.mode,
@@ -30,22 +38,35 @@ export async function authorize(
   const params = [botId, input.runnerId, input.profile, c.actor.id, scope]
   const current = (
     await c.db.query(
-      `select ${requestFields} from onboarding_requests r where bot_id=$1 and runner_id=$2 and profile=$3 and actor_id=$4 and scope=$5 and status in ('pending','approved') and expires_at>clock_timestamp() order by created_at desc limit 1 for update`,
+      `select ${requestFields},r.project_approver_id from onboarding_requests r where bot_id=$1 and runner_id=$2 and profile=$3 and actor_id=$4 and scope=$5 and status in ('pending','approved') and expires_at>clock_timestamp() order by created_at desc limit 1 for update`,
       params,
     )
   ).rows[0]
   const grants: string[] = current?.grants ?? []
+  let approvedBy: string | null = current?.project_approver_id ?? null
   if (input.consent) {
     if (owned) grants.push('device', 'account')
-    if (input.projectId && c.admin) grants.push('project')
+    if (project && c.admin) {
+      grants.push('project')
+      approvedBy = c.actor.id
+    }
   }
   const approved = required.every((key) => grants.includes(key))
+  if (
+    approvedBy &&
+    !(
+      await c.db.query(`select from members where actor_id=$1 and role='admin' and type='human' and status='active'`, [
+        approvedBy,
+      ])
+    ).rowCount
+  )
+    fail(403, 'GRANT_DENIED')
   const values = [...params, name, required, [...new Set(grants)], approved ? 'used' : 'pending']
   const request = (
     await c.db.query(
-      `insert into onboarding_requests as r(bot_id,runner_id,profile,actor_id,scope,name,required,grants,status,id)
- values($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,uuidv7())) on conflict(workspace_id,id) do update set grants=excluded.grants,status=excluded.status returning ${requestFields}`,
-      [...values, current?.id],
+      `insert into onboarding_requests as r(bot_id,runner_id,profile,actor_id,scope,name,required,grants,status,id,project_approver_id)
+ values($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,uuidv7()),$11) on conflict(workspace_id,id) do update set grants=excluded.grants,status=excluded.status,project_approver_id=excluded.project_approver_id returning ${requestFields}`,
+      [...values, current?.id, approvedBy],
     )
   ).rows[0]
   await c.event(approved ? 'onboarding.authorized' : 'onboarding.requested', null, {
@@ -54,7 +75,7 @@ export async function authorize(
     requestId: request.id,
     grants: request.grants,
   })
-  return approved ? null : request
+  return approved ? { pending: false as const, approvedBy } : { pending: true as const, request }
 }
 
 export async function decide(c: Context) {
@@ -65,7 +86,7 @@ export async function decide(c: Context) {
   const request = (
     await c.db.query(
       `select ${requestFields}, d.owner_id=principal() owned from onboarding_requests r join routing_devices d on d.id=r.runner_id
- where r.id=$1 and r.runner_id=$2 and r.status='pending' and r.expires_at>now() and not d.revoked and d.generation=(r.scope->>'generation')::int for update of r`,
+ where r.id=$1 and r.runner_id=$2 and r.status='pending' and ${requestVisible} and r.expires_at>now() and not d.revoked and d.generation=(r.scope->>'generation')::int for update of r`,
       [id, runnerId],
     )
   ).rows[0]
@@ -77,11 +98,10 @@ export async function decide(c: Context) {
   const status =
     action === 'deny' ? 'denied' : request.required.every((k: string) => combined.includes(k)) ? 'approved' : 'pending'
   const result = (
-    await c.db.query(`update onboarding_requests r set grants=$2,status=$3 where id=$1 returning ${requestFields}`, [
-      id,
-      action === 'deny' ? [] : combined,
-      status,
-    ])
+    await c.db.query(
+      `update onboarding_requests r set grants=$2,status=$3,project_approver_id=case when $3='denied' then null when $4 then principal() else project_approver_id end where id=$1 returning ${requestFields}`,
+      [id, action === 'deny' ? [] : combined, status, selected.includes('project')],
+    )
   ).rows[0]
   await c.event('onboarding.' + action, null, { requestId: id, runnerId, botId: request.botId, grants: selected })
   return result
@@ -116,11 +136,16 @@ export async function withdraw(c: Context) {
     )
   if (revoke === 'background')
     await c.db.query(`update agent_placements set background=false,daily_runs=null where agent_id=$1`, [agentId])
-  if (revoke === 'project' || revoke === 'device')
+  if (revoke === 'project' || revoke === 'device') {
+    await c.db.query(
+      `update agent_placements set scope_id=gen_random_uuid(),workspace_scope_until=null,scope_requested_by=null,scope_approved_by=null where agent_id=$1`,
+      [agentId],
+    )
     await c.db.query(
       `update routing_bindings set state='revoked',generation=generation+1 where agent_id=$1 and state<>'revoked'`,
       [agentId],
     )
+  }
   const result = { botId: row.bot_id, runnerId, agentId, revoke }
   await c.event('agent.grant_withdrawn', null, result)
   return result

@@ -6,22 +6,22 @@ Use `koi-runner` from the package or `pnpm runner` from source. The standalone e
 
 1. In workspace settings, register a Runner and copy the connection command. Or run `koi-runner connect --url https://tracker.example.invalid` and paste that command at the hidden prompt. Only HTTPS and loopback HTTP origins are accepted. Prefer the hidden prompt to keep the one-time code out of shell history.
 2. Keep the terminal open. Interactive pairing sends heartbeats while you decide whether to switch to a user service. Press `n` to stay in the foreground or use `--foreground` to skip the prompt. Noninteractive pairing reports once and exits unless you specify `--foreground` or `--background`. Pairing does not authorize work.
-3. Attach an Agent in Web. In another terminal, run `koi-runner agents`. Check for `state: assigned` and find the correct Bot and profile in `agents[]`. Run `koi-runner approve` to select and confirm, or use `koi-runner approve --agent 1`. An unambiguous name works instead of the index. This grants account use for that Agent, not project work. Chat and explicit tests require isolation. Use `koi-runner deny --agent 1` to withdraw local approval.
+3. In Web, attach an Agent and choose chat, work items, or code. In another terminal run `koi-runner approve` **once**. If several Agents are listed, enter a number. Check the Bot, Agent, workspace, project keys, environment and background limit before confirming. Press Enter to decline. If the assignment has not arrived, wait for the next report and check `koi-runner agents` for `state: assigned`. Chat and explicit tests require isolation. Use `koi-runner deny --agent 1` to withdraw that Agent’s local approval.
 4. Check `koi-runner status` for the process, last contact and local pause. `doctor` checks isolation without inference. `scan` refreshes the local inventory. The daemon scans at startup, on remote request and every ten minutes. Inventory expires after seven days. The adapter checks the source again before execution.
 
 The state directory defaults to `~/.koi/runner`. Set `KOI_RUNNER_HOME` before pairing for a separate installation. Keep one workspace and device per directory. The directory must belong to you with mode `0700`. Private files require `0600`. Never copy device credentials between machines. Renewal starts within the last day of the credential lifetime. Stop the daemon before manual `renew`. A lost renewal response leaves a pending replacement that the next attempt checks. Rotate the pairing code in Web to pair the same device again. Approve its Agents again.
 
 ## Paired but offline
 
-The server marks a Runner offline after two minutes without a report. A `connect` process waiting at the service prompt in 1.1.4 can still be offline. Stop the old process and upgrade to 1.1.7. Run `koi-runner run` as the same user. Do not pair again. A slow startup scan sends a heartbeat without accepting work until local checks finish.
+The server marks a Runner offline after two minutes without a report. A `connect` process waiting at the service prompt in 1.1.4 can still be offline. Stop the old process and upgrade to 1.2.0. Run `koi-runner run` as the same user. Do not pair again. A slow startup scan sends a heartbeat without accepting work until local checks finish.
 
-`koi-runner agents` separates discovered tools (`inventory.profiles`) from assigned Agents (`agents`). The top-level `approved` means at least one listed Agent has a matching local grant. Check the specific `agents[].approved` value. Neither proves the Runner is online. `no_assignments` means no eligible assignment came back. Check the Bot is active and the Agent is attached. For `stopped`, `awaiting_report`, or `stale`, check the process and its last report first.
+`koi-runner agents` separates discovered tools (`inventory.profiles`) from assigned Agents (`agents`). The top-level `approved` means at least one listed Agent has a matching local grant. For the chosen Agent, `approved` means account access. Check `workApproved`, `approvedProjects` and `backgroundApproved` separately. Local approval does not prove the Runner is online or that the platform permits execution. `no_assignments` means no eligible assignment came back. Check the Bot is active and the Agent is attached. For `stopped`, `awaiting_report`, or `stale`, check the process and its last report first.
 
 ## Codex live test fails on macOS
 
 `ready` confirms discovery, not execution. Runner 1.1.7 allows the macOS system services that Codex needs to synchronize managed preferences and verify HTTPS certificates. A successful loopback HTTP request does not verify this TLS path. The explicit test accepts only `OK` or a JSON summary containing exactly `OK`. Normal chat and work still require JSON.
 
-1. Stop the old Runner. Install 1.1.7 and check `koi-runner --version`. Run `koi-runner run` in the same account with the same state directory.
+1. Stop the old Runner. Install 1.2.0 and check `koi-runner --version`. Run `koi-runner run` in the same account with the same state directory.
 2. In **Bot → Agent → Diagnostics**, check the Runner is online and the account is approved. A live test can incur charges. If authorized, click **Run test** once.
 3. If execution fails, check the foreground terminal. `ADAPTER_FAILED` means the tool failed to run or complete. `UNSAFE_RESULT` means the reply failed validation. `PROFILE_CHANGED` or `LOGIN_REQUIRED` means you need to recheck the selected account. Report only the error code and versions, never credentials or raw process output.
 
@@ -110,9 +110,18 @@ Alternatively, create `sources.json` in the private state directory. Set mode `0
 
 The Runner reports aliases, never local paths. Registration grants no execution. `directWrite` advertises checkout capability only if the isolation probe succeeds. `directories` optionally replaces the executable search path with an array of absolute directories. `extra` accepts local profiles as defined by `localSource` in [discovery.ts](discovery.ts). Use an environment variable name in `keyEnv`, never a secret value. A service does not inherit your shell's login environment.
 
-After mapping in Web, choose one local approval for that assignment. A new approval replaces the old one.
+## Approve the requested scope
 
-- Scratch work requires `koi-runner approve --agent 1 --project PROJECT_ID`.
+Runner 1.2.0 combines the requested permissions in one interactive `koi-runner approve`. No project ID or path is needed. A new confirmation replaces the previous local grant. Declining leaves it unchanged. If Web replaces the project scope, the old local grant cannot authorize the replacement.
+
+- **Chat only:** no work items or repository. With a current project, the wizard instead defaults to **Work items** for that project alone.
+- **Work items:** select one or more projects, or explicitly include all current and future projects in this workspace. The latter covers isolated scratch only. New eligible projects use the original 30-day deadline, not a fresh 30 days. Project exclusions still apply.
+- **Code:** one project and one registered alias. Check the resolved local path. Worktree is the default. Direct checkout also needs Web consent, local `directWrite`, OS isolation and typing `write` at the interactive prompt.
+- **Background:** off by default. Review the daily limit separately. Old grants keep only their exact bindings, never expand to new projects and require fresh interactive consent for background work. Upgrade the server and Runner together; keep the paired state directory.
+
+For scripts, `koi-runner approve --agent 1` grants account access only and does not erase matching project access. The following explicit forms pin one binding, **not** the whole requested scope, and do not grant background access:
+
+- Scratch: `koi-runner approve --agent 1 --project PROJECT_ID`.
 - Worktrees require `koi-runner approve --agent 1 --path /srv/approved/demo`. The default baseline is `HEAD`. Supply `--baseline REF` or repeat `--snapshot RELATIVE_FILE` to include specific local files.
 - Direct writing requires both Web consent and `koi-runner approve --agent 1 --path /srv/approved/direct --direct-write`. Use a clean Git checkout or empty directory. Review changes in the original directory.
 
@@ -130,8 +139,8 @@ On an isolated Runner, approval enables sync of published directives to `WORKSPA
 
 Assignment alone does not start a run. A passed live test and `agents[].approved` indicate account access, not project approval. To run a non-code issue once:
 
-1. Select the issue’s project. In Bot → Agent, expand the Agent, choose Environment & repository → Isolated scratch and save. This replaces any previous project mapping.
-2. On the Runner, wait for `koi-runner agents` to show the matching `projectId`. Run `koi-runner approve --project PROJECT_ID`, select the matching Agent and confirm. Refresh Web and check **Work items** is ready.
+1. If the issue’s project is not covered yet, expand the Agent in Web, choose Work items and select the intended projects. Saving replaces any previous project mapping.
+2. If local approval is still needed, wait for the updated assignment, run `koi-runner approve` and check the project keys. Keep background off for a manual run. Refresh Web and check **Work items** is ready for this project.
 3. As a human administrator, enter the assigned issue key and choose **Run once**. For a pending assignment the prompt also requests permission for the Bot to accept it on pickup. Charges may apply. Check **Delivery** for the run and submission. A queued request is not a running task. If the issue changes before pickup, review the new version before authorizing again.
 
 This does not turn on background execution. In workspace settings → Runner, the device owner may withdraw one Agent’s account, project, device or unattended access. Re-enroll after account replacement. On a replacement machine, pair a new device, sign in and approve its own sources, attach a new Agent, and verify it before changing the default and draining the previous Agent. Never transfer local authorization files.

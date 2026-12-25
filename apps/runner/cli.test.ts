@@ -123,12 +123,13 @@ if grep -q 'chat-fixture'; then printf '{"summary":"reply"}';else echo saved > a
     fields: {},
     ready: true,
   }
+  const scopeId = randomUUID()
   const original = randomUUID()
   let credential = original,
     paired = false,
     deliver = false,
     revoked = false,
-    leased = false,
+    leaseAttempts = 0,
     rotations = 0
   const results: string[] = [],
     approvals: boolean[] = [],
@@ -164,6 +165,11 @@ if grep -q 'chat-fixture'; then printf '{"summary":"reply"}';else echo saved > a
         })
       const assignment = {
         name: 'Local',
+        botName: 'Orion',
+        background: true,
+        projectScope: { type: 'selected', projectIds: [projectId] },
+        scopeId,
+        bindings: [{ bindingId, projectId, projectKey: 'TEST' }],
         botId,
         agentId,
         projectId,
@@ -175,7 +181,7 @@ if grep -q 'chat-fixture'; then printf '{"summary":"reply"}';else echo saved > a
         mode: 'scratch',
       }
       const approved = body.approvedAgents?.includes(agentId) && body.approved?.includes(bindingId) && body.accepting
-      approvals.push(!!approved)
+      if (body.profiles) approvals.push(!!approved && body.backgroundAgents?.length === 0)
       if (body.chatResult) results.push(body.chatResult.text ?? body.chatResult.error)
       if (approved && !deliver) {
         deliver = true
@@ -195,8 +201,9 @@ if grep -q 'chat-fixture'; then printf '{"summary":"reply"}';else echo saved > a
         scanRequested: false,
       })
     }
-    if (path === 'lease' && body.bindingId === bindingId && !leased) {
-      leased = true
+    if (path === 'lease' && body.bindingId === bindingId && leaseAttempts < 3) {
+      // Neither a background lease nor one missing its intent may reach a scripted foreground-only grant.
+      leaseAttempts++
       return send({
         job: {
           token,
@@ -206,6 +213,7 @@ if grep -q 'chat-fixture'; then printf '{"summary":"reply"}';else echo saved > a
           run: {
             ...run,
             data: {
+              background: leaseAttempts === 1 ? true : leaseAttempts === 2 ? undefined : false,
               agentId,
               runnerId: device,
               bindingId,
@@ -256,7 +264,9 @@ if grep -q 'chat-fixture'; then printf '{"summary":"reply"}';else echo saved > a
     expect((await cli(['run'])).code).not.toBe(0)
     expect((await cli(['approve', '--agent', 'Local', '--project', projectId, '--trusted-host'])).code).toBe(0)
     await vi.waitFor(() => expect(results).toEqual([isolated ? 'reply' : 'denied']), { timeout: 10000 })
-    await vi.waitFor(() => expect(actions).toContain('finish-succeeded-work'), { timeout: 5000 })
+    await vi.waitFor(() => expect(actions).toContain('finish-succeeded-work'), { timeout: 10000 })
+    expect(leaseAttempts).toBe(3)
+    expect(approvals).toContain(true)
     expect(actions).toEqual(['heartbeat', 'checkpoint', 'heartbeat', 'submit', 'finish-succeeded-work'])
     expect((await cli(['deny', '--agent', '1'])).code).toBe(0)
     await vi.waitFor(() => expect(approvals.at(-1)).toBe(false), { timeout: 5000 })
@@ -277,6 +287,271 @@ if grep -q 'chat-fixture'; then printf '{"summary":"reply"}';else echo saved > a
     server.close()
   }
 }, 35000)
+
+async function scopeFixture() {
+  await writeFile(join(bin, 'codex'), '#!/bin/sh\n[ "$1" = --version ] && echo 1.2.3\n', { mode: 0o700 })
+  const [p] = JSON.parse((await cli(['scan'])).out).profiles
+  const workspace = randomUUID()
+  const save = (file: string, value: unknown) => writeFile(join(state, file), JSON.stringify(value), { mode: 0o600 })
+  await save('session.json', {
+    baseUrl: 'https://koi.invalid',
+    workspace,
+    deviceId: randomUUID(),
+    credential: randomUUID(),
+    validUntil: new Date(Date.now() + 86400000).toISOString(),
+  })
+  const project = (projectKey: string) => ({ projectId: randomUUID(), bindingId: randomUUID(), projectKey })
+  const first = project('ORB'),
+    second = project('MOON')
+  const target = {
+    name: 'Local',
+    botName: 'Orion',
+    agentId: randomUUID(),
+    botId: randomUUID(),
+    profile: p.key,
+    fingerprint: p.fingerprint,
+    engine: 'codex',
+    model: 'local',
+    mode: 'scratch',
+    background: true,
+    dailyRuns: 20,
+    scopeId: randomUUID(),
+    projectScope: { type: 'selected', projectIds: [first.projectId, second.projectId] },
+    bindings: [first, second],
+    projectId: first.projectId,
+    bindingId: first.bindingId,
+  }
+  const assign = (...assignments: unknown[]) =>
+    save('last.json', {
+      paused: false,
+      isolated: true,
+      lastSeen: new Date().toISOString(),
+      assignments,
+    })
+  await assign(target)
+  const agent = async () => JSON.parse((await cli(['agents'])).out).agents[0]
+  return { target, assign, agent, workspace, first, second, save }
+}
+
+it('AC-RUN-02/07/09 compares scoped work with account approval and requires consent for a new epoch', async () => {
+  const { target, assign, agent, workspace, first, second } = await scopeFixture()
+  const accountOnly = ['approve', '--agent', 'Local']
+  expect((await cli(accountOnly)).code).toBe(0)
+  expect(await agent()).toMatchObject({ approved: true, workApproved: false, backgroundApproved: false })
+  const declined = await cli(['approve'], 'n\n')
+  for (const label of [
+    'Orion',
+    'Local',
+    workspace,
+    'ORB',
+    'MOON',
+    'scratch',
+    'Background: yes',
+    '20',
+    'Approve? [y/N]',
+  ])
+    expect(declined.out).toContain(label)
+  expect(declined.out).not.toContain('Select Agent')
+  expect((await agent()).workApproved).toBe(false)
+  await assign(target, { ...target, name: 'Other', botId: randomUUID(), agentId: randomUUID() })
+  const approved = await cli(['approve'], '1\ny\n')
+  expect(approved.code, approved.out).toBe(0)
+  expect(approved.out).toContain('Select Agent by name or number: ')
+  await assign(target)
+  expect((await cli(accountOnly)).code).toBe(0)
+  expect(await agent()).toMatchObject({
+    workApproved: true,
+    backgroundApproved: true,
+    approvedProjects: [first, second],
+  })
+  await assign({ ...target, bindings: [first], projectScope: { type: 'selected', projectIds: [first.projectId] } })
+  expect((await agent()).approvedProjects).toEqual([first])
+  await assign({
+    ...target,
+    projectScope: { type: 'selected', projectIds: [...target.projectScope.projectIds, randomUUID()] },
+  })
+  expect((await agent()).workApproved).toBe(false)
+  await assign({ ...target, scopeId: randomUUID() })
+  expect(await agent()).toMatchObject({
+    approved: true,
+    workApproved: false,
+    backgroundApproved: false,
+    approvedProjects: [],
+  })
+  expect((await cli(accountOnly)).code).toBe(0)
+  expect((await agent()).workApproved).toBe(false)
+  const all = {
+    ...target,
+    scopeId: randomUUID(),
+    projectScope: { type: 'workspace', workspaceId: workspace },
+    bindings: [first],
+  }
+  await assign(all)
+  const expanded = await cli(['approve'], 'yes\n')
+  expect(expanded.out).toContain('all current and future projects')
+  expect(expanded.out).toContain('Warning:')
+  await assign({ ...all, bindings: [first, second] })
+  expect((await agent()).approvedProjects).toEqual([first, second])
+  await assign({ ...all, projectScope: { type: 'workspace', workspaceId: randomUUID() } })
+  expect((await agent()).workApproved).toBe(false)
+  expect((await cli(['approve'], 'y\n')).code).not.toBe(0)
+}, 20000)
+
+it('AC-RUN-02/15 never combines exact, legacy and scoped permissions or extends them to another binding', async () => {
+  const { target, assign, agent, first, second, save } = await scopeFixture()
+  const { botId, agentId, profile, fingerprint, mode } = target
+  await save('grants.json', [
+    {
+      botId,
+      agentId,
+      profile,
+      fingerprint,
+      mode,
+      trustedHost: true,
+      projectId: first.projectId,
+      bindingId: first.bindingId,
+    },
+  ])
+  expect(await agent()).toMatchObject({ approved: true, workApproved: false, backgroundApproved: false })
+  const migrated = {
+    ...target,
+    scopeId: null,
+    bindings: [first],
+    projectScope: { type: 'selected', projectIds: [first.projectId] },
+  }
+  await assign(migrated)
+  expect((await cli(['approve', '--agent', 'Local'])).code).toBe(0)
+  expect(await agent()).toMatchObject({ approvedProjects: [first], backgroundApproved: false })
+  const prompted = await cli(['approve'], 'y\n')
+  expect(prompted.out).toContain('Background: yes')
+  expect(await agent()).toMatchObject({ approvedProjects: [first], backgroundApproved: true })
+  await assign({ ...migrated, background: false })
+  expect(await agent()).toMatchObject({ approvedProjects: [first], backgroundApproved: false })
+  const replacement = { ...first, bindingId: randomUUID() }
+  await assign({ ...migrated, bindings: [replacement], bindingId: replacement.bindingId })
+  expect(await agent()).toMatchObject({ workApproved: false, backgroundApproved: false })
+  await assign(target)
+  const exact = ['approve', '--agent', '1', '--project', second.projectId]
+  expect((await cli(exact)).code).toBe(0)
+  expect(await agent()).toMatchObject({ approvedProjects: [second], backgroundApproved: false })
+  await assign({ ...target, bindings: [first, { ...second, bindingId: randomUUID() }] })
+  expect((await agent()).workApproved).toBe(false)
+  await assign({ ...target, bindings: [first, { ...second, bindingId: first.bindingId }] })
+  expect((await agent()).workApproved).toBe(false)
+  expect((await cli(['approve'], 'y\n')).code).not.toBe(0)
+  await assign({ ...target, mode: 'worktree', repository: 'demo' })
+  expect((await cli(['approve'], 'y\n')).code).not.toBe(0)
+}, 15000)
+
+it('AC-RUN-15 resolves the registered path on review and never extends a repository pin to workspace access', async () => {
+  const { target, assign, agent, first, save, workspace } = await scopeFixture()
+  const path = join(home, 'local source')
+  await mkdir(path)
+  await save('sources.json', { directories: [bin], repositories: [{ alias: 'demo', path }] })
+  const repo = {
+    ...target,
+    mode: 'worktree',
+    repository: 'demo',
+    projectScope: { type: 'selected', projectIds: [first.projectId] },
+    bindings: [first],
+  }
+  await assign(repo)
+  const reviewed = await cli(['approve'], 'y\n')
+  expect(reviewed.code, reviewed.out).toBe(0)
+  expect(reviewed.out).toContain(`worktree demo at "${path}"`)
+  expect((await cli(['agents'])).out).not.toContain(path)
+  expect(await agent()).toMatchObject({ approvedProjects: [first], backgroundApproved: true })
+  const [grant] = JSON.parse(await readFile(join(state, 'grants.json'), 'utf8'))
+  expect(grant).toMatchObject({
+    capabilities: { chat: true, work: true, background: true },
+    projectScope: repo.projectScope,
+    scopeId: target.scopeId,
+    repositories: [{ projectId: first.projectId, bindingId: first.bindingId, source: { path, alias: 'demo' } }],
+  })
+  await assign({
+    ...repo,
+    mode: 'scratch',
+    repository: null,
+    projectScope: { type: 'workspace', workspaceId: workspace },
+  })
+  expect((await agent()).workApproved).toBe(false)
+  await assign(repo)
+  await save('grants.json', [{ ...grant, projectScope: { type: 'workspace', workspaceId: workspace } }])
+  expect((await cli(['agents'])).code).not.toBe(0)
+  const { botId, agentId, profile, fingerprint, mode, projectId, bindingId } = repo
+  await save('grants.json', [
+    {
+      botId,
+      agentId,
+      profile,
+      fingerprint,
+      mode,
+      projectId,
+      bindingId,
+      trustedHost: true,
+      source: grant.repositories[0].source,
+    },
+  ])
+  await assign({ ...repo, scopeId: null })
+  expect(await agent()).toMatchObject({ approvedProjects: [first], backgroundApproved: false })
+  await save('sources.json', { directories: [bin], repositories: [{ alias: 'demo', path: bin }] })
+  expect(await agent()).toMatchObject({ approved: true, workApproved: false })
+}, 15000)
+
+it('AC-RUN-09/17 reports all bindings, polls only approved pending IDs and rechecks the heartbeat epoch', async () => {
+  const { target, workspace, first, second, save, agent } = await scopeFixture()
+  const deviceId = randomUUID(),
+    changed = { ...target, scopeId: randomUUID() }
+  const leases: string[] = []
+  const reports: { approved: string[]; backgroundAgents: string[] }[] = []
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString())
+    if (req.url?.endsWith('/lease')) {
+      leases.push(body.bindingId)
+      return res.end(JSON.stringify({ job: null }))
+    }
+    if (body.profiles?.length) reports.push({ approved: body.approved, backgroundAgents: body.backgroundAgents })
+    const pendingBindings =
+      reports.length === 2 ? [] : reports.length === 3 ? [randomUUID(), second.bindingId] : [first.bindingId]
+    res.end(
+      JSON.stringify({
+        runnerId: deviceId,
+        assignments: [reports.length >= 4 ? changed : target],
+        paused: false,
+        scanRequested: false,
+        pendingBindings,
+      }),
+    )
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw Error('Missing fixture')
+    await save('session.json', {
+      baseUrl: `http://127.0.0.1:${address.port}`,
+      deviceId,
+      workspace,
+      credential: randomUUID(),
+      validUntil: new Date(Date.now() + 2 * 86400000).toISOString(),
+    })
+    expect((await cli(['approve', '--trusted-host'], 'y\n')).code).toBe(0)
+    const session = cli(['run'])
+    await vi.waitFor(() => expect(reports.length).toBeGreaterThanOrEqual(5), { timeout: 18000 })
+    expect((await cli(['stop'])).code).toBe(0)
+    expect((await session).code).toBe(0)
+    const expected = { approved: [first.bindingId, second.bindingId], backgroundAgents: [target.agentId] }
+    expect(reports.slice(1, 4)).toEqual([expected, expected, expected])
+    expect(reports[4]).toEqual({ approved: [], backgroundAgents: [] })
+    expect(leases).toEqual([second.bindingId])
+    expect(await agent()).toMatchObject({ approved: true, workApproved: false })
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+}, 25000)
 
 it('AC-RUN-15 refuses a substituted directory, stops advertising a replaced source and honors foreground stop', async () => {
   const repo = join(home, 'approved'),
@@ -300,6 +575,8 @@ it('AC-RUN-15 refuses a substituted directory, stops advertising a replaced sour
     for await (const chunk of req) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString())
     if (req.url?.endsWith('/lease')) return res.end(JSON.stringify({ job: null }))
+    if (!body.profiles?.length)
+      return res.end(JSON.stringify({ runnerId: device, assignments: [], paused: false, scanRequested: false }))
     approved.push(body.approved?.includes(bindingId) ?? false)
     const assignment = {
       name: 'Local',
@@ -333,7 +610,10 @@ it('AC-RUN-15 refuses a substituted directory, stops advertising a replaced sour
       { mode: 0o600 },
     )
     const session = cli(['run'])
-    await vi.waitFor(() => expect(approved).toContain(false), { timeout: 5000 })
+    await vi.waitFor(async () => expect(JSON.parse((await cli(['agents'])).out).agents).toHaveLength(1), {
+      timeout: 8000,
+    })
+    expect(approved).toContain(false)
     const command = ['approve', '--agent', '1', '--trusted-host', '--path']
     expect((await cli([...command, other])).code).not.toBe(0)
     expect((await cli([...command, repo, '--direct-write'])).code).not.toBe(0)
@@ -555,7 +835,7 @@ it('AC-RUN-03/06/07 keeps reporting and receiving assignments while the service 
             },
           ]
         : []
-    reports.push(body.approvedAgents.includes(agentId))
+    if (p) reports.push(body.approvedAgents.includes(agentId))
     res.end(JSON.stringify({ runnerId: device, assignments, paused: false, scanRequested: false }))
   })
   server.listen(0, '127.0.0.1')
@@ -597,11 +877,14 @@ it('AC-RUN-03/06/07 keeps reporting and receiving assignments while the service 
     expect(JSON.parse((await cli(['status'])).out)).toMatchObject({ running: true, paired: true })
     const initial = JSON.parse((await cli(['agents'])).out)
     expect(initial).toMatchObject({ agents: [], approved: false, state: 'no_assignments' })
-    await vi.waitFor(() => expect(reports.length).toBeGreaterThan(1), { timeout: 5000 })
-    expect(JSON.parse((await cli(['agents'])).out)).toMatchObject({
-      approved: false,
-      agents: [{ agentId, approved: false }],
-    })
+    await vi.waitFor(
+      async () =>
+        expect(JSON.parse((await cli(['agents'])).out)).toMatchObject({
+          approved: false,
+          agents: [{ agentId, approved: false }],
+        }),
+      { timeout: 8000 },
+    )
     expect(reports.every((x) => !x)).toBe(true)
     child.stdin.write('n\n')
     await vi.waitFor(() => expect(output).toContain('Staying in the foreground'))

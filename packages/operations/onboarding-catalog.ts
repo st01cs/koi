@@ -116,7 +116,7 @@ export function mcpOnboarding(op: Operation): Operation | [] {
       description:
         'Change default, name or lifecycle without granting new project access / 管理默认项、名称和状态，不新增项目授权',
       input: op.input
-        .omit({ directWrite: true, repository: true, projectId: true, mode: true })
+        .omit({ directWrite: true, repository: true, projectId: true, projectScope: true, mode: true })
         .extend({ action: agentAction.shape.action.exclude(['map']) }),
     }
   return op

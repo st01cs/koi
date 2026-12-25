@@ -23,7 +23,21 @@ export type Profile = z.infer<typeof profile>
 export const runnerLink = z.strictObject({ runnerId: z.uuid() })
 const minutes = z.int().positive().max(525600).optional()
 export const linkAction = z.strictObject({ action: z.enum(['pause', 'resume', 'detach', 'cancel', 'stop']), minutes })
+export const projectScope = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('none') }),
+  z.strictObject({
+    type: z.literal('selected'),
+    projectIds: z
+      .array(z.uuid())
+      .min(1)
+      .max(100)
+      .refine((ids) => new Set(ids).size === ids.length),
+  }),
+  z.strictObject({ type: z.literal('workspace'), workspaceId: z.uuid() }),
+])
+export type ProjectScope = z.infer<typeof projectScope>
 const mapping = {
+  projectScope: projectScope.optional(),
   projectId: z.uuid().optional(),
   repository: key.optional(),
   mode: z.enum(['scratch', 'worktree', 'checkout']).optional(),

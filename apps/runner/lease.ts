@@ -23,6 +23,7 @@ export const lease = z.object({
         data: z.object({
           runnerId: z.uuid(),
           bindingId: z.uuid(),
+          background: z.boolean().optional(),
           scope: z.literal('write'),
           primaryId: z.never().optional(),
           agentId: z.uuid().optional(),

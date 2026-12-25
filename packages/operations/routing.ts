@@ -81,6 +81,7 @@ export const report = z.strictObject({
     .max(200)
     .optional(),
   approvedAgents: z.array(id).max(200).optional(),
+  backgroundAgents: z.array(id).max(200).optional(),
   profiles: z.array(profile).max(100).optional(),
   scannedAt: z.iso.datetime().optional(),
   paused: z.boolean().optional(),
@@ -88,7 +89,7 @@ export const report = z.strictObject({
   runnerVersion: name.optional(),
   tools: list,
   modes: z.array(mode).max(3),
-  approved: z.array(id).max(200),
+  approved: z.array(id).max(10000),
   slots,
   os: symbol,
   arch: symbol,

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { deviceRegistration, deviceChange, pair, report } from '../../../../packages/operations/routing.ts'
 import { fail, type Register, type Context } from '../../core.ts'
 
+import { bindingAllowed } from './scope.ts'
 import { human, pauseUntil } from './access.ts'
 import { devices, assignments } from './inventory.ts'
 import { finishDraining } from './lifecycle.ts'
@@ -58,6 +59,7 @@ export async function device(
       environment.profiles = []
       environment.repositories = []
       environment.approvedAgents = []
+      environment.backgroundAgents = []
       environment.approved = []
       environment.accepting = false
     }
@@ -75,7 +77,21 @@ export async function device(
   if (!row) fail(403, 'DEVICE_DENIED')
   const chat = await reportChat(db, id, chatResult)
   await finishDraining(db, id)
+  // Avoid polling one idle project per heartbeat. This hint never replaces lease authorization.
+  const pendingBindings: string[] = []
+  if (environment.accepting && !row.paused && environment.approved.length) {
+    const pending = await db.query<{ id: string }>(
+      `select distinct b.id from routing_bindings b join bot_dispatches j on j.binding_id=b.id
+       join routing_devices d on d.id=b.runner_id join agent_placements p on p.agent_id=b.agent_id and p.bot_id=b.bot_id
+       where b.runner_id=$1 and ${bindingAllowed} and b.id=any($2::uuid[]) and b.state='active' and b.valid_until>now()
+         and j.binding_generation=b.generation and j.expires_at>now()
+         and (j.assignment_wake_id is null or exists(select from activity_wakes w where w.id=j.assignment_wake_id and w.state='ready'))`,
+      [id, environment.approved],
+    )
+    for (const binding of pending.rows) pendingBindings.push(binding.id)
+  }
   return {
+    pendingBindings,
     runnerId: id,
     ...row,
     accepting: environment.accepting && !row.paused,

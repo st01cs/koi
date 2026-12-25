@@ -4,26 +4,31 @@ import { type Context, fail, project, readiness } from '../../core.ts'
 import { day, defer, inside, next } from './calendar.ts'
 
 // The invoker's project RLS still applies. These additional checks only narrow it.
-export async function allowed(
+export async function allowed(...args: Parameters<typeof activityAccess>) {
+  return (await activityAccess(...args)) === 'allowed'
+}
+export async function activityAccess(
   c: Context,
   botId: string,
   projectId: string | null,
   source: string,
   activityId?: string,
 ) {
-  return !!(
+  const access = (
     await c.db.query(
-      `select from bots b join members m using (workspace_id,actor_id)
-    join members a on a.actor_id=$3 and a.status='active' and a.role in ('member','admin')
-    where b.actor_id=$1 and b.state='active' and b.kind='ordinary' and m.status='active' and m.role='member'
-      and ($2::uuid is null or exists(select from projects where id=$2))
-      and not exists(select from project_roles where project_id=$2 and actor_id in ($1,$3,principal()) and role='none')
+      `select b.state='active'
       and not exists(select from au_controls where paused and (project_id is null or project_id=$2))
       and not exists(select from delivery_stops where stopped and (scope='workspace' or (scope='project' and target_id=$2)
-        or (scope='bot' and target_id in ($1,$3)) or (scope='activity' and target_id=$4)))`,
+        or (scope='bot' and target_id in ($1,$3)) or (scope='activity' and target_id=$4))) as enabled
+    from bots b join members m using (workspace_id,actor_id)
+    join members a on a.actor_id=$3 and a.status='active' and a.role in ('member','admin')
+    where b.actor_id=$1 and b.kind='ordinary' and m.status='active' and m.role='member'
+      and ($2::uuid is null or exists(select from projects where id=$2))
+      and not exists(select from project_roles where project_id=$2 and actor_id in ($1,$3,principal()) and role='none')`,
       [botId, projectId, source, activityId],
     )
-  ).rowCount
+  ).rows[0]
+  return !access ? 'denied' : access.enabled ? 'allowed' : 'paused'
 }
 
 type Job = {

@@ -28,7 +28,7 @@ import { chromium } from 'playwright'
 const root = resolve(import.meta.dirname, '../../..')
 const [mode, ...features] = process.argv.slice(2)
 const recipes = {
-  runner: ['runner-flow.ts'],
+  runner: ['runner-flow.ts', 'auto-assignment.ts'],
   board: [],
   jira: ['browser.ts', 'scenarios.ts', 'migration-behavior.ts'],
   delivery: ['entries.ts'],
@@ -37,7 +37,10 @@ const recipes = {
   recovery: [],
   bot: ['bot-automation.ts', 'bot-flow.ts', 'bot-jira.ts', 'bot-browser.ts'],
 }
+const autoImages = ['auto-policy', 'auto-waiting', 'auto-progress', 'auto-result', 'auto-review']
 const runnerImages = [
+  'runner-selected-scope',
+  'runner-workspace-scope',
   'runner-select',
   'runner-profiles',
   'runner-confirm',
@@ -103,7 +106,7 @@ if (mode === 'audit') {
   for (const r of events('command')) assert.equal(r.exit, 0, r.command)
   const images = [
     ...botImages,
-    ...(hasRunner ? runnerImages : []),
+    ...(hasRunner ? [...runnerImages, ...autoImages] : []),
     'board-before',
     'board-after',
     'board-reopened',
@@ -137,7 +140,10 @@ if (mode === 'audit') {
       snapshot.erased === 1 &&
       restart.restart,
   )
-  if (hasRunner) checkRunner(stdout('runner-runner-flow.ts'))
+  if (hasRunner) {
+    checkRunner(stdout('runner-runner-flow.ts'))
+    checkAssignment(stdout('runner-auto-assignment.ts'))
+  }
   const flow = stdout('bot-bot-flow.ts')
   for (let i = 1; i <= 8; i++) assert(flow.includes('B' + i), 'Missing Bot slice ' + i)
   const pending = summary('bot-bot-flow.ts')
@@ -624,11 +630,24 @@ async function upgrade() {
     await verifyPreview(after, 'refreshed')
   })
 }
+function checkAssignment(output) {
+  const r = JSON.parse(output.trim().split('\n').at(-1))
+  assert(r.synthetic && r.release === false && r.background && r.includePending)
+  assert(r.agentId && r.botId && r.runnerId && r.projectId && r.wakeId && r.runId)
+  assert.equal(r.assignmentMode, 'execute')
+  assert.equal(r.level, 2)
+  assert.equal(r.waitingReason, 'BACKGROUND_DENIED')
+  assert.deepEqual(r.workflow, ['To Do', 'In Progress', 'In Review', 'In Review'])
+  assert.deepEqual([r.before, r.after, r.acceptOnly], ['pending', 'accepted', 'accepted'])
+  assert.deepEqual([r.runs, r.submissions, r.notifyRuns, r.acceptOnlyRuns], [1, 1, 0, 0])
+  assert.deepEqual(r.manualPosts, { accept: 0, dispatch: 0 })
+}
 function checkRunner(output) {
   const result = JSON.parse(output.trim().split('\n').at(-1))
   assert.deepEqual(result.entries, ['Web', 'REST', 'CLI', 'MCP stdio'])
   assert(result.synthetic && result.agentId && result.paused && result.detached && result.release === false)
   assert(result.mobile && result.localApproval && result.restored)
+  assert.deepEqual(result.scopedProjects, { selected: 2, expanded: 3, revoked: 0 })
   assert.equal(result.before, 'LOCAL_APPROVAL_REQUIRED')
   assert.equal(result.rejected, 'PROFILE_CHANGED')
   assert.equal(result.linkPaused, 'PAUSED')
@@ -663,6 +682,10 @@ async function drive(name) {
           .map((l) => JSON.parse(l).mode),
         ['rest', 'cli', 'mcp', 'mixed'],
       )
+    if (file === 'auto-assignment.ts') {
+      checkAssignment(output)
+      for (const image of autoImages) keepScreenshot(image)
+    }
     if (file === 'runner-flow.ts') {
       checkRunner(output)
       for (const image of runnerImages) keepScreenshot(image)

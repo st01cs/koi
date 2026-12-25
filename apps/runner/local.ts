@@ -3,13 +3,13 @@ import { link, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'no
 import { isAbsolute, join } from 'node:path'
 import { setDefaultCACertificates } from 'node:tls'
 import { z } from 'zod'
-import { profile, repositoryAlias } from '../../packages/operations/onboarding.ts'
+import { profile, projectScope, repositoryAlias } from '../../packages/operations/onboarding.ts'
 import { pair, report } from '../../packages/operations/routing.ts'
 import { Client, ClientError } from '../../packages/sdk/index.ts'
 import { localProfile, localSource, scanProfiles } from './discovery.ts'
 import { bounded, endpoint, privatePath } from './shared.ts'
 
-export const version = '1.1.7'
+export const version = '1.2.0'
 const identity = endpoint.extend({ deviceId: z.uuid() })
 const expires = z.iso.datetime()
 const session = identity.extend({
@@ -25,24 +25,60 @@ const repository = z.strictObject({
   path: z.string().refine(isAbsolute),
   directWrite: z.boolean().default(false),
 })
-const grant = z.strictObject({
+const account = z.strictObject({
   botId: z.uuid(),
   agentId: z.uuid(),
-  bindingId: z.uuid().optional(),
-  mode: z.enum(['scratch', 'worktree', 'checkout']).optional(),
   profile: profile.shape.key,
   fingerprint: profile.shape.fingerprint,
   trustedHost: z.boolean(),
-  projectId: z.uuid().optional(),
-  source: repository
-    .extend({
-      identity: z.string(),
-      baseline: z.string().min(1).max(256).optional(),
-      snapshot: z.array(z.string().min(1)).max(100).optional(),
-    })
-    .optional(),
 })
+const source = repository.extend({
+  identity: z.string(),
+  baseline: z.string().min(1).max(256).optional(),
+  snapshot: z.array(z.string().min(1)).max(100).optional(),
+})
+const pin = z.strictObject({ projectId: z.uuid(), bindingId: z.uuid() })
+const grant = account
+  .extend({
+    capabilities: z.strictObject({ chat: z.literal(true), work: z.boolean(), background: z.boolean() }),
+    projectScope,
+    scopeId: z.uuid().optional(),
+    pinnedBinding: pin.optional(),
+    repositories: z.array(pin.extend({ source })).max(1),
+  })
+  .refine((g) => {
+    const { projectScope: scope, capabilities: cap, scopeId, pinnedBinding, repositories } = g
+    if (cap.work !== (scope.type !== 'none') || (cap.background && !cap.work)) return false
+    const exact = pinnedBinding ?? repositories[0]
+    if (!exact) return scope.type === 'none' || !!scopeId
+    return (
+      !(pinnedBinding && repositories.length) &&
+      scope.type === 'selected' &&
+      scope.projectIds.length === 1 &&
+      scope.projectIds[0] === exact.projectId
+    )
+  })
 export type Grant = z.infer<typeof grant>
+const legacyGrant = account
+  .extend({
+    bindingId: z.uuid().optional(),
+    projectId: z.uuid().optional(),
+    mode: z.enum(['scratch', 'worktree', 'checkout']).optional(),
+    source: source.optional(),
+  })
+  .transform(({ projectId, bindingId, mode, source, ...base }): Grant => {
+    const exact = projectId && bindingId ? { projectId, bindingId } : undefined
+    const scratch = mode === 'scratch' && !source
+    const repo = source && mode === (source.directWrite ? 'checkout' : 'worktree')
+    const work = !!(exact && (scratch || repo))
+    return {
+      ...base,
+      capabilities: { chat: true, work, background: false },
+      projectScope: work ? { type: 'selected', projectIds: [exact.projectId] } : { type: 'none' },
+      ...(exact && scratch && { pinnedBinding: exact }),
+      repositories: exact && repo ? [{ ...exact, source }] : [],
+    }
+  })
 export const sources = z.strictObject({
   repositories: z
     .array(repository)
@@ -198,7 +234,7 @@ export class Local {
   async grantsForExecution() {
     const repositories = await this.repositories()
     const grants = (await this.grants()).map((g) => {
-      const source = g.source
+      const source = g.repositories[0]?.source
       if (
         !source ||
         repositories.some(
@@ -210,7 +246,7 @@ export class Local {
         )
       )
         return g
-      return { ...g, source: undefined, bindingId: undefined }
+      return { ...g, capabilities: { ...g.capabilities, work: false, background: false } }
     })
     return { grants, repositories }
   }
@@ -229,13 +265,25 @@ export class Local {
     return until && (until === 'manual' || Date.parse(until) > Date.now()) ? until : null
   }
   async grants() {
-    return (await read(this.file('grants.json'), z.array(grant).max(100))) ?? []
+    return (await read(this.file('grants.json'), z.array(z.union([grant, legacyGrant])).max(100))) ?? []
   }
-  async change(botId: string, key: string, allow?: Grant) {
+  async change(botId: string, key: string, allow?: { grant: Grant; previous: Grant | undefined; session: Session }) {
     return exclusive(this.file('grants.lock'), async () => {
-      await this.connected()
-      const entries = (await this.grants()).filter((g) => g.botId !== botId || g.profile !== key)
-      if (allow) entries.push(grant.parse(allow))
+      const device = await this.connected()
+      const all = await this.grants()
+      const entries = all.filter((g) => g.botId !== botId || g.profile !== key)
+      if (allow) {
+        const previous = all.filter((g) => g.botId === botId && g.profile === key)
+        if (
+          device.workspace !== allow.session.workspace ||
+          device.deviceId !== allow.session.deviceId ||
+          device.baseUrl !== allow.session.baseUrl ||
+          previous.length > 1 ||
+          JSON.stringify(previous[0]) !== JSON.stringify(allow.previous)
+        )
+          throw new LocalError('Device or approval changed. Review again.')
+        entries.push(grant.parse(allow.grant))
+      }
       await save(this.file('grants.json'), z.array(grant).max(100).parse(entries))
     })
   }

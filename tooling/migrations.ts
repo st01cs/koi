@@ -25,6 +25,8 @@ export const migrations = [
   'apps/api/bots/routing/onboarding',
   'apps/api/bots/chat/queue',
   'apps/api/bots/dispatch/authorization',
+  'apps/api/bots/routing/scope',
+  'apps/api/bots/activity/assignment',
 ]
 
 export const legacyFacts = () => readFile('apps/api/preflight/identity-facts.sql', 'utf8')

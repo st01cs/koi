@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
+import { projectScope } from '../../packages/operations/onboarding.ts'
 import { execute, type Operation, operations } from '../../packages/operations/index.ts'
 import { listRunners, resolveRunner, runnerList } from '../../packages/operations/onboarding-catalog.ts'
 import { botSchema, type Client, ClientError } from '../../packages/sdk/index.ts'
@@ -159,7 +160,10 @@ async function wizard(client: Client, op: Operation, input: Input) {
           mode: input.repository ? 'worktree' : 'scratch',
           background: false,
           consent: false,
-          required: input.projectId ? ['device', 'account', 'project'] : ['device', 'account'],
+          required:
+            input.projectId || (selection.projectScope && projectScope.parse(selection.projectScope).type !== 'none')
+              ? ['device', 'account', 'project']
+              : ['device', 'account'],
           ...selection,
         },
         null,

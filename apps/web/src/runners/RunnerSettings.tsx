@@ -14,6 +14,8 @@ import {
   time,
   useProfileStatus,
 } from './controls.tsx'
+import { ScopeSummary } from './Environment.tsx'
+import { projectScopeOf, scopeVisible } from './scope.ts'
 import type { GrantRequest, Runner } from './model.ts'
 
 type Props = Pick<Scope, 'actor' | 'client' | 'actors'>
@@ -178,7 +180,7 @@ function DeviceRow({
                         const label = {
                           background: t('关闭后台调用', 'Disable background'),
                           account: t('撤销账号', 'Revoke account'),
-                          project: t('撤销项目', 'Revoke project'),
+                          project: t('撤销全部项目授权', 'Revoke all project access'),
                           device: t('解除此 Agent', 'Detach Agent'),
                         }[revoke]
                         return (
@@ -323,8 +325,9 @@ function Approval({
 }: Actions & { r: GrantRequest; actors: Props['actors']; owned: boolean; admin: boolean }) {
   const t = useText(),
     action = useAction()
-  const projects = useGet<Page<Project>>(client, r.scope.projectId ? '/projects' : '')
-  const project = projects.data?.items.find((p) => p.id === r.scope.projectId)
+  const scope = projectScopeOf(r.scope)
+  const projects = useGet<Page<Project>>(client, scope.type === 'selected' ? '/projects' : '')
+  const visible = scopeVisible(scope, projects.data?.items ?? [], client.workspace)
   const bot = actors.find((a) => a.id === r.botId)
   const expired = Date.parse(r.expiresAt) <= Date.now()
   const labels: Record<string, string> = {
@@ -345,17 +348,12 @@ function Approval({
       <strong>
         {bot?.name ?? t('不可见的 Bot', 'Unavailable Bot')} · {r.name} · {r.profile}
       </strong>
-      <div>
-        {r.scope.projectId ? (project?.name ?? t('项目不可见', 'Project unavailable')) : t('无项目', 'No project')} ·{' '}
-        {r.scope.repository ?? t('临时目录', 'Scratch folder')} ·{' '}
-        {r.scope.directWrite ? t('直接写入原目录', 'Direct checkout writes') : t('隔离环境', 'Isolated')}
-        <small>
-          {r.scope.model ?? r.scope.policy} ·{' '}
-          {r.scope.background
-            ? `${t('后台上限', 'Background limit')} ${r.scope.dailyRuns ?? 20} ${t('次/天', 'runs/day')}`
-            : t('不允许后台调用', 'No background access')}
-        </small>
-      </div>
+      <ScopeSummary source={r.scope} projects={projects.data?.items ?? []} />
+      <small>{r.scope.model ?? r.scope.policy}</small>
+      {!visible && (
+        <small>{t('请核对项目可见性和当前空间。', 'Check project visibility and the current workspace.')}</small>
+      )}
+      <Notice error={projects.error} retry={() => void projects.refetch()} />
       <p>
         {expired ? t('已过期', 'Expired') : r.status === 'approved' ? t('已批准', 'Approved') : t('待审批', 'Pending')}{' '}
         · {time(r.expiresAt)} · {missing.map((g) => labels[g]).join(' / ')}
@@ -367,7 +365,7 @@ function Approval({
               type="button"
               className="w-btn"
               data-testid={`grant-${g}`}
-              disabled={action.busy || !bot || (g === 'project' && !project)}
+              disabled={action.busy || !bot || !visible || (g === 'project' && scope.type === 'none')}
               key={g}
               onClick={() => {
                 if (confirm(t(`允许 ${r.name} 使用${labels[g]}？`, `Grant ${r.name} access to ${labels[g]}?`)))

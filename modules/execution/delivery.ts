@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { type Context, fail, type Register } from '../../apps/api/core.ts'
+import { type Context, fail, Fault, type Register } from '../../apps/api/core.ts'
 import type { Issue, RecordItem, Run } from '../../packages/contracts/index.ts'
 import {
   changeRecord,
@@ -36,10 +36,21 @@ const review = z.object({
   verification: z.array(verification).max(500).default([]),
 })
 
+export async function advanceWorkflow(c: Context, issue: Issue, status: 'In Progress' | 'In Review') {
+  if (c.migrating) return
+  try {
+    await c.update(issue.id, { status, version: issue.version })
+  } catch (error) {
+    if (error instanceof Fault && ['UNKNOWN_STATUS', 'INVALID_TRANSITION', 'TRANSITION_FORBIDDEN'].includes(error.code))
+      return
+    throw error
+  }
+}
+
 export async function submit(c: Context, issue: Issue, run: Run) {
+  const bot = c.workspace.botModel && c.actor.type === 'bot'
   if (
-    c.workspace.botModel &&
-    c.actor.type === 'bot' &&
+    bot &&
     (
       await c.db.query(
         `select from runs where issue_id=$1 and data->>'primaryId'=$2 and (status in ('running','suspended') or (status='succeeded' and data->>'reconciliationId' is null))`,
@@ -96,6 +107,7 @@ export async function submit(c: Context, issue: Issue, run: Run) {
     issue.id,
   )
   if (input.reviewerId) await notify(c, issue, input.reviewerId, 'review', submission)
+  if (bot && (issue.status === 'To Do' || issue.status === 'In Progress')) await advanceWorkflow(c, issue, 'In Review')
   return submission
 }
 async function grant(c: Context, issue: Issue) {

@@ -1,5 +1,5 @@
 import type { z } from 'zod'
-import type { draft, onboarding } from '../operations/onboarding.ts'
+import type { draft, onboarding, ProjectScope } from '../operations/onboarding.ts'
 import type { report } from '../operations/routing.ts'
 
 export type GrantRequest = {
@@ -38,7 +38,10 @@ export type Runner = Pause & {
   lastSeen: string | null
   validUntil: string | null
   scanRequested: boolean
-  report: Omit<z.infer<typeof report>, 'credential' | 'approved' | 'approvedAgents' | 'homeSync' | 'chatResult'> | null
+  report: Omit<
+    z.infer<typeof report>,
+    'credential' | 'approved' | 'approvedAgents' | 'backgroundAgents' | 'homeSync' | 'chatResult'
+  > | null
   bots: { id: string; name: string }[]
   activeRuns: number
   requests: GrantRequest[]
@@ -57,6 +60,8 @@ export type Agent = Link & {
   ready: boolean
   reason: string | null
   activeRuns: number
+  projectScope?: ProjectScope
+  bindings?: { projectId: string; bindingId: string; projectKey: string; approved: boolean }[]
   projectId?: string | null
   repository?: string | null
   mode: string

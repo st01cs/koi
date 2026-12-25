@@ -1,17 +1,21 @@
 import { z } from 'zod'
-import type { Issue, Run } from '../../../../packages/contracts/index.ts'
+import type { Bot, Issue, Run } from '../../../../packages/contracts/index.ts'
 import { preference, type agent, type report, type connection } from '../../../../packages/operations/routing.ts'
 import { fail, project, type Context } from '../../core.ts'
 import { bot } from '../access.ts'
+import { bindingAllowed } from './scope.ts'
 import { digest } from './devices.ts'
 
 type Choice = z.infer<typeof preference>
+type Selection = 'preview' | 'automatic'
 import { localBlock, placementFields, type Placement } from './availability.ts'
 type Candidate = Placement & {
   isDefault: boolean
   policy: string
   dailyExceeded: boolean
   background: boolean
+  stopped: boolean
+  botCapabilities: string[] | null
   agentId: string
   version: number
   config: z.infer<typeof agent>
@@ -33,13 +37,23 @@ type Candidate = Placement & {
 }
 
 // A revision fixes the requested configuration, never the current authorization.
-async function candidates(c: Context, botId: string, projectId?: string, bindingId?: string, version?: number) {
+async function candidates(
+  c: Context,
+  botId: string,
+  projectId: string | undefined,
+  target: Selection | { bindingId: string; version: number | undefined },
+) {
+  const { bindingId, version } = typeof target === 'string' ? {} : target
   return (
     await c.db.query<Candidate>(
       `with configs as (
     select distinct on (agent_id) * from agent_config_revisions where bot_id=$1 and ($4::int is null or version=$4)
       order by agent_id,version desc
-  ) select a.agent_id as "agentId",a.version,a.config,${placementFields},p.background,
+  ) select a.agent_id as "agentId",a.version,a.config,${placementFields},
+    case when $5::boolean then member.capabilities end as "botCapabilities",
+    $5::boolean and exists(select from delivery_stops where stopped and (scope,target_id) in
+      (('workspace',tenant()),('project',$2::uuid),('bot',a.bot_id),('agent',a.agent_id),('binding',b.id),('device',p.runner_id))) as stopped,
+    p.background and coalesce(d.report->'backgroundAgents' ? p.agent_id::text,false) as background,
     coalesce(p.daily_runs<=usage.daily,false) as "dailyExceeded",
     not exists(select from agent_config_revisions later where later.agent_id=a.agent_id and later.version>=a.version and later.config->>'enabled'='false') enabled,
     m.spec-'secretRef' spec,m.state='active' as "connectionActive",m.generation as "connectionGeneration",
@@ -54,18 +68,25 @@ async function candidates(c: Context, botId: string, projectId?: string, binding
     join runner_links l on l.bot_id=p.bot_id and l.runner_id=p.runner_id
     join members member on member.actor_id=a.bot_id
     left join routing_budgets limits on limits.bot_id=a.bot_id
-    left join routing_bindings b on b.runner_id=p.runner_id and b.bot_id=a.bot_id and b.agent_id=a.agent_id and b.project_id in(select id from projects)
-      and ($2::uuid is null or b.project_id=$2)
     join routing_devices d on d.id=p.runner_id
+    left join routing_bindings b on b.runner_id=p.runner_id and b.bot_id=a.bot_id and b.agent_id=a.agent_id and ${bindingAllowed}
+      and ($2::uuid is null or b.project_id=$2)
     cross join lateral profile_load(p.runner_id,p.fingerprint) usage
     cross join lateral routing_load(a.bot_id,a.agent_id,b.runner_id,b.id,a.connection_id) u
-    where ($3::uuid is null or b.id=$3)`,
-      [botId, projectId, bindingId, version],
+    where ($3::uuid is null or b.id=$3) and (not $5 or not p.manual)`,
+      [botId, projectId, bindingId, version, target === 'automatic'],
     )
   ).rows
 }
 
+function backgroundBlock(r: Candidate) {
+  if (r.manual || !r.background) return 'BACKGROUND_DENIED'
+  if (r.dailyExceeded) return 'BUDGET_EXHAUSTED'
+  return null
+}
+
 function exclude(r: Candidate, issue?: Issue, existing = false) {
+  if (r.stopped) return 'EXECUTION_STOPPED'
   if (!r.enabled) return 'AGENT_DISABLED'
   if (!r.connectionActive) return 'CONNECTION_UNAVAILABLE'
   if (!r.bindingId) return 'NO_BINDING'
@@ -80,7 +101,10 @@ function exclude(r: Candidate, issue?: Issue, existing = false) {
   )
     return 'ENVIRONMENT_MISMATCH'
   const required = issue?.fields.requiredCapabilities ?? []
-  if (!Array.isArray(required) || required.some((cap) => !r.config.capabilities.includes(cap)))
+  if (
+    !Array.isArray(required) ||
+    required.some((cap) => !r.config.capabilities.includes(cap) || r.botCapabilities?.includes(cap) === false)
+  )
     return 'CAPABILITY_REQUIRED'
   if (!existing) {
     if (r.remaining !== null && r.remaining <= 0) return 'BUDGET_EXHAUSTED'
@@ -125,15 +149,14 @@ function rank(r: Candidate, choice: Choice, active: boolean, issue?: Issue) {
       !!issue && (r.config.issueTypes.includes(issue.type) || r.config.labels.some((l) => issue.labels.includes(l))),
   }
 }
-export async function preview(c: Context) {
-  const b = await bot(c, c.params.botId!, c.actor.type === 'bot' ? 'self' : 'manage')
-  const choice = preference.parse(c.query)
-  const issue = choice.ref ? await c.issue(choice.ref) : undefined
-  if (choice.projectId) await project(c, choice.projectId)
-  if (issue && choice.projectId && issue.projectId !== choice.projectId) fail(422, 'PROJECT_MISMATCH')
-  const rows = await candidates(c, b.id, issue?.projectId ?? choice.projectId)
+async function ranked(c: Context, b: Bot, choice: Choice, issue: Issue | undefined, selection: Selection) {
+  const rows = await candidates(c, b.id, issue?.projectId ?? choice.projectId, selection)
   const items = rows
-    .map((r) => rank(r, choice, b.state === 'active', issue))
+    .map((r) => {
+      const item = rank(r, choice, b.state === 'active', issue)
+      if (selection === 'preview' || item.reason) return item
+      return { ...item, reason: backgroundBlock(r) }
+    })
     .sort(
       (a, b) =>
         Number(b.preferred) - Number(a.preferred) ||
@@ -145,6 +168,27 @@ export async function preview(c: Context) {
         String(a.bindingId).localeCompare(String(b.bindingId)),
     )
   return { items, selected: items.find((i) => !i.reason) ?? null }
+}
+export async function preview(c: Context) {
+  const b = await bot(c, c.params.botId!, c.actor.type === 'bot' ? 'self' : 'manage')
+  const choice = preference.parse(c.query)
+  const issue = choice.ref ? await c.issue(choice.ref) : undefined
+  if (choice.projectId) await project(c, choice.projectId)
+  if (issue && choice.projectId && issue.projectId !== choice.projectId) fail(422, 'PROJECT_MISMATCH')
+  return ranked(c, b, choice, issue, 'preview')
+}
+
+export async function automaticRoute(
+  c: Context,
+  issue: Issue,
+): Promise<{ bindingId: string; reason: null } | { bindingId: null; reason: string }> {
+  if (issue.assigneeId !== c.actor.id) return { bindingId: null, reason: 'NOT_ASSIGNEE' }
+  if (c.actor.type !== 'bot') return { bindingId: null, reason: 'BOT_UNAVAILABLE' }
+  const b = await bot(c, c.actor.id)
+  const { items, selected } = await ranked(c, b, { mode: 'Auto' }, issue, 'automatic')
+  return selected?.bindingId
+    ? { bindingId: selected.bindingId, reason: null }
+    : { bindingId: null, reason: items[0]?.reason ?? 'NO_CONFIGURATION' }
 }
 
 async function lock(c: Context) {
@@ -165,7 +209,7 @@ async function authorized(c: Context, issue: Issue, agentId: string, bindingId: 
     ).rowCount
   )
     fail(403, 'DEVICE_DENIED')
-  const [route] = await candidates(c, c.actor.id, issue.projectId, bindingId, version)
+  const [route] = await candidates(c, c.actor.id, issue.projectId, { bindingId, version })
   if (!route) fail(403, 'BINDING_UNAVAILABLE')
   const reason = exclude(route, issue, version !== undefined)
   if (reason) fail(409, reason)
@@ -178,10 +222,10 @@ export async function reserve(c: Context, issue: Issue): Promise<Record<string, 
     fail(409, 'NO_CONFIGURATION')
   const { agentId, bindingId } = z.object({ agentId: z.uuid(), bindingId: z.uuid() }).parse(c.body)
   const r = await authorized(c, issue, agentId, bindingId)
-  const background = !c.manualDispatch && !r.manual
+  const background = c.automaticDispatch || (!c.manualDispatch && !r.manual)
   if (background) {
-    if (!r.background) fail(403, 'BACKGROUND_DENIED')
-    if (r.dailyExceeded) fail(409, 'BUDGET_EXHAUSTED')
+    const reason = backgroundBlock(r)
+    if (reason) fail(reason === 'BACKGROUND_DENIED' ? 403 : 409, reason)
   }
   return {
     background,
@@ -221,6 +265,6 @@ export async function revalidate(c: Context, run: Run): Promise<void> {
     r.connectionGeneration !== run.data.connectionGeneration
   )
     fail(403, 'ROUTE_REVOKED')
-  if (run.data?.background && !r.background) fail(403, 'BACKGROUND_DENIED')
+  if (run.data?.background && (r.manual || !r.background)) fail(403, 'BACKGROUND_DENIED')
   if (Date.now() >= Date.parse(run.createdAt) + r.config.timeoutMinutes * 60000) fail(409, 'RUN_TIMEOUT')
 }
