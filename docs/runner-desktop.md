@@ -1,6 +1,6 @@
 # koi Runner 桌面端设计
 
-2026-12-25 · 设计已确认，D0 原型验证中。面向 Mac 的菜单栏应用，配有独立管理窗口、用户级后台服务和基础 CLI。首版目标是个人电脑和基础共享设备。Tauri 是待验证方案，不是已通过验收的框架。
+2026-12-25 · 设计已确认，D0 已初测，待补验。面向 Mac 的菜单栏应用，配有独立管理窗口、用户级后台服务和基础 CLI。首版目标是个人电脑和基础共享设备。Tauri 是待验证方案，不是已通过验收的框架。
 
 先读 [1.0 范围](runner-desktop/product.md)，再按[实施计划](runner-desktop/implementation-plan.md)定位交付切片和[验收条件](runner-desktop/acceptance.md)。[项目术语](../GLOSSARY.md)与[桌面术语补充](runner-desktop/glossary.md)配套使用。
 

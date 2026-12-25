@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 function permitted(from: string, to: string) {
   const child = join(dirname(from), to)
   if (
-    /^apps\/(cli|mcp|web|runner)\//.test(from) &&
+    /^apps\/(cli|mcp|web|runner|runner-desktop)\//.test(from) &&
     (/^(pg|pg-boss|drizzle-orm)(\/|$)/.test(to) || /^(apps\/(api|worker)|modules)\//.test(child))
   )
     return false
