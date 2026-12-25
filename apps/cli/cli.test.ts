@@ -205,3 +205,23 @@ test('issue assignment, claim and action discovery opt into v2 without translati
   expect(JSON.parse(legacy.stderr)).toMatchObject({ error: { code: 'API_VERSION_UNSUPPORTED' } })
   expect((await run(['issue', 'get', 'A-1'], { KOI_API_VERSION: 'v3' })).code).toBe(2)
 })
+
+test('AC-VIS-12 sends structured chat content and a separate retry key', async () => {
+  const content = { blocks: [{ type: 'visual', source: 'root = Metric("Open", 3)', summary: '3 open' }] }
+  const result = await run([
+    'chat',
+    'send',
+    botId,
+    '--content',
+    JSON.stringify(content),
+    '--idempotency-key',
+    'once',
+    '--json',
+  ])
+  expect(result.code, result.stderr).toBe(0)
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    path: `/api/v2/conversations/${botId}/messages`,
+    input: { content },
+    key: 'once',
+  })
+})

@@ -1,5 +1,13 @@
 # Independent Runner
 
+## Issue Thread charts
+
+Upgrade the API and apply `modules/content/submissions` before upgrading the paired device to 1.4.0. Stop the old process and replace its binary. Keep its account, grants and state directory. Confirm `koi-runner --version`, then restart the original user service or run `koi-runner run` in the foreground. An API restart alone does not update devices.
+
+For eligible work items the lease enables `koi-visualize`. The engine returns one JSON object with `summary` and optional `content`. Only the Runner submits it. A plain-text request, disabled generation or an older server keeps the summary-only path. Existing submissions are not regenerated. Request changes on the previous delivery to generate a new version.
+
+Since 1.4.1, failed runs report a safe reason code. `VISUAL_NOT_ENABLED` means the engine returned content without an enabled visual response channel. Check the API build, migration, generation settings and text-only requests. `UNSAFE_RESULT` covers other malformed or sensitive results. `ADAPTER_FAILED` indicates an engine process failure. For `LEASE_LOST` or `SUBMISSION_UNCERTAIN`, reconcile the server run and submission history before retrying. Never paste engine output or credentials into the Thread.
+
 ## Connect a Runner
 
 Use `koi-runner` from the package or `pnpm runner` from source. The standalone executable includes Node. Install the selected engine separately. Use an account that can access only the intended files. For isolation, use macOS with sandbox-exec or Linux with Bubblewrap and user namespaces. Apply host network policy separately.

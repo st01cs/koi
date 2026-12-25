@@ -1,3 +1,5 @@
+import type { ContentDocument, VisualBlock, VisualDataset } from '../contracts/visual.ts'
+export type { ContentDocument } from '../contracts/visual.ts'
 import { product, capabilitiesSchema, upgradePlanSchema, planIdSchema } from '../contracts/index.ts'
 export * from '../contracts/index.ts'
 import type { AttachInput, AttachResult, Link, Onboarding } from './onboarding.ts'
@@ -67,6 +69,63 @@ export class Client {
         response.error?.details,
       )
     return response as T
+  }
+  visualDiscover() {
+    return this.v2<{
+      name: string
+      version: 1
+      submit: boolean
+      instructions: string
+      components: Record<string, string[]>
+      example?: ContentDocument
+    }>('GET', '/visual')
+  }
+  async visualValidate(
+    content: ContentDocument,
+    repair?: (block: Readonly<VisualBlock>, error: ClientError) => Promise<string>,
+  ) {
+    const blocks = [...content.blocks]
+    let attempts = 0
+    for (;;) {
+      try {
+        return await this.v2<{ content: ContentDocument; summary: string }>('POST', '/visual/validate', {
+          content: { ...content, blocks },
+        })
+      } catch (error) {
+        if (!repair || !(error instanceof ClientError) || error.status !== 400 || error.code !== 'INVALID_CONTENT')
+          throw error
+        const details = error.details
+        const match =
+          details !== null &&
+          typeof details === 'object' &&
+          'path' in details &&
+          /^blocks\.(\d+)\.source$/.exec(String(details.path))
+        if (!match) throw error
+        const index = Number(match[1])
+        const block = blocks[index]
+        if (block?.type !== 'visual') throw error
+        blocks[index] =
+          attempts++ < 2 ? { ...block, source: await repair(block, error) } : { type: 'text', text: block.summary }
+      }
+    }
+  }
+  visualChart(input: { title: string; x: string; y: string; summary: string; rows: VisualDataset }) {
+    return this.v2<{ content: ContentDocument; summary: string }>('POST', '/visual/chart', input)
+  }
+  readContent(owner: { recordId: string } | { conversationId: string; messageId: string }, revision?: number) {
+    const path =
+      'recordId' in owner
+        ? `/records/${encodeURIComponent(owner.recordId)}`
+        : `/conversations/${encodeURIComponent(owner.conversationId)}/messages/${encodeURIComponent(owner.messageId)}`
+    return this.v2<ContentDocument>(
+      'GET',
+      `${path}/content${revision === undefined ? '' : `?revision=${encodeURIComponent(revision)}`}`,
+    )
+  }
+  submitContent(target: { conversationId: string } | { issueId: string }, content: ContentDocument, key: string) {
+    return 'conversationId' in target
+      ? this.v2('POST', `/conversations/${encodeURIComponent(target.conversationId)}/messages`, { content }, key)
+      : this.v2('POST', '/records', { kind: 'comment', issueId: target.issueId, data: {}, content }, key)
   }
   onboarding(botId: string) {
     return this.v2<Onboarding>('GET', `/bots/${encodeURIComponent(botId)}/onboarding`)

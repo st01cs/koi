@@ -136,6 +136,7 @@ export function registerDelivery(add: AddOperation) {
   add('delivery submit', 'Submit latest revision / 交付最新修订', 'POST', '/runs/:runId/submit', {
     ...runner,
     summary: text,
+    content: z.unknown().optional(),
     revision: version,
     reviewerId: id,
     artifacts: z.array(text).optional(),

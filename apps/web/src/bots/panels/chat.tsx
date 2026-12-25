@@ -1,3 +1,5 @@
+import { ReportVersions } from '../../content/ReportVersions.tsx'
+import { Content } from '../../content/Content.tsx'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import type {
@@ -141,7 +143,9 @@ function Thread(props: ThreadProps) {
   const feed = useQuery({
     queryKey,
     queryFn: async () => {
-      const previous = cache.getQueryData<ChatFeed>(queryKey)
+      const cached = cache.getQueryData<ChatFeed>(queryKey)
+      // Project grants can change without advancing a conversation cursor.
+      const previous = cached?.items.some((m) => m.content?.sections || m.contentDeferred) ? undefined : cached
       const items = new Map(previous?.items.map((m) => [m.id, m]))
       let cursor = previous?.cursor ?? 0
       for (;;) {
@@ -164,6 +168,7 @@ function Thread(props: ThreadProps) {
     retry: false,
     gcTime: 0,
   })
+  const composer = useRef<HTMLTextAreaElement>(null)
   const [text, setText] = useState('')
   const [reply, setReply] = useState('')
   const [mentions, setMentions] = useState<string[]>([])
@@ -258,6 +263,8 @@ function Thread(props: ThreadProps) {
               : m.jobStatus
           return (
             <article
+              data-message-id={m.id}
+              tabIndex={-1}
               key={m.id}
               style={{
                 padding: 12,
@@ -283,8 +290,29 @@ function Thread(props: ThreadProps) {
               {m.state === 'withdrawn' ? (
                 <small>{t('消息已撤回', 'Message withdrawn')}</small>
               ) : (
-                <p style={{ whiteSpace: 'pre-wrap' }}>{m.text}</p>
+                <Content
+                  content={m.content}
+                  client={client}
+                  deferred={m.contentDeferred}
+                  link={{ id: m.id, room: chat.id, space: client.workspace, project: chat.projectId }}
+                  issueIds={m.issueIds}
+                  participants={props.actors}
+                  projects={project ? [project] : []}
+                  open={openIssue}
+                  follow={
+                    writable
+                      ? (prompt) => {
+                          setReply(m.replyTo ?? (m.resolved ? '' : m.id))
+                          setText((previous) => [previous, prompt].filter(Boolean).join('\n'))
+                          requestAnimationFrame(() => composer.current?.focus())
+                        }
+                      : undefined
+                  }
+                >
+                  <p style={{ whiteSpace: 'pre-wrap' }}>{m.text}</p>
+                </Content>
               )}
+              <ReportVersions message={m} items={items} />
               {m.card && <ActionCard {...props} card={m.card} run={run} />}
               <div className="w-row wrap">
                 {m.issueIds.map((id) => (
@@ -374,6 +402,7 @@ function Thread(props: ThreadProps) {
             </button>
           )}
           <textarea
+            ref={composer}
             data-testid="chat-text"
             rows={3}
             maxLength={16000}

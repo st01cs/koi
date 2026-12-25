@@ -2,6 +2,10 @@
 
 按 [R0–R9](../../../../docs/roadmap/implementation-plan.md#runner-接入重构切片) 选择[专项验收矩阵](../../../../docs/prd/runner-acceptance.md#验收矩阵)中的操作和预期。旧 `bot`、`recovery` 只是回归基线，不证明新向导、发现或真实执行通过。
 
+## 工单交付图表（AC-VIS-07、11、14）
+
+运行 `verify.mjs run runner bot`。`auto-assignment.ts` 断言租约允许可视化，使用合成设备向 `/runs/:id/submit` 提交带数据集的 `content`。检查 `auto-result.png` 中 Bot 工作结果的五根柱形，再核对返工和评审。`apps/runner/cli.test.ts` 另用合成引擎验证实际 Runner 如何生成提交请求。两项均不证明真实模型生成。
+
 ## 自动路径
 
 在仓库根目录按[启动步骤](../SKILL.md#launch)准备工具，执行下列命令，或在 `launch` 后输入 `drive runner`：

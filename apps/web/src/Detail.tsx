@@ -1,15 +1,16 @@
-import { idempotencyKey } from './idempotency.ts'
+import { Check, Clock, Copy, FileText, Maximize2, Minimize2, Paperclip, Plus, Send, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Maximize2, Minimize2, Paperclip, Send, Plus, Trash2, FileText, Clock, Check } from 'lucide-react'
 import type { Actor, Issue, Page, RecordItem, Run } from '../../../packages/sdk/index.ts'
-import { useText, useLabel, ActorOptions, Avatar, Modal, Notice, useGet, useAction, useScope, split } from './ui.tsx'
-import { issueTypes, priorities } from './model.ts'
-import { Editor, Description } from './Editor.tsx'
-import { Execution } from './Execution.tsx'
-import { SprintOptions } from './Work.tsx'
-import { SubmissionReview } from './bots/SubmissionReview.tsx'
-import { type BotResult, botResults } from './bots/review.ts'
 import { AssignmentStatus } from './bots/AssignmentStatus.tsx'
+import { type BotResult, botResults } from './bots/review.ts'
+import { SubmissionReview } from './bots/SubmissionReview.tsx'
+import { Content } from './content/Content.tsx'
+import { Description, Editor } from './Editor.tsx'
+import { Execution } from './Execution.tsx'
+import { idempotencyKey } from './idempotency.ts'
+import { issueTypes, priorities } from './model.ts'
+import { ActorOptions, Avatar, Modal, Notice, split, useAction, useGet, useLabel, useScope, useText } from './ui.tsx'
+import { SprintOptions } from './Work.tsx'
 
 export function CreateIssue({ initial, close }: { initial: Partial<Issue>; close: () => void }) {
   const { client, project, actors, refresh, openIssue } = useScope(),
@@ -443,7 +444,7 @@ export function IssueActivity({ issue, runs, records }: { issue: Issue; runs: Ru
     </>
   )
 }
-function ThreadResult({ result, text }: { result: BotResult; text: string }) {
+function ThreadResult({ result, children }: { result: BotResult; children: React.ReactNode }) {
   const { id, data } = result.submission
   const { loc } = useScope()
   const target = useRef<HTMLDivElement>(null)
@@ -470,7 +471,7 @@ function ThreadResult({ result, text }: { result: BotResult; text: string }) {
         </strong>
         <span>{status}</span>
       </div>
-      <div className="w-prose">{text}</div>
+      {children}
       {typeof data.limitations === 'string' && data.limitations && (
         <div className="w-prose w-result-limits">
           <strong>{t('限制', 'Limitations')}</strong> {data.limitations}
@@ -507,17 +508,24 @@ function Discussion({
     t = useText(),
     a = useAction()
   const files = useAction()
+  const composer = useRef<HTMLTextAreaElement>(null)
   const [body, set] = useState(''),
     [replyId, to] = useState('')
   const thread = new Map<string, { record: RecordItem; actor: Actor | undefined; text: string }>()
   for (const record of records) {
     if (record.issueId !== i.id) continue
     const actor = authors.get(record.actorId)
-    const result = results.has(record.id)
-    if (record.kind !== 'comment' && !result) continue
-    const text = result ? record.data.summary : record.data.body
+    const richSubmission =
+      client.version === 'v2' &&
+      record.kind === 'submission' &&
+      (record.data.content || record.data.contentDeferred === true)
+    if (record.kind !== 'comment' && !results.has(record.id) && !richSubmission) continue
+    const text = record.kind === 'comment' ? record.data.body : record.data.summary
     thread.set(record.id, { record, actor, text: String(text ?? '') })
   }
+  const references = records.filter(
+    (record) => record.issueId === i.id && ['verification', 'submission'].includes(record.kind),
+  )
   const entries = Array.from(thread.values()).reverse()
   if (client.version === 'v2') entries.sort((a, b) => Date.parse(a.record.createdAt) - Date.parse(b.record.createdAt))
   const reply = thread.get(replyId)
@@ -587,6 +595,22 @@ function Discussion({
         ))}
       {entries.map(({ record: r, actor, text }) => {
         const result = results.get(r.id)
+        const content = (
+          <Content
+            content={r.data.content}
+            client={client}
+            deferred={r.data.contentDeferred === true}
+            link={{ id: r.id, issue: i.id, space: client.workspace, project: i.projectId }}
+            records={references}
+            follow={(prompt) => {
+              to(r.id)
+              set((previous) => [previous, prompt].filter(Boolean).join('\n'))
+              requestAnimationFrame(() => composer.current?.focus())
+            }}
+          >
+            <div className="w-prose">{text}</div>
+          </Content>
+        )
         const parent = !result && typeof r.data.replyTo === 'string' ? thread.get(r.data.replyTo) : undefined
         return (
           <article
@@ -609,7 +633,7 @@ function Discussion({
               </button>
             </div>
             {parent && <blockquote>{parent.text}</blockquote>}
-            {result ? <ThreadResult result={result} text={text} /> : <div className="w-prose">{text}</div>}
+            {result ? <ThreadResult result={result}>{content}</ThreadResult> : content}
           </article>
         )
       })}
@@ -621,6 +645,7 @@ function Discussion({
       )}
       <textarea
         rows={3}
+        ref={composer}
         data-testid="comment-body"
         value={body}
         placeholder={t('添加评论…', 'Add a comment…')}

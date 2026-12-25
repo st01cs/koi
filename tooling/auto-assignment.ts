@@ -7,6 +7,7 @@ import { lease } from '../apps/runner/lease.ts'
 import { type AssignmentStatus, type Overview, policy } from '../packages/operations/activity.ts'
 import type { Profile } from '../packages/operations/onboarding.ts'
 import { report } from '../packages/operations/routing.ts'
+import { barChart } from '../packages/operations/visual.ts'
 import {
   type Bot,
   Client,
@@ -233,6 +234,7 @@ async function verify() {
       (jobs) => jobs.length === 1,
     )
     assert(job)
+    assert.equal(job.visual, true)
     const { run } = job
     assert.equal(run.actorId, bot.id)
     assert.equal(run.issueId, issue.id)
@@ -261,6 +263,13 @@ async function verify() {
     const submission = await execution.post<RecordItem>(`/runs/${run.id}/submit`, {
       credential,
       summary,
+      content: barChart({
+        title: '每日核对项',
+        x: 'day',
+        y: 'done',
+        rows: [5, 8, 6, 11, 8].map((done, i) => ({ day: `周${'一二三四五'[i]}`, done })),
+        summary,
+      }),
       artifacts: ['checklist.csv'],
       evidence: ['checks.txt'],
       limitations: '仅使用合成数据，未调用模型。',
@@ -275,6 +284,10 @@ async function verify() {
     assert.match(await result.innerText(), /Orion/)
     await card('In Review').waitFor()
     assert.equal(await id('issue-status').inputValue(), 'In Review')
+    await result.getByTestId('visual-block').scrollIntoViewIfNeeded()
+    const bars = result.locator('.vc-chart .recharts-bar-rectangle')
+    await bars.nth(4).waitFor()
+    assert.equal(await bars.count(), 5)
     await shot(screenshotPath('auto-result'), result)
     await id('detail-close').click()
     await id('issue-detail').waitFor({ state: 'hidden' })

@@ -1,5 +1,7 @@
 # MVP 验收标准
 
+Thread 可视化另见 [AC-VIS-01–36](visual-acceptance.md)，不取代原有会话、评审和执行验收。
+
 **新模型尚未验收**：原 AC-01–47 按 Bot 身份语义复验，另须满足 [AC-BOT-01–30](bot-acceptance.md)、[AC-RUN-01–24](runner-acceptance.md) 和[九轮设计](../product.md#bot-设计索引)各专题的验收增量。保留历史结果，但不得直接计作 Bot 验证。
 
 **旧版状态：已执行本地验证，未通过发布验收。** 分项结果见[验收记录](../verification/README.md)。 本页列出[首版范围](MVP.md)的必验行为。章节编号对应首次具备验收条件的[里程碑](../roadmap/milestones.md)，不是当前完成进度。M8 对同一候选版本复验全部场景。模拟环境可用于日常回归，但不替代要求真实环境的验收。

@@ -44,7 +44,7 @@ try {
     console.log('applied', file)
   }
   await db.query(
-    `begin;grant usage on schema public to app; grant select,insert,update,delete on all tables in schema public to app; grant usage on all sequences in schema public to app; revoke all on migrations from app; revoke delete on agent_profiles from app; revoke update,delete on events from app; revoke insert,update,delete on audit,document_versions from app; revoke update,delete on spaces from app;`,
+    `begin;grant usage on schema public to app; grant select,insert,update,delete on all tables in schema public to app; grant usage on all sequences in schema public to app; revoke all on migrations from app; revoke delete on agent_profiles from app; revoke update,delete on events,content_revisions,content_sections from app; revoke insert,update,delete on audit,document_versions from app; revoke update,delete on spaces from app;`,
   )
   await db.query(`revoke update,delete on bots,agent_configs from app;
                   revoke update,delete on bot_home_versions from app; revoke delete on bot_home_proposals from app;

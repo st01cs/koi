@@ -1,3 +1,4 @@
+import type { ContentDocument } from '../contracts/visual.ts'
 import { z } from 'zod'
 import type { AddOperation } from './index.ts'
 import { modelName } from './onboarding.ts'
@@ -14,8 +15,9 @@ export const openChat = z.strictObject({
   topic: text.trim().min(1).max(120).optional(),
   temporary: z.boolean().optional(),
 })
+const content = z.unknown().optional()
 export const chatResultSchema = z.union([
-  z.strictObject({ id, text: text.trim().min(1) }),
+  z.strictObject({ id, text: text.trim().min(1), content }),
   z.strictObject({ id, error: z.enum(['denied', 'failed', 'timeout']) }),
 ])
 export type ChatResult = z.infer<typeof chatResultSchema>
@@ -28,8 +30,15 @@ export type ChatJob = {
   engine: string
   model: string
   prompt: string
+  visual?: boolean
+  visualDisabled?: string[]
   test: boolean
   expiresAt: string
+}
+export function textOnlyPrompt(prompt: string) {
+  return /纯文本|只用一句话|不要(?:画图|图表|可视化)|仅文字|\b(?:plain text|text only|no (?:charts?|graphs?|visuals?))\b/i.test(
+    prompt,
+  )
 }
 export const liveTestPrompt = 'Reply with exactly OK. Do not use any tools or access files.'
 export const testAgent = z.strictObject({
@@ -45,6 +54,8 @@ export const sendMessage = z.strictObject({
     .optional()
     .describe('Request one potentially billable reply for this message only. Requires explicit consent.'),
   text: text.optional(),
+  content,
+  previousReportId: id.optional(),
   replyTo: id.optional(),
   mentionIds: ids.optional(),
   summon: z.boolean().optional(),
@@ -55,6 +66,7 @@ export const changeMessage = z.strictObject({
   action: z.enum(['append', 'finish', 'stop', 'background', 'retry', 'edit', 'withdraw', 'resolve', 'reopen']),
   version: z.int().positive(),
   text: text.optional(),
+  content,
 })
 const draft = z.strictObject({
   title: text.trim().min(1).max(1000),
@@ -92,6 +104,9 @@ export type ChatMessage = {
   id: string
   actorId: string
   text: string | null
+  content?: ContentDocument
+  contentDeferred?: boolean
+  previousReportId?: string | null
   state: 'streaming' | 'background' | 'stopped' | 'complete' | 'withdrawn'
   replyTo: string | null
   resolved: boolean
@@ -172,6 +187,11 @@ export function registerChat(add: AddOperation) {
     message,
     { ...room, messageId: id, ...changeMessage.shape },
   )
+  add('chat content', 'Read a message content revision / 查看消息内容修订', 'GET', message + '/content', {
+    ...room,
+    messageId: id,
+    revision: z.int().positive().optional(),
+  })
   add(
     'chat delegate',
     'Read issue within requester and recipient grants / 按代办权限交集查看工作项',

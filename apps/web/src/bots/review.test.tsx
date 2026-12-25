@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { type Actor, Client, ClientError, type Issue, type RecordItem } from '../../../../packages/sdk/index.ts'
 import { IssueActivity } from '../Detail.tsx'
 import { defaults } from '../model.ts'
@@ -229,5 +229,27 @@ it.each(['RUN_ACTIVE', 'NOT_IN_REVIEW', 'BLOCKED', 'REVIEW_COMMENT_REQUIRED', 'E
     const error = new ClientError(409, code, code)
     expect(reviewError(error, (zh) => zh)).toMatch(/[一-龥]/)
     expect(reviewError(error, (_, en) => en)).toMatch(/[a-z]/)
+  },
+)
+
+it.each([bot, reviewer])(
+  'shows inline and deferred submission reports in the issue thread for $type authors',
+  ({ id }) => {
+    vi.stubGlobal('location', new URL('https://koi.invalid'))
+    try {
+      const record = { ...submission, actorId: id }
+      const content = {
+        blocks: [
+          { type: 'visual', summary: 'Daily counts', source: 'root = BarChart("Counts", "days", "day", "done")' },
+        ],
+        datasets: { days: [{ day: 'Monday', done: 5 }] },
+      }
+      const inline = render([{ ...record, data: { ...record.data, content } }])
+      expect(inline).toMatch(/<article[^>]*>.*Daily counts.*>Expand<.*<\/article>/s)
+      const deferred = render([{ ...record, data: { ...record.data, contentDeferred: true } }])
+      expect(deferred).toMatch(/<article[^>]*>.*Updated counts.*Load full report.*<\/article>/s)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   },
 )

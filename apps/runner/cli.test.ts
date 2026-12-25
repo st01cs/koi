@@ -51,7 +51,7 @@ function cli(args: string[], input = '') {
   })
 }
 it('AC-RUN-03/06/16 keeps local pauses independent of empty scans and hides expired inventory', async () => {
-  expect((await cli(['--version'])).out.trim()).toBe('1.3.0')
+  expect((await cli(['--version'])).out.trim()).toBe('1.4.1')
   expect((await cli(['pause', '--minutes', '30'])).code).toBe(0)
   expect(JSON.parse((await cli(['scan'])).out).profiles).toEqual([])
   expect(JSON.parse((await cli(['status'])).out)).toMatchObject({
@@ -70,6 +70,7 @@ it('AC-RUN-03/06/16 keeps local pauses independent of empty scans and hides expi
 }, 15000)
 
 it('AC-RUN-04/14/17/18 AC-26 pairs once, recovers lost rotation, gates chat and rework on local approval and stops on revocation', async () => {
+  const content = { blocks: [{ type: 'visual', summary: '3 open', source: 'root = Metric("Open", 3)' }] }
   await writeFile(
     join(bin, 'codex'),
     `#!/bin/sh
@@ -79,7 +80,9 @@ case "$*" in *--model*) exit 2;; esac
 input=$(cat)
 case "$input" in
   *chat-fixture*) printf '{"summary":"reply"}' ;;
-  *) printf '%s' "$input" > artifact; printf '{"summary":"work"}' ;;
+  *koi-visualize*) [ -f "$HOME/.agents/skills/koi-visualize/SKILL.md" ] || exit 3
+    printf '%s' "$input" > artifact; printf '%s' '${JSON.stringify({ summary: 'work', content })}' ;;
+  *) printf '{"summary":"plain"}' ;;
 esac`,
     { mode: 0o700 },
   )
@@ -146,6 +149,7 @@ esac`,
     revoked = false,
     leaseAttempts = 0,
     rotations = 0
+  let submission: unknown
   const results: string[] = [],
     approvals: boolean[] = [],
     actions: string[] = []
@@ -223,6 +227,7 @@ esac`,
       return send({
         job: {
           token,
+          visual: true,
           issue,
           rework,
           memories: [],
@@ -249,6 +254,7 @@ esac`,
     }
     if (req.url?.startsWith(`/api/v2/runs/${id}/`) && req.headers.authorization === `Bearer ${token}`) {
       const action = req.url.split('/').pop()!
+      if (action === 'submit') submission = body.content
       actions.push(action === 'finish' ? `${action}-${body.status}-${body.summary}` : action)
       return send({ ...run, currentRevision: 1 })
     }
@@ -281,7 +287,8 @@ esac`,
     expect((await cli(['run'])).code).not.toBe(0)
     expect((await cli(['approve', '--agent', 'Local', '--project', projectId, '--trusted-host'])).code).toBe(0)
     await vi.waitFor(() => expect(results).toEqual([isolated ? 'reply' : 'denied']), { timeout: 10000 })
-    await vi.waitFor(() => expect(actions).toContain('finish-succeeded-work'), { timeout: 10000 })
+    await vi.waitFor(() => expect(actions.some((a) => a.startsWith('finish-'))).toBe(true), { timeout: 10000 })
+    expect(submission).toEqual(content)
     expect(leaseAttempts).toBe(3)
     expect(approvals).toContain(true)
     expect(actions).toEqual(['heartbeat', 'checkpoint', 'heartbeat', 'submit', 'finish-succeeded-work'])

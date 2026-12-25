@@ -1,5 +1,7 @@
 # MVP 产品需求：人类与 Bot 共同管理项目
 
+**Thread 可视化专项**：[P1 范围](../visual-content.md)为双 Thread 的生成式内容、40 个逻辑组件、版本、权限和恢复；P2、P3 不纳入本次交付。[专项验收](visual-acceptance.md)按[证据表](../verification/visual.md)分项记录。
+
 **首版变更（Q202–Q360）**：以[九轮 Bot 设计](../product.md#bot-设计索引)和[升级规则](../bot-migration.md)为准。人类和 Bot 是业务参与者，Agent 只代表 Bot 执行。[新空间已提供 v2 路径](../runbook.md#bot-工作空间)，尚未完成旧实例切换或整体验收。
 
 **接入流程修订（Q361–Q443）**：默认从[已关联的 Runner 发现 Agent](../bot-runtime.md#先关联-runner再接入-agent)，优先[复用经授权的本地配置](../bot-runtime.md#本地配置与账号授权)，默认跟随本地模型。保留高级手动配置。无项目或仓库也能接入并在获准后聊天，按任务[自动选择工作区](../bot-runtime.md#按任务选择工作区)。使用本地仓库不等于允许写入原目录。[三步向导](../bot-interfaces.md#agent-接入向导)支持唯一候选直达确认、分项授权、草稿恢复和按场景检查能力。支持[分级暂停与解除关联](../bot-runtime.md#暂停与解除关联)、[设备更换与文件保护](../bot-runtime.md#设备变化与文件保护)及[本机与空间管理](../bot-interfaces.md#runner-维护入口)。[旧接入配置不做兼容迁移](../bot-migration.md#接入配置边界)。此项为设计目标。

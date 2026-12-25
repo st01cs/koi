@@ -1,6 +1,6 @@
 ---
 name: verify-koi
-description: "验证 koi 的 Web、CLI、MCP 和 REST 用户流程。需要复现改动、回归看板、Jira 导入、旧 Agent 交付、Bot 身份与执行、Runner 配对和 Agent 接入、Thread 评审与返工、Bot Home、会话、迁移或移动评审、提供截图与状态回读证据时使用。"
+description: "验证 koi 的 Web、CLI、MCP 和 REST 用户流程。需要复现改动、回归看板、Jira 导入、旧 Agent 交付、Bot 身份与执行、Runner 配对和 Agent 接入、Thread 可视化、评审与返工、Bot Home、会话、迁移或移动评审、提供截图与状态回读证据时使用。"
 ---
 
 # verify-koi
@@ -24,6 +24,8 @@ export PATH="$PWD/.local/tools/node_modules/.bin:$PWD/.local/tools/node_modules/
 首次安装运行 `pnpm install --frozen-lockfile`。浏览器按 `CHROMIUM` 绝对路径、macOS 的 `/Applications/Chromium.app/Contents/MacOS/Chromium`、Playwright Chromium 顺序选择；缺失时执行 `pnpm exec playwright install chromium`。无需 `.env`、Docker 或预置数据库。
 
 ```sh
+# 双 Thread 合成图表、链接、筛选、响应式截图和无障碍快照，不启动模型
+.agents/skills/verify-koi/verify.mjs run visual
 # 一次性执行；也可只保留需要的场景名
 .agents/skills/verify-koi/verify.mjs run board jira delivery mobile
 # Runner 接入、授权、自动接单与执行、生命周期。使用合成设备上报，不调用模型
@@ -67,7 +69,7 @@ drive board
 cleanup
 ```
 
-`drive runner`、`drive bot`、`drive recovery`、`drive jira`、`drive delivery`、`drive mobile`、`drive upgrade` 可在清理前各执行一次。它们是会话命令，不能直接在 shell 里运行。看板操作通过 Playwright 登录，点击 `lane-In Progress` 下的 `issue-ORB-8`，将 `issue-status` 切到 `In Review`，刷新并从 `nav-list` 重开；再让 Atlas 用 REST 和 CLI 回读。其他入口和断言以地图为准。需要重试时从新实例开始，不能改库或删除断言来满足前提。
+[`drive visual`](features/visual.md)、`drive runner`、`drive bot`、`drive recovery`、`drive jira`、`drive delivery`、`drive mobile`、`drive upgrade` 可在清理前各执行一次。它们是会话命令，不能直接在 shell 里运行。看板操作通过 Playwright 登录，点击 `lane-In Progress` 下的 `issue-ORB-8`，将 `issue-status` 切到 `In Review`，刷新并从 `nav-list` 重开；再让 Atlas 用 REST 和 CLI 回读。其他入口和断言以地图为准。需要重试时从新实例开始，不能改库或删除断言来满足前提。
 
 ## Evidence
 
@@ -85,4 +87,4 @@ cleanup
 
 ## Helpers
 
-唯一随技能分发的可执行文件是 [verify.mjs](verify.mjs)：`./.agents/skills/verify-koi/verify.mjs run board` 或 `./.agents/skills/verify-koi/verify.mjs launch`。它在临时目录内复用[Runner 接入](../../../tooling/runner-flow.ts)、[自动接单、送审与返工](../../../tooling/auto-assignment.ts)、[托管自动化](../../../tooling/bot-automation.ts)、[Bot 主链](../../../tooling/bot-flow.ts)、[浏览器审批](../../../tooling/bot-browser.ts)、[恢复](../../../tooling/bot-recovery.ts)、[旧库预检](../../../tooling/upgrade-behavior.ts)、[seed](../../../tooling/seed.ts)、[浏览器](../../../tooling/browser.ts)、[跨入口场景](../../../tooling/scenarios.ts)、[迁移](../../../tooling/migration-behavior.ts)、[交付](../../../tooling/entries.ts) 和 [移动操作](../../../tooling/ops-browser.mjs) 脚本。不要在共享演示环境直接运行这些写入脚本来代替隔离验证。
+[visual.mjs](visual.mjs) 由隔离实例复制到临时目录运行，不单独启动。唯一随技能分发的可执行文件是 [verify.mjs](verify.mjs)：`./.agents/skills/verify-koi/verify.mjs run board` 或 `./.agents/skills/verify-koi/verify.mjs launch`。它在临时目录内复用[Runner 接入](../../../tooling/runner-flow.ts)、[自动接单、送审与返工](../../../tooling/auto-assignment.ts)、[托管自动化](../../../tooling/bot-automation.ts)、[Bot 主链](../../../tooling/bot-flow.ts)、[浏览器审批](../../../tooling/bot-browser.ts)、[恢复](../../../tooling/bot-recovery.ts)、[旧库预检](../../../tooling/upgrade-behavior.ts)、[seed](../../../tooling/seed.ts)、[浏览器](../../../tooling/browser.ts)、[跨入口场景](../../../tooling/scenarios.ts)、[迁移](../../../tooling/migration-behavior.ts)、[交付](../../../tooling/entries.ts) 和 [移动操作](../../../tooling/ops-browser.mjs) 脚本。不要在共享演示环境直接运行这些写入脚本来代替隔离验证。

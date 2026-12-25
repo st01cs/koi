@@ -2,16 +2,17 @@ import { randomBytes } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { startRun } from '../../../../modules/execution/index.ts'
+import type { Bot, Issue } from '../../../../packages/contracts/index.ts'
 import { runnerPaths } from '../../../../packages/operations/home.ts'
-import type { Issue, Bot } from '../../../../packages/contracts/index.ts'
-import { assignmentBlock, pending } from '../activity/assignment/policy.ts'
-import { needsRework, reworkForLease } from '../activity/rework/index.ts'
-import { fail, type Context, type Register } from '../../core.ts'
+import { disabledVisualComponents, visualGenerationEnabled } from '../../../../packages/operations/visual.ts'
+import { type Context, fail, type Register } from '../../core.ts'
 import { digest } from '../../routes.ts'
 import { scope, tenant } from '../../session.ts'
+import { bot } from '../access.ts'
+import { assignmentBlock, pending } from '../activity/assignment/policy.ts'
+import { needsRework, reworkForLease } from '../activity/rework/index.ts'
 import { executionNotes } from '../memory/index.ts'
 import { bindingAllowed } from '../routing/index.ts'
-import { bot } from '../access.ts'
 
 export async function enqueue(
   c: Context,
@@ -203,5 +204,17 @@ export async function lease(db: PoolClient, workspace: unknown, deviceId: string
   )
   const issue = await c.issue(run.issueId)
   const memories = await executionNotes(c, issue.projectId, run.data.manifest)
-  return { job: { token, run, issue, directives: files.rows, memories, ...(rework && { rework }) } }
+  const visual = visualGenerationEnabled(process.env)
+  return {
+    job: {
+      token,
+      run,
+      issue,
+      directives: files.rows,
+      memories,
+      ...(rework && { rework }),
+      visual,
+      visualDisabled: visual ? disabledVisualComponents(process.env) : [],
+    },
+  }
 }

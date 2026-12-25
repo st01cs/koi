@@ -1,5 +1,9 @@
 # 产品定位
 
+## Thread 可视化设计索引
+
+[六轮设计](visual-content.md) · [V0–V9](roadmap/implementation-plan.md#可视化内容切片) · [AC-VIS-01–36](prd/visual-acceptance.md) · [验收状态](verification/visual.md)。专题编号独立于产品全局编号，已接入两套 Thread，未整体放行。
+
 面向人类与 Bot 共同工作的团队，复用 Jira 的核心项目管理概念。人类和 Bot 平等承担业务责任，Agent 代表所属 Bot 执行工作。
 
 **首版设计变更（Q202–Q360）**：以下是已确认的目标设计，不是当前产品能力。旧代码、历史 ADR 与旧验收记录中的 Agent 可能指业务主体；新模型分别追踪承担责任的 Bot 与实际执行的 Agent。
@@ -132,6 +136,8 @@
 - [ADR-0037：用 v2 切换身份契约，不兼容旧 Agent 写入](adr/0037-bot-contract-v2.md)
 - [ADR-0038：先关联 Runner，再为 Bot 接入 Agent](adr/0038-runner-first-onboarding.md)
 - [ADR-0039：复用本地引擎配置，不继承账号权限](adr/0039-local-engine-profiles.md)
+- [ADR-0040：可视化内容与渲染实现分离](adr/0040-visual-content.md) · [可视化内容专项设计](visual-content.md)
+- [ADR-0041：结构化正文与业务对象的生命周期](adr/0041-content-documents.md)
 - [ADR-0003：以 API 为先，核心操作不依赖 Web 界面](adr/0003-api-first.md)
 - [ADR-0004：优先交付自托管，领域模型兼容 SaaS](adr/0004-self-hosted-first.md)
 - [ADR-0020：高风险操作的确认由服务端校验](adr/0020-server-side-confirmation.md)

@@ -161,6 +161,7 @@ export function runProcess(
   signal: AbortSignal,
   secrets: (string | undefined)[],
   expected?: 'OK',
+  onContent?: (content: unknown) => void,
 ) {
   signal.throwIfAborted()
   return new Promise<string>((resolve, reject) => {
@@ -202,7 +203,7 @@ export function runProcess(
     child.stdin.end(prompt)
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (s: string) => {
-      if (output.length + s.length > 16384) stop()
+      if (output.length + s.length > (onContent ? 1056768 : 16384)) stop()
       else output += s
     })
     child.on('error', () => {
@@ -214,16 +215,34 @@ export function runProcess(
         return reject(Error(waitingForNetwork ? 'MODEL_NETWORK' : 'ADAPTER_FAILED'))
       try {
         if (expected && output.trim() === expected) return resolve(expected)
-        const { summary } = z.strictObject({ summary: z.string().trim().min(1).max(2000) }).parse(JSON.parse(output))
-        if (
-          (expected && summary !== expected) ||
-          secrets.some((v) => v && summary.includes(v)) ||
-          /bearer\s|(?:password|token|key|secret)\s*[:=]|(?:sk-|ghp_|github_pat_)[\w-]{10,}/i.test(summary)
-        )
-          throw Error()
+        const result = z
+          .strictObject({
+            summary: z.string().trim().min(1).max(2000),
+            ...(onContent && { content: z.record(z.string(), z.unknown()).optional() }),
+          })
+          .parse(
+            JSON.parse(output, (key, value) => {
+              for (const part of [key, value]) {
+                if (
+                  typeof part === 'string' &&
+                  (secrets.some((v) => v && part.includes(v)) ||
+                    /bearer\s|(?:password|token|key|secret)\s*[:=]|(?:sk-|ghp_|github_pat_)[\w-]{10,}/i.test(part))
+                )
+                  throw Error()
+              }
+              return value
+            }),
+          )
+        const { summary } = result
+        if (expected && summary !== expected) throw Error()
+        if (result.content) onContent?.(result.content)
         resolve(summary)
-      } catch {
-        reject(Error('UNSAFE_RESULT'))
+      } catch (error) {
+        const unexpectedContent =
+          !onContent &&
+          error instanceof z.ZodError &&
+          error.issues.some((issue) => issue.code === 'unrecognized_keys' && issue.keys.includes('content'))
+        reject(Error(unexpectedContent ? 'VISUAL_NOT_ENABLED' : 'UNSAFE_RESULT'))
       }
     })
   })

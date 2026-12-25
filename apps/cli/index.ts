@@ -154,6 +154,7 @@ function parameter(type: z.ZodType, value: string): unknown {
     type instanceof z.ZodNumber ||
     type instanceof z.ZodBoolean ||
     type instanceof z.ZodRecord ||
+    type instanceof z.ZodUnknown ||
     type instanceof z.ZodDiscriminatedUnion ||
     type instanceof z.ZodObject
   )

@@ -275,3 +275,71 @@ it('AC-RUN-08 distinguishes an engine waiting for the network without returning 
   const task = { ...input, chat: 'test', test: true, isolation: 'trusted-host' as const }
   await expect(executeLocal(task, AbortSignal.timeout(5000), opts)).rejects.toEqual(Error('MODEL_NETWORK'))
 })
+
+it('rejects unsolicited issue content on an older lease without exposing the response', async () => {
+  const { input, opts } = await fixture('codex', `cat >/dev/null; echo '{"summary":"ok","content":{"blocks":[]}}'`, {
+    CODEX_API_KEY: randomUUID(),
+  })
+  await expect(
+    executeLocal({ ...input, issue, isolation: 'trusted-host' }, AbortSignal.timeout(3000), opts),
+  ).rejects.toEqual(Error('VISUAL_NOT_ENABLED'))
+})
+
+it('AC-VIS-11/13 exposes the scoped skill only for eligible chat and issues and carries ordered content', async () => {
+  const content = {
+    blocks: [
+      { type: 'text', text: 'intro' },
+      { type: 'visual', summary: '3 open', source: 'root = Metric("Open", 3)' },
+    ],
+  }
+  const { input, opts } = await fixture(
+    'codex',
+    `
+skill="$HOME/.agents/skills/koi-visualize/SKILL.md"
+if grep -q 'koi-visualize v1'; then
+  [ -f "$skill" ] && [ ! -w "$skill" ] && [ ! -e .agents ] || exit 1
+  grep -q BarChart "$skill" || exit 2
+  grep -q FollowUp "$skill" && exit 3
+  printf '%s' '${JSON.stringify({ summary: '3 open', content })}'
+else
+  [ ! -e "$skill" ] || exit 4
+  printf '{"summary":"plain"}'
+fi`,
+    { CODEX_API_KEY: randomUUID() },
+  )
+  const task = { ...input, chat: 'Show a chart', isolation: 'trusted-host' as const }
+  const results: unknown[] = []
+  const visual = { disabled: ['FollowUp'], onContent: (value: unknown) => results.push(value) }
+  await expect(executeLocal(task, AbortSignal.timeout(3000), opts, visual)).resolves.toBe('3 open')
+  await expect(executeLocal({ ...task, chat: '只用一句话' }, AbortSignal.timeout(3000), opts, visual)).resolves.toBe(
+    'plain',
+  )
+  await expect(executeLocal(task, AbortSignal.timeout(3000), opts)).resolves.toBe('plain')
+  const work = {
+    ...input,
+    issue: { ...issue, description: '使用 koi-visualize 生成图表' },
+    isolation: 'trusted-host' as const,
+  }
+  await expect(executeLocal(work, AbortSignal.timeout(3000), opts, visual)).resolves.toBe('3 open')
+  await expect(
+    executeLocal({ ...work, issue: { ...issue, description: '仅文字' } }, AbortSignal.timeout(3000), opts, visual),
+  ).resolves.toBe('plain')
+  expect(results).toEqual([content, content])
+})
+
+it('AC-VIS-14 rejects credentials nested in datasets before transporting a result', async () => {
+  const { input, opts } = await fixture(
+    'claude',
+    `cat >/dev/null
+printf '{"summary":"ok","content":{"blocks":[],"datasets":{"data":[{"value":"%s"}]}}}' "$ANTHROPIC_API_KEY"`,
+    { ANTHROPIC_API_KEY: randomUUID() },
+  )
+  const results: unknown[] = []
+  await expect(
+    executeLocal({ ...input, chat: 'chart', isolation: 'trusted-host' }, AbortSignal.timeout(3000), opts, {
+      disabled: [],
+      onContent: (value) => results.push(value),
+    }),
+  ).rejects.toThrow('UNSAFE_RESULT')
+  expect(results).toEqual([])
+})

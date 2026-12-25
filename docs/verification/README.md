@@ -1,5 +1,9 @@
 # 本地交付与验收记录
 
+## Thread 可视化
+
+[AC-VIS-01–36 跟踪表](visual.md)：双 Thread 已通过合成浏览器测试，真实 Agent 未授权，未整体放行。
+
 ## Thread 评审与返工
 
 2026 年 12 月 25 日，M5.2、B4、B7（Q47–48、Q263，AC-07、AC-26、AC-27、AC-BOT-11–12 子项）。[复验步骤](../../.agents/skills/verify-koi/features/runner.md#thread-评审与返工)及[使用和升级说明](../runbook.md#评审与返工)。

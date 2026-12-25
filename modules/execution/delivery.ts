@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { type Context, Fault, fail, type Register } from '../../apps/api/core.ts'
 import type { Issue, RecordItem, Run } from '../../packages/contracts/index.ts'
+import { parseContent, saveContent } from '../content/index.ts'
 import {
   changeRecord,
   completeTask,
@@ -18,6 +19,7 @@ import {
 
 const delivery = z.object({
   summary: text,
+  content: z.unknown().optional(),
   revision: z.int().positive().optional(),
   artifacts: references.default([]),
   evidence: references.default([]),
@@ -60,7 +62,8 @@ export async function submit(c: Context, issue: Issue, run: Run) {
     ).rowCount
   )
     fail(409, 'HELPER_UNRESOLVED')
-  const input = parse(delivery, c.body)
+  const { content, ...input } = parse(delivery, c.body)
+  const document = content === undefined ? undefined : parseContent(content)
   if ((input.revision ?? run.revision) !== issue.revision)
     fail(409, 'REVISION_CHANGED', 'Read the current context and acknowledge its revision', {
       revision: issue.revision,
@@ -117,6 +120,7 @@ export async function submit(c: Context, issue: Issue, run: Run) {
     },
     issue.id,
   )
+  if (document) await saveContent(c, { recordId: submission.id }, document)
   if (input.reviewerId) await notify(c, issue, input.reviewerId, 'review', submission)
   if (bot && (issue.status === 'To Do' || issue.status === 'In Progress')) await advanceWorkflow(c, issue, 'In Review')
   return submission

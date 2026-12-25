@@ -4,6 +4,8 @@
 
 ## 版本选择
 
+[Thread 可视化：AC-VIS-01–36](visual.md)：`drive visual` 在隔离 v2 空间核对两套 Thread 的合成报告，不能证明真实生成。
+
 [Runner 专项：AC-RUN-01–24](runner.md)按 R0–R9 选择场景、设备、账号和证据。`drive runner` 只验证合成设备接入和控制，不启动外部模型。
 
 [Bot 专项：AC-BOT-01–30](bot.md)按 v2 契约检查、独立环境、交叉回读及恢复证据执行，按需使用 `upgrade`、`bot` 和 `recovery`。另有两个独立的[容量命令](bot.md#合成负载预检)。四个旧版驱动只验证 v1，不能证明 Bot 通过。

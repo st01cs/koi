@@ -1,3 +1,5 @@
+import { contentSummary, parseContent, readContent, readPreviews, saveContent } from '../../modules/content/index.ts'
+import { contentDetail } from './thread-content.ts'
 import { withDocument } from './document.ts'
 import { register as identities, registerProfile } from './agents.ts'
 import { z } from 'zod'
@@ -73,12 +75,35 @@ function managedActor(table: 'records' | 'events', c: Context) {
     ? `,(select username from bots where actor_id=${table}.actor_id and kind<>'ordinary') as managed_actor`
     : ''
 }
+function commentInput(kind: string, data: Record<string, unknown>, content: unknown) {
+  if (kind !== 'comment') {
+    if (content !== undefined) fail(400, 'COMMENT_REQUIRED')
+    return { data }
+  }
+  const { content: nested, ...fields } = data
+  if (nested !== undefined && content !== undefined) fail(400, 'DUPLICATE_CONTENT')
+  if (nested === undefined && content === undefined) return { data: fields }
+  const document = parseContent(nested === undefined ? content : nested)
+  return { data: { ...fields, body: contentSummary(document) }, document }
+}
 async function records(c: Context, inbox = false) {
   const q = c.query
   const { rows } = await c.db.query(
     `select *${managedActor('records', c)},count(*) over()::int as total from records where ($1::text is null or kind=$1) and ($2::uuid is null or issue_id=$2) and ($3::uuid is null or project_id=$3) and (kind<>'notification' or data->>'toId'=$4) and (kind not in ('memory','filter') or actor_id=$4::uuid or data->>'shared'='true') and ($5::text is null or data::text ilike '%'||$5||'%') order by id desc limit $6 offset $7`,
     [inbox ? 'notification' : q.kind, q.issueId, q.projectId, c.actor.id, q.q, ...pagination(c)],
   )
+  const owners = rows.filter((row) => row.kind === 'comment' || row.kind === 'submission')
+  const documents = await readPreviews(
+    c,
+    owners.map((row) => ({ recordId: row.id })),
+  )
+  for (const row of owners) {
+    delete row.data.content
+    const document = documents.get(row.id)
+    delete row.data.contentDeferred
+    if (document && 'deferred' in document) row.data.contentDeferred = true
+    else if (document) row.data.content = document
+  }
   return { items: rows.map(camel), total: rows[0]?.total ?? 0 }
 }
 async function list(c: Context) {
@@ -426,6 +451,7 @@ export function register(add: Register) {
       ).rows.map(camel),
     )
   })
+  add('GET', '/records/:id/content', (c) => contentDetail(c, { recordId: id.parse(c.params.id) }))
   add('GET', '/records/:id/document', async (c) =>
     page(
       (
@@ -439,10 +465,16 @@ export function register(add: Register) {
   add('GET', '/records', (c) => records(c))
   add('GET', '/inbox', (c) => records(c, true))
   add('POST', '/records', async (c) => {
-    const input = z.object({ kind: editable, issueId: id.nullish(), projectId: id.nullish(), data }).parse(c.body)
+    const input = z
+      .object({ kind: editable, issueId: id.nullish(), projectId: id.nullish(), data: data.optional() })
+      .parse(c.body)
     if (input.projectId) await project(c, input.projectId)
-    if (input.kind === 'comment' && (!input.issueId || !input.data.body)) fail(400, 'COMMENT_REQUIRED')
-    return c.record(input.kind, input.data, input.issueId, input.projectId)
+    if (!input.data && c.body.content === undefined) fail(400, 'INVALID_INPUT')
+    const { data: fields, document } = commentInput(input.kind, input.data ?? {}, c.body.content)
+    if (input.kind === 'comment' && (!input.issueId || !fields.body)) fail(400, 'COMMENT_REQUIRED')
+    const record = await c.record(input.kind, fields, input.issueId, input.projectId)
+    if (document) await saveContent(c, { recordId: record.id }, document)
+    return record
   })
   add('POST', '/inbox/:id/read', async (c) => {
     const row = (
@@ -464,7 +496,19 @@ export function register(add: Register) {
         (!c.admin && r.actorId !== c.actor.id && !['doc', 'sprint'].includes(r.kind))
       )
         fail(403, 'PROTECTED_RECORD')
-      const patch = withDocument(r.kind, data.parse(c.body.data ?? {}))
+      const { data: fields, document } = commentInput(r.kind, data.parse(c.body.data ?? {}), c.body.content)
+      const patch = withDocument(r.kind, fields)
+      if (r.kind === 'comment') {
+        if (c.body.contentVersion !== undefined && c.body.contentVersion !== row.content_version)
+          fail(409, 'VERSION_CONFLICT')
+        if (method === 'PATCH') {
+          if (r.actorId !== c.actor.id) fail(403, 'CONTENT_AUTHOR_REQUIRED')
+          if (document || (await readContent(c, { recordId: r.id }))) {
+            if (c.body.contentVersion === undefined && c.body.updatedAt === undefined) fail(409, 'VERSION_CONFLICT')
+            if (typeof fields.body !== 'string' || !fields.body.trim()) fail(400, 'COMMENT_REQUIRED')
+          }
+        }
+      }
       if (c.body.updatedAt !== undefined && c.body.updatedAt !== r.updatedAt) fail(409, 'VERSION_CONFLICT')
       if (r.kind === 'sprint') {
         if (patch.nextSprintId === r.id) fail(409, 'INVALID_NEXT_SPRINT')
@@ -494,16 +538,16 @@ export function register(add: Register) {
         recordId: r.id,
         projectId: r.projectId,
       })
-      return camel(
-        (
-          await c.db.query(
-            method === 'DELETE'
-              ? 'delete from records where id=$1 returning *'
-              : 'update records set data=data||$2::jsonb,updated_at=now() where id=$1 returning *',
-            method === 'DELETE' ? [r.id] : [r.id, patch],
-          )
-        ).rows[0],
-      )
+      const updated = (
+        await c.db.query(
+          method === 'DELETE'
+            ? 'delete from records where id=$1 returning *'
+            : 'update records set data=data||$2::jsonb,updated_at=now() where id=$1 returning *',
+          method === 'DELETE' ? [r.id] : [r.id, patch],
+        )
+      ).rows[0]
+      if (method === 'PATCH' && document) await saveContent(c, { recordId: r.id }, document, updated.content_version)
+      return camel(updated)
     })
   add('POST', '/files', (c) =>
     saveFile(

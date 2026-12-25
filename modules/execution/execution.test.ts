@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { context, type Context, type Json } from '../../apps/api/core.ts'
+import { register as registerRoutes } from '../../apps/api/routes.ts'
 import type { Actor, Issue, Run, RecordItem } from '../../packages/contracts/index.ts'
 import { register, tick } from './index.ts'
 
 const database = process.env.DATABASE_URL
 const local = database && ['localhost', '127.0.0.1'].includes(new URL(database).hostname)
 const handlers = new Map<string, (c: Context) => Promise<unknown>>()
+registerRoutes((method, path, fn) => handlers.set(`${method} ${path}`, fn))
 register((method, path, fn) => handlers.set(`${method} ${path}`, fn))
 const alice = randomUUID(),
   bob = randomUUID(),
@@ -214,6 +216,24 @@ describe.skipIf(!local)('execution on isolated PostgreSQL', () => {
     await call(bob, '/issues/:ref/claim', blocked.id)
     await rejected(start(blocked.id, bob), 'NOT_READY')
   })
+  it('projects submission visuals for reviewers after review without embedding them in record data', async () => {
+    const task = await create()
+    const run = await start(task.id)
+    const content = { blocks: [{ type: 'visual', summary: 'Two tasks', source: 'root = Metric("Tasks", 2)' }] }
+    const submit = (content: unknown) =>
+      call<RecordItem>(alice, '/runs/:id/submit', run.id, { summary: 'ready', reviewerId: bob, content })
+    await rejected(submit({ blocks: [] }), 'INVALID_CONTENT')
+    const record = await submit(content)
+    expect(record.data).not.toHaveProperty('content')
+    expect(record.data.version).toBe(1)
+    await call(bob, '/submissions/:id/review', record.id, { decision: 'approve' })
+    expect(await call(bob, 'GET /records', '', {}, { issueId: task.id, kind: 'submission' })).toMatchObject({
+      items: [{ id: record.id, data: { summary: 'ready', content } }],
+    })
+    expect(await call(bob, 'GET /records/:id/content', record.id)).toMatchObject(content)
+    expect(await call(bob, 'GET /records/:id/content', record.id, {}, { revision: '1' })).toMatchObject(content)
+  })
+
   it('requires acknowledgement of changed requirements and independent review per submission', async () => {
     const task = await create({ criteria: ['first', 'second'] }),
       run = await start(task.id)

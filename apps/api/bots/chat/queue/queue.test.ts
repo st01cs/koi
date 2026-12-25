@@ -428,3 +428,121 @@ test.skipIf(!local)(
     }
   },
 )
+
+test.skipIf(!local)(
+  'rich edits preserve history until withdrawal, including across plain-text replacements',
+  async () => {
+    const { c, call, read, close } = await fixture()
+    try {
+      const path = '/conversations/:conversationId/messages'
+      const content = {
+        blocks: [
+          { type: 'text', text: '@bots is quoted, not a summon' },
+          { type: 'visual', summary: 'Three', source: 'root = Metric("Count", 3)' },
+        ],
+      }
+      c.params.messageId = (await call<{ id: string }>('POST ' + path, { content })).id
+      expect((await read()).items[0]).toMatchObject({ content, text: '@bots is quoted, not a summon\n\nThree' })
+      const change = 'PATCH ' + path + '/:messageId'
+      await call(change, { action: 'edit', version: 1, content: { blocks: [{ type: 'text', text: 'corrected' }] } })
+      await expect(call(change, { action: 'edit', version: 1, content })).rejects.toThrow('CHAT_STALE')
+      await call(change, { action: 'edit', version: 2, text: 'plain' })
+      expect((await read()).items[0]?.content).toBeUndefined()
+      c.query = { revision: '1' }
+      const detail = 'GET ' + path + '/:messageId/content'
+      expect(await call(detail)).toMatchObject(content)
+      await call(change, { action: 'withdraw', version: 3 })
+      await expect(call(detail)).rejects.toThrow('CONTENT_NOT_FOUND')
+    } finally {
+      await close()
+    }
+  },
+)
+
+test.skipIf(!local)(
+  'one authorized Bot report persists a mixed reply and degrades only the invalid visual',
+  async () => {
+    const { send, report, read, close } = await fixture()
+    try {
+      const { jobId: id } = await send('show count', true)
+      expect(await report()).toMatchObject({ id, visual: true })
+      const metric = { type: 'visual', summary: 'Three', source: 'root = Metric("Count", 3)' }
+      const tail = { type: 'text', text: 'End' }
+      const chatResult = {
+        id,
+        text: 'ignored',
+        content: { blocks: [metric, { type: 'visual', summary: 'Fallback', source: 'root = Unknown()' }, tail] },
+      }
+      await report({ chatResult })
+      await report({ chatResult })
+      const { items } = await read()
+      expect(items).toHaveLength(2)
+      expect(items[1]).toMatchObject({
+        text: 'Three\n\nFallback\n\nEnd',
+        content: { blocks: [metric, { type: 'text', text: 'Fallback' }, tail] },
+      })
+    } finally {
+      await close()
+    }
+  },
+)
+
+test.skipIf(!local)('invalid Bot documents fail once and text-only requests never publish a chart', async () => {
+  const { send, report, read, close } = await fixture()
+  try {
+    const bad = await send('show count', true)
+    await report()
+    const block = { type: 'visual', summary: 'bad', source: 'root = Invalid()' }
+    const chatResult = { id: bad.jobId, text: 'bad', content: { blocks: [block, block, block] } }
+    await report({ chatResult })
+    await report({ chatResult })
+    expect((await read()).items).toMatchObject([{ jobStatus: 'failed' }])
+    const { jobId: id } = await send('plain text please', true)
+    expect(await report()).toMatchObject({ id, visual: false })
+    await report({
+      chatResult: { id, text: 'Three', content: { blocks: [{ ...block, source: 'root = Metric("Count", 3)' }] } },
+    })
+    const reply = (await read()).items[2]
+    expect(reply?.text).toBe('Three')
+    expect(reply?.content).toBeUndefined()
+  } finally {
+    await close()
+  }
+})
+
+test.skipIf(!local)(
+  'complete visual blocks survive reconnect, reject rewrites and finalize into a linked version',
+  async () => {
+    const { c, call, read, close } = await fixture()
+    try {
+      const path = '/conversations/:conversationId/messages'
+      const change = 'PATCH ' + path + '/:messageId'
+      const visual = { type: 'visual', summary: 'Three', source: 'root = Metric("Count", 3)' }
+      const content = { blocks: [visual] }
+      const first = await call<{ id: string }>('POST ' + path, { stream: true, content })
+      c.params.messageId = first.id
+      expect((await read()).items[0]).toMatchObject({
+        state: 'streaming',
+        content: { interactive: false, blocks: [visual] },
+      })
+      await expect(
+        call(change, { action: 'append', version: 1, content: { blocks: [{ ...visual, summary: 'changed' }] } }),
+      ).rejects.toThrow('CHAT_PREVIEW_CHANGED')
+      await call(change, { action: 'append', version: 1, text: 'done' })
+      await expect(call(change, { action: 'finish', version: 1 })).rejects.toThrow('CHAT_STALE')
+      await call(change, { action: 'finish', version: 2 })
+      expect((await read()).items[0]).toMatchObject({
+        state: 'complete',
+        text: 'Three\n\ndone',
+        content: { blocks: [visual, { type: 'text', text: 'done' }] },
+      })
+      await call('POST ' + path, { previousReportId: first.id, content })
+      expect((await read()).items[1]).toMatchObject({ previousReportId: first.id })
+      await expect(call('POST ' + path, { previousReportId: randomUUID(), content })).rejects.toThrow(
+        'CHAT_REPORT_UNAVAILABLE',
+      )
+    } finally {
+      await close()
+    }
+  },
+)

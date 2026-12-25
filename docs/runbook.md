@@ -200,3 +200,27 @@ pnpm screenshots
 - **仓库**：维护[验收摘要](verification/README.md)、[产品截图](screenshots/index.html)和复现脚本。更新截图时，逐张核对合成数据和界面，确认不含凭证、个人信息或内部地址，再手动替换 `docs/screenshots/` 中的对应图片。普通测试不得改写文档。
 - **CI**：[工作流](../.github/workflows/ci.yml) 成功后，仅打包指定的合成截图和构建文件 SHA-256 清单。默认分支推送保留 30 天，PR 及其他推送保留 14 天。不上传整个 `.audit/`、`.local/`、失败页面、原始日志或环境文件。
 - **发布**：正式验收后，将复核过的报告、必要截图、提交 ID 和对应构建清单随 Release 或受控存储长期保存。CI 的临时产物不代替发布验收。
+
+## Thread 可视化
+
+工单交付图表需要先迁移 `modules/content/submissions` 并更新 API，再在实际领取任务的设备上[更新 Runner 至 1.4.0](../apps/runner/README.md#issue-thread-charts)。仅重启服务端不能更新设备。旧交付只有摘要时，升级后由评审人请求修改，生成新的交付版本。含三张及以上图表的单块报告默认显示摘要，点击「展开」查看。
+
+先在专库执行冻结安装和 `pnpm db:migrate`。新增修订、尝试、会话预览和受限章节迁移；旧纯文本无需改写。使用 [verify-koi 可视化场景](../.agents/skills/verify-koi/features/visual.md) 的 `run visual`，回归会话和执行时使用 `run visual runner bot`。外部模型另行授权。
+
+在已授权的 v2 工作空间中用 `pnpm cli visual discover --help` 查看调用方式。操作目录的 `visual discover` 返回当前组件参数顺序；`visual chart` 构造柱图，`visual validate` 校验，不发布。`chat send` 使用 `content`，`record create` 以评论的 `data.content` 提交。示例正文：
+
+```json
+{
+  "blocks": [
+    {"type":"text","markdown":true,"text":"**本周完成情况**"},
+    {"type":"visual","origin":"example","summary":"周一 3 项，周二 5 项。","source":"root = BarChart(\"完成量（项）\", \"days\", \"day\", \"count\")"}
+  ],
+  "datasets":{"days":[{"day":"周一","count":3},{"day":"周二","count":5}]}
+}
+```
+
+每条 OpenUI 语句独占一行；只接受命名树、静态参数和已注册组件。可选 `transforms` 以数据集名为键，依次执行 `filter`、`bucket`、`group`、`sort`，只保留物化结果。大于 64 KiB 的已提交正文在列表标为 `contentDeferred`，从原消息或评论的 `/content` 入口按当前权限回读。流式 `append` 提交累计已完成块，不能改写先前块；`finish` 正式提交。重新发布时可用 `previousReportId` 关联同一作者、同一会话中的报告。
+
+共享主体仅写共同可见信息。独立附录通过 `sections: [{projectId, content}]` 传入；只在正式写入时支持，不进入共享摘要，项目授权每次读取重查。不要在共享文字、汇总或图例中暴露附录结论。系统无法从任意自然语言反推其所有来源。无项目的自动聊天结果与流式预览不接收受限附录。
+
+按需将 `KOI_VISUAL_GENERATION`、`KOI_VISUAL_SKILL`、`KOI_VISUAL_SUBMIT`、`KOI_VISUAL_INTERACTION`、`KOI_VISUAL_RENDER` 或 `KOI_VISUAL_MARKDOWN` 设为 `0`；`KOI_VISUAL_DISABLED_COMPONENTS` 接受逗号分隔的组件名。统一更新服务进程配置并重启，重新读取历史报告并检查发现结果、拒写或降级。恢复配置后重启并回读原修订，不回滚 SQL。开关不授予权限，不清除用户已保存的副本。

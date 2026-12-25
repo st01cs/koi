@@ -28,6 +28,11 @@ export const migrations = [
   'apps/api/bots/routing/scope',
   'apps/api/bots/activity/assignment',
   'apps/api/bots/activity/rework',
+  'modules/content',
+  'modules/content/attempts',
+  'apps/api/bots/chat/visual',
+  'modules/content/sections',
+  'modules/content/submissions',
 ]
 
 export const legacyFacts = () => readFile('apps/api/preflight/identity-facts.sql', 'utf8')

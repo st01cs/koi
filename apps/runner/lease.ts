@@ -20,6 +20,8 @@ export const lease = z.object({
     .object({
       token: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
       issue: issueSchema,
+      visual: z.boolean().optional(),
+      visualDisabled: z.array(z.string()).optional(),
       rework: reworkContext.optional(),
       run: live.extend({
         data: z.object({
@@ -67,7 +69,7 @@ export async function executeLease(
   runEngine: (
     stop: AbortSignal,
     checkpoint: (summary: string, artifacts: string[]) => Promise<unknown>,
-  ) => Promise<{ summary: string; artifacts: string[] }>,
+  ) => Promise<{ summary: string; artifacts: string[]; content?: unknown }>,
 ) {
   const { run, issue, token } = job
   const { data } = run
@@ -138,29 +140,53 @@ export async function executeLease(
     watchdog = watch().catch(() => {
       if (!monitor.aborted) lost.abort()
     })
-    const { summary, artifacts } = await runEngine(stop, (summary, artifacts) =>
+    const { summary, artifacts, content } = await runEngine(stop, (summary, artifacts) =>
       post('checkpoint', { summary, artifacts }),
     )
-    if ([credential, token, config.pairCode].some((value) => value && summary.includes(value)))
+    const payload = JSON.stringify({ summary, content })
+    if (
+      [credential, token, config.pairCode].some(
+        (value) => value && (summary.includes(value) || payload.includes(value)),
+      )
+    )
       throw Error('UNSAFE_RESULT')
     done.abort()
     await watchdog
     await heartbeat()
     submitting = true
-    await post('submit', { summary, artifacts, revision: run.revision })
+    await post('submit', { summary, artifacts, revision: run.revision, content })
     stop.throwIfAborted()
     await post('finish', { status: 'succeeded', summary })
     console.log('Device run submitted and finished.')
     return true
-  } catch {
+  } catch (error) {
     done.abort()
     await watchdog
+    const message = error instanceof Error ? error.message : ''
+    let reason = 'EXECUTION_FAILED'
+    if (submitting) reason = 'SUBMISSION_UNCERTAIN'
+    else if (lost.signal.aborted) reason = 'LEASE_LOST'
+    else if (signal.aborted) reason = 'DEVICE_STOPPED'
+    else if (deadline.aborted) reason = 'TIMEOUT'
+    else if (
+      [
+        'VISUAL_NOT_ENABLED',
+        'UNSAFE_RESULT',
+        'ADAPTER_FAILED',
+        'MODEL_NETWORK',
+        'PROFILE_CHANGED',
+        'LOGIN_REQUIRED',
+        'RESOURCE_BUSY',
+      ].includes(message)
+    )
+      reason = message
+    const summary = `Device run interrupted. ${reason}`
     // A lost submission response is not evidence that the server rejected the result.
     if (!submitting && !lost.signal.aborted) {
       if (signal.aborted) await post('cancel', { reason: 'Device stopped.' }).catch(() => {})
-      else await post('finish', { status: 'failed', summary: 'Device run interrupted.' }).catch(() => {})
+      else await post('finish', { status: 'failed', summary }).catch(() => {})
     }
-    console.error('Device run interrupted. Reconcile retained work before retrying.')
+    console.error(`${summary}. Reconcile retained work before retrying.`)
     return false
   } finally {
     clearTimeout(expiry)

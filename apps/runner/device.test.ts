@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { main, prepareRunner } from './index.ts'
-import { lease } from './lease.ts'
+import { executeLease, lease } from './lease.ts'
 
 const spawn = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', async (original) => ({
@@ -427,6 +427,34 @@ it('cancels the leased run on a local stop without starting an engine', async ()
   }
 }, 20000)
 
+it.each(['UNSAFE_RESULT', 'ADAPTER_FAILED', 'EXECUTION_FAILED'])(
+  'reports only a safe failure code %s',
+  async (code) => {
+    const f = await fixture()
+    try {
+      await executeLease(
+        { ...f.config, version: 'v2' },
+        { ...f.binding, timeoutSeconds: 30 },
+        lease.parse({ job: f.job }).job!,
+        f.credential,
+        async () => {},
+        new AbortController().signal,
+        async () => {
+          throw Error(code === 'EXECUTION_FAILED' ? `ADAPTER_FAILED: ${f.job.token}` : code)
+        },
+      )
+      expect(f.requests.find((r) => r.path.endsWith('/finish'))?.body).toMatchObject({
+        status: 'failed',
+        summary: `Device run interrupted. ${code}`,
+      })
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining(code))
+      expect(f.output()).not.toContain(f.job.token)
+    } finally {
+      await f.cleanup()
+    }
+  },
+)
+
 it('rejects a stale revision at the initial heartbeat without a checkpoint or terminal write', async () => {
   const f = await fixture()
   try {
@@ -438,6 +466,7 @@ it('rejects a stale revision at the initial heartbeat without a checkpoint or te
     expect(f.requests.filter((req) => req.path.startsWith('/runs/')).map((req) => req.path)).toEqual([
       `${f.runPath}/heartbeat`,
     ])
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('LEASE_LOST'))
     expect(spawn).not.toHaveBeenCalled()
   } finally {
     await f.cleanup()
@@ -475,6 +504,7 @@ it('does not contradict or replay a submission when its response is lost', async
       `${f.runPath}/submit`,
     ])
     expect(f.output()).not.toContain(f.job.token)
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('SUBMISSION_UNCERTAIN'))
     expect(f.output()).not.toContain('submitted and finished')
   } finally {
     await f.cleanup()

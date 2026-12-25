@@ -18,6 +18,8 @@ const chat = selection.extend({
   id: z.uuid(),
   prompt: z.string().min(1).max(65536),
   test: z.boolean(),
+  visual: z.boolean().optional(),
+  visualDisabled: z.array(z.string()).default([]),
   expiresAt: z.iso.datetime(),
 })
 const snapshot = z.object({
@@ -255,6 +257,7 @@ export async function daemon(
     }
     const monitor = watch().catch(() => done.abort())
     try {
+      let content: unknown
       const text = await executeLocal(
         {
           root,
@@ -272,11 +275,23 @@ export async function daemon(
         },
         stop,
         await local.options(),
+        job.visual
+          ? {
+              disabled: job.visualDisabled,
+              onContent(value) {
+                content = value
+              },
+            }
+          : undefined,
       )
       stop.throwIfAborted()
-      if (text.includes(credential) || !approved(job, await local.grants(), cache.profiles, isolated))
+      if (
+        text.includes(credential) ||
+        (content !== undefined && JSON.stringify(content).includes(credential)) ||
+        !approved(job, await local.grants(), cache.profiles, isolated)
+      )
         return { id, error: 'denied' }
-      return chatResultSchema.parse({ id, text })
+      return chatResultSchema.parse({ id, text, ...(content !== undefined && { content }) })
     } catch (error) {
       if (job.test) console.error(`Live test failed: ${job.engine} [${testFailure(error, timeout.aborted)}]`)
       return { id, error: timeout.aborted ? 'timeout' : 'failed' }
@@ -350,6 +365,7 @@ export async function daemon(
         const artifacts = [`runner:${run.id}`]
         await checkpoint('Local execution authorized.', artifacts)
         await check()
+        let content: unknown
         const summary = await executeLocal(
           {
             root,
@@ -376,9 +392,17 @@ export async function daemon(
           },
           stop,
           await local.options(),
+          work.visual
+            ? {
+                disabled: work.visualDisabled ?? [],
+                onContent(value) {
+                  content = value
+                },
+              }
+            : undefined,
         )
         await check()
-        return { summary, artifacts }
+        return { summary, artifacts, content }
       },
     )
     await record(root, run.id, success)

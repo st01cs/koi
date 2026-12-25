@@ -1,3 +1,13 @@
+import { isDeepStrictEqual } from 'node:util'
+import {
+  contentSummary,
+  parseContent,
+  projectContent,
+  readContent,
+  readPreviews,
+  saveContent,
+} from '../../../../modules/content/index.ts'
+import { contentDetail } from '../../thread-content.ts'
 import { z } from 'zod'
 import {
   type Chat,
@@ -80,7 +90,7 @@ async function watch(c: Context) {
     .parse(c.query.after ?? 0)
   const { rows } = await c.db.query<ChatMessage & { changed: number }>(
     `select m.id,m.actor_id as "actorId",m.body as text,m.position,m.changed,m.version,m.state,
-    m.reply_to as "replyTo",m.resolved,m.wake_ids as "wakeIds",
+    m.reply_to as "replyTo",m.visual_preview as content,m.previous_report as "previousReportId",m.resolved,m.wake_ids as "wakeIds",
     ${jobStatusSql} as "jobStatus",j.expires_at as "expiresAt",
     array(select issue_id from chat_sources s where s.room_id=m.room_id and s.message_id=m.id order by issue_id) as "issueIds",
     case when r.id is not null then jsonb_build_object('id',r.id,'kind',r.kind,'issueId',r.issue_id,'status',r.data->>'status',
@@ -92,7 +102,21 @@ async function watch(c: Context) {
     [chat.id, after, chat.projectId],
   )
   const more = rows.length > 100
-  return { items: rows.slice(0, 100), cursor: more ? rows[99]!.changed : chat.cursor, more }
+  const items = rows.slice(0, 100)
+  const documents = await readPreviews(
+    c,
+    items.filter((m) => m.state === 'complete' && !m.card).map((m) => ({ roomId: chat.id, messageId: m.id })),
+  )
+  for (const item of items) {
+    const document = documents.get(item.id)
+    if (document && 'deferred' in document) {
+      item.contentDeferred = true
+      delete item.content
+    } else if (document) item.content = document
+    else if (item.content) item.content = { ...projectContent(item.content), interactive: false }
+    else delete item.content
+  }
+  return { items, cursor: more ? rows[99]!.changed : chat.cursor, more }
 }
 
 async function send(c: Context) {
@@ -100,10 +124,28 @@ async function send(c: Context) {
   if ((input.agentId && input.run !== true) || (input.model && !input.agentId)) fail(422, 'CHAT_SELECTION_REQUIRES_RUN')
   const chat = await room(c, true)
   const members = await recipients(c, chat.participantIds, chat.projectId)
+  if (input.content !== undefined && process.env.KOI_VISUAL_SUBMIT === '0') fail(403, 'VISUAL_SUBMIT_DISABLED')
+  const document = input.content === undefined ? undefined : parseContent(input.content)
+  if (document?.sections && (input.stream || input.run)) fail(422, 'CONTENT_SCOPE_DRAFT')
+  if (document) input.text = contentSummary(document)
   if (!input.text?.trim() && !input.recordId && !input.stream) fail(422, 'CHAT_EMPTY')
   if (input.recordId && (input.stream || input.text)) fail(422, 'CHAT_CARD_ONLY')
+  if (input.previousReportId) {
+    const previous = await readContent(c, { roomId: chat.id, messageId: input.previousReportId })
+    const own = await c.db.query(
+      `select from chat_messages where room_id=$1 and id=$2 and actor_id=principal() and state='complete'`,
+      [chat.id, input.previousReportId],
+    )
+    if (
+      !own.rowCount ||
+      !previous?.blocks.some((b) => b.type === 'visual') ||
+      !document?.blocks.some((b) => b.type === 'visual') ||
+      input.stream
+    )
+      fail(409, 'CHAT_REPORT_UNAVAILABLE')
+  }
   const targets = new Set(input.mentionIds)
-  const summon = input.summon || /(?:^|\s)@bots\b/i.test(input.text ?? '')
+  const summon = input.summon || (!document && /(?:^|\s)@bots\b/i.test(input.text ?? ''))
   if (summon && !(c.admin && c.actor.type === 'human')) fail(403, 'CHAT_SUMMON_DENIED')
   if (input.replyTo) {
     const {
@@ -136,8 +178,8 @@ async function send(c: Context) {
   const {
     rows: [message],
   } = await c.db.query(
-    `insert into chat_messages(room_id,body,reply_to,record_id,state,wake_ids,position,changed)
-    values($1,$2,$3,$4,$5,$6,$7,$7) returning id,version,state`,
+    `insert into chat_messages(room_id,body,reply_to,record_id,state,wake_ids,position,changed,visual_preview,previous_report)
+    values($1,$2,$3,$4,$5,$6,$7,$7,$8,$9) returning id,version,state`,
     [
       chat.id,
       input.text ?? null,
@@ -146,8 +188,11 @@ async function send(c: Context) {
       input.stream ? 'streaming' : 'complete',
       wakeIds,
       cursor,
+      input.stream ? document : null,
+      input.previousReportId,
     ],
   )
+  if (document && !input.stream) await saveContent(c, { roomId: chat.id, messageId: message.id }, document)
   await c.event('chat.sent', null, { projectId: chat.projectId })
   if (input.run !== true) return { ...message, cursor }
   const job = await enqueue(c, {
@@ -163,12 +208,12 @@ async function send(c: Context) {
 type StoredMessage = Pick<
   ChatMessage,
   'id' | 'actorId' | 'version' | 'text' | 'state' | 'replyTo' | 'resolved' | 'wakeIds'
-> & { recordId: string | null }
+> & { recordId: string | null; preview?: ChatMessage['content'] }
 async function message(c: Context, chat: Chat) {
   const {
     rows: [row],
   } = await c.db.query<StoredMessage>(
-    `select id,actor_id as "actorId",body as text,version,state,reply_to as "replyTo",resolved,record_id as "recordId",wake_ids as "wakeIds"
+    `select id,actor_id as "actorId",visual_preview as preview,body as text,version,state,reply_to as "replyTo",resolved,record_id as "recordId",wake_ids as "wakeIds"
     from chat_messages where room_id=$1 and id=$2`,
     [chat.id, z.uuid().parse(c.params.messageId)],
   )
@@ -204,7 +249,7 @@ export function transition(m: StoredMessage, change: z.infer<typeof changeMessag
       break
     case 'append':
     case 'finish': {
-      const body = (m.text ?? '') + (text ?? '')
+      const body = change.content === undefined ? (m.text ?? '') + (text ?? '') : (text ?? '')
       if (live && body.length <= 16000 && (action === 'finish' ? body.trim() : text))
         return { ...m, text: body, state: action === 'finish' ? 'complete' : m.state }
       break
@@ -217,6 +262,28 @@ async function change(c: Context) {
   const input = changeMessage.parse(c.body)
   const chat = await room(c, true)
   const before = await message(c, chat)
+  if (input.content !== undefined && !['edit', 'append', 'finish'].includes(input.action))
+    fail(422, 'CHAT_UNEXPECTED_CONTENT')
+  let document = input.content === undefined ? undefined : parseContent(input.content)
+  if (before.preview && (input.action === 'append' || input.action === 'finish')) {
+    const old = before.preview
+    if (!document) {
+      document = parseContent({
+        ...old,
+        blocks: input.text ? [...old.blocks, { type: 'text', text: input.text }] : old.blocks,
+      })
+    } else if (
+      !isDeepStrictEqual(old.blocks, document.blocks.slice(0, old.blocks.length)) ||
+      Object.entries(old.datasets ?? {}).some(([key, rows]) => !isDeepStrictEqual(rows, document?.datasets?.[key]))
+    )
+      fail(409, 'CHAT_PREVIEW_CHANGED')
+  }
+  if (document) {
+    if (document.sections && input.action === 'append') fail(422, 'CONTENT_SCOPE_DRAFT')
+    if (process.env.KOI_VISUAL_SUBMIT === '0') fail(403, 'VISUAL_SUBMIT_DISABLED')
+    input.content = document
+    input.text = contentSummary(document)
+  }
   const next = transition(before, input, c.actor.id)
   if (input.action !== 'withdraw' && input.action !== 'stop') await recipients(c, chat.participantIds, chat.projectId)
   if (
@@ -248,7 +315,7 @@ async function change(c: Context) {
   } = await c.db.query(
     `update chat_messages set body=$3,state=$4,resolved=$5,record_id=$6,wake_ids=$7,
     previous=case when $4='withdrawn' then '{}'::text[] when $8 then array_append(previous,body) else previous end,
-    version=version+1,changed=$9 where room_id=$1 and id=$2 returning id,state,version`,
+    visual_preview=$10,version=version+1,changed=$9 where room_id=$1 and id=$2 returning id,state,version`,
     [
       chat.id,
       next.id,
@@ -259,8 +326,11 @@ async function change(c: Context) {
       next.wakeIds,
       input.action === 'edit',
       cursor,
+      input.action === 'append' ? document : before.preview,
     ],
   )
+  if (document && next.state === 'complete')
+    await saveContent(c, { roomId: chat.id, messageId: before.id }, document, result.version)
   await c.event('chat.' + input.action, null, { projectId: chat.projectId })
   return { ...result, cursor }
 }
@@ -310,6 +380,12 @@ export function register(add: Register) {
   add('GET', path + '/messages', watch)
   add('POST', path + '/messages', send)
   add('PATCH', path + '/messages/:messageId', change)
+  add('GET', path + '/messages/:messageId/content', async (c) => {
+    const chat = await room(c)
+    const row = await message(c, chat)
+    if (row.state !== 'complete') fail(404, 'CONTENT_NOT_FOUND')
+    return contentDetail(c, { roomId: chat.id, messageId: row.id })
+  })
   add('GET', path + '/messages/:messageId/context', delegate)
   add('POST', path + '/read', async (c) => {
     const chat = await room(c)

@@ -3,6 +3,7 @@ import { device } from './bots/routing/index.ts'
 import { register as bots } from './bots/index.ts'
 import { describe, openapi } from './spec.ts'
 import { randomUUID } from 'node:crypto'
+import { registerVisual } from './visual.ts'
 import { registerChannel } from './channel.ts'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -51,6 +52,8 @@ api.setErrorHandler((err: unknown, req, reply) => {
       'Invalid request',
       err.issues.map((i) => ({ path: i.path, code: i.code })),
     )
+  if (err instanceof Error && 'code' in err && err.code === 'INVALID_CONTENT' && 'path' in err)
+    err = new Fault(400, err.code, err.message, { path: err.path })
   if (!(err instanceof Fault)) {
     const e = err as { code?: string; statusCode?: number; message?: string; stack?: string }
     const status =
@@ -195,6 +198,7 @@ for (const registerShared of [register, execution, migration]) {
 }
 automation(add)
 registerRules(modern)
+registerVisual(modern)
 bots(modern)
 api.get(product.apiV2 + '/me', async (req) => me(await identity(req), req.headers['x-workspace-id']?.toString()))
 api.post(product.apiV2 + '/workspaces', async (req) => newSpace(await identity(req), req.body, true))

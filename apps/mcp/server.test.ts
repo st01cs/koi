@@ -33,6 +33,11 @@ api.get('/api/v2/me', async (req) => ({
   actor: { id: 'human' },
   workspace: { id: req.headers['x-workspace-id'], botModel: true },
 }))
+api.post('/api/v2/visual/validate', async (_req, reply) =>
+  reply
+    .code(400)
+    .send({ error: { code: 'INVALID_CONTENT', message: 'invalid', details: { path: 'blocks.0.source' } } }),
+)
 api.get('/api/v2/projects', async () => ({ items: [] }))
 api.post('/api/v2/bots', async (req) => ({ ...(req.body as object), id: botId, version: 1 }))
 api.patch('/api/v2/issues/:ref', async (req) => ({
@@ -117,6 +122,23 @@ test.each(['stdio', 'http'])(
           expect(names).toEqual(
             expect.arrayContaining(['bot_get', 'bot_list', 'member_list', 'issue_actions', 'issue_claim']),
           )
+          expect(names).toEqual(
+            expect.arrayContaining([
+              'visual_discover',
+              'visual_validate',
+              'visual_chart',
+              'chat_content',
+              'record_content',
+            ]),
+          )
+          const invalid = await client.callTool({
+            name: 'visual_validate',
+            arguments: { content: { blocks: [{ type: 'visual', source: 'bad', summary: '3' }] } },
+          })
+          expect(invalid).toMatchObject({
+            isError: true,
+            structuredContent: { error: { code: 'INVALID_CONTENT', details: { path: 'blocks.0.source' } } },
+          })
           expect(names).not.toContain('bot_token')
           expect(names).not.toContain('workspace_create')
           expect(client.getServerVersion()?.version).toBe('2.0.0')

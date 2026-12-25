@@ -1,3 +1,5 @@
+import { ReportVersions } from '../content/ReportVersions.tsx'
+import { Content } from '../content/Content.tsx'
 import { idempotencyKey } from '../idempotency.ts'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ChevronRight, Send } from 'lucide-react'
@@ -11,7 +13,7 @@ export default function Messages(props: Props) {
   const { client, actor, actors, projects, go } = props
   const t = useText(),
     action = useAction()
-  const [selected, select] = useState('')
+  const [selected, select] = useState(() => new URLSearchParams(globalThis.location?.hash.slice(1)).get('room') ?? '')
   const rooms = useQuery({
     queryKey: [client.workspace, actor.id, '/conversations'],
     queryFn: () => client.get<Page<Chat>>('/conversations'),
@@ -140,15 +142,20 @@ function Conversation({
   refresh,
   go,
   room,
+  actors,
+  projects,
   name,
 }: Props & { room: Chat; name: (id: string) => string }) {
   const t = useText(),
     action = useAction()
+  const composer = useRef<HTMLTextAreaElement>(null)
   const [text, setText] = useState('')
+  const [replyId, setReplyId] = useState('')
   const attempt = useRef<{ text: string; key: string } | null>(null)
   const path = `/conversations/${room.id}`
   const feed = useQuery({
     queryKey: [client.workspace, actor.id, path],
+    refetchInterval: (q) => (q.state.data?.items.some((m) => m.content?.sections || m.contentDeferred) ? 5000 : false),
     staleTime: 0,
     gcTime: 0,
     queryFn: async () => {
@@ -165,15 +172,37 @@ function Conversation({
   if (feed.error) return <Notice error={feed.error} retry={feed.refetch} />
   if (!feed.data) return <p role="status">…</p>
   const { items, cursor } = feed.data
+  const reply = items.find((m) => m.id === replyId && m.state === 'complete' && !m.resolved)
   return (
     <>
       <div data-testid="messages-feed" className="w-stack">
         {items.map((m) => (
-          <article key={m.id}>
+          <article key={m.id} data-message-id={m.id} tabIndex={-1}>
             <small>
               {name(m.actorId)} · {m.state}
             </small>
-            <p>{m.text}</p>
+            <Content
+              content={m.content}
+              client={client}
+              deferred={m.contentDeferred}
+              link={{ id: m.id, room: room.id, space: client.workspace, project: room.projectId }}
+              issueIds={m.issueIds}
+              participants={actors}
+              projects={projects}
+              open={(id) => go({ view: 'board', issue: id, project: room.projectId ?? '' })}
+              follow={
+                actor.role !== 'viewer'
+                  ? (prompt) => {
+                      setReplyId(m.replyTo ?? (m.resolved ? '' : m.id))
+                      setText((previous) => [previous, prompt].filter(Boolean).join('\n'))
+                      requestAnimationFrame(() => composer.current?.focus())
+                    }
+                  : undefined
+              }
+            >
+              <p>{m.text}</p>
+            </Content>
+            <ReportVersions message={m} items={items} />
             {m.card && (
               <button
                 type="button"
@@ -192,15 +221,24 @@ function Conversation({
           onSubmit={(e) => {
             e.preventDefault()
             void action.run(async () => {
-              if (attempt.current?.text !== text) attempt.current = { text, key: idempotencyKey() }
-              await client.post(`${path}/messages`, { text }, attempt.current.key)
+              const body = { text, replyTo: reply?.id }
+              const input = JSON.stringify(body)
+              if (attempt.current?.text !== input) attempt.current = { text: input, key: idempotencyKey() }
+              await client.post(`${path}/messages`, body, attempt.current.key)
+              setReplyId('')
               attempt.current = null
               setText('')
               refresh()
             })
           }}
         >
+          {reply && (
+            <button type="button" className="w-btn" onClick={() => setReplyId('')}>
+              × {t('回复', 'Reply')} #{reply.position}
+            </button>
+          )}
           <textarea
+            ref={composer}
             data-testid="messages-text"
             aria-label={t('消息内容', 'Message text')}
             maxLength={16000}

@@ -10,6 +10,7 @@ import {
 } from '../sdk/index.ts'
 import { registerActivity } from './activity.ts'
 import { registerBots } from './bots.ts'
+import { registerVisual } from './visual.ts'
 import { registerChat } from './chat.ts'
 import { registerDelivery } from './delivery.ts'
 import { registerDispatch } from './dispatch.ts'
@@ -325,9 +326,15 @@ add('record list', 'List comments, docs, sprints and records / 查询记录', 'G
 add('record create', 'Add doc, sprint, release, team, filter or worklog / 新增项目记录', 'POST', '/records', {
   ...scope,
   kind: z.enum(['doc', 'sprint', 'release', 'team', 'filter', 'worklog', 'comment', 'component', 'link']),
-  data: object,
+  data: object.optional(),
+  content: object.optional(),
 })
-add('record update', 'Edit record / 更新记录', 'PATCH', '/records/:recordId', { ...record, data: object })
+add('record update', 'Edit record / 更新记录', 'PATCH', '/records/:recordId', {
+  ...record,
+  data: object.optional(),
+  content: object.optional(),
+  contentVersion: number.positive().optional(),
+})
 add('record delete', 'Delete record / 删除记录', 'DELETE', '/records/:recordId', record, extended)
 add('file download', 'Download base64 attachment / 下载附件', 'GET', '/files/:fileId', { fileId: id }, extended)
 add('file upload', 'Attach base64 content / 上传附件', 'POST', '/files', {
@@ -556,6 +563,7 @@ for (const register of [
   registerActivity,
   registerMemory,
   registerChat,
+  registerVisual,
   registerDispatch,
   registerDelivery,
   registerRouting,

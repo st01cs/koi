@@ -24,12 +24,14 @@ import { basename, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from 'playwright'
+import { visualImages } from './visual.mjs'
 
 const root = resolve(import.meta.dirname, '../../..')
 const [mode, ...features] = process.argv.slice(2)
 const recipes = {
   runner: ['runner-flow.ts', 'auto-assignment.ts'],
   board: [],
+  visual: [],
   jira: ['browser.ts', 'scenarios.ts', 'migration-behavior.ts'],
   delivery: ['entries.ts'],
   mobile: ['ops-browser.mjs'],
@@ -112,13 +114,15 @@ if (mode === 'audit') {
     'Expected service restart',
   )
   const hasRunner = clean.passed.includes('runner')
-  const expected = names.filter((name) => hasRunner || name !== 'runner').sort()
+  const hasVisual = clean.passed.includes('visual')
+  const expected = names.filter((name) => (hasRunner || name !== 'runner') && (hasVisual || name !== 'visual')).sort()
   for (const list of [clean.passed, events('drive').map((r) => r.name), events('PASS').map((r) => r.name)])
     assert.deepEqual([...list].sort(), expected, 'Need all seven baseline scenarios on one build')
   for (const r of events('drive')) assert.equal(rows[rows.indexOf(r) - 1].event, 'doctor')
   for (const r of events('command')) assert.equal(r.exit, 0, r.command)
   const images = [
     ...botImages,
+    ...(hasVisual ? visualImages : []),
     ...(hasRunner ? [...runnerImages, ...autoImages] : []),
     'board-before',
     'board-after',
@@ -251,14 +255,15 @@ function run(cmd, args, extra = {}, output) {
     cwd,
     env: { ...env, ...extra },
     encoding: 'utf8',
-    timeout: mode === 'load' ? 600000 : mode === 'import-scale' ? 2500000 : 150000,
+    timeout: mode === 'load' || output === 'visual' ? 600000 : mode === 'import-scale' ? 2500000 : 150000,
     maxBuffer: 8 * 1024 * 1024,
   })
   const command = [cmd === node ? 'node' : cmd, ...args].join(' ')
   if (output) record('command', { command, exit: r.status, signal: r.signal })
-  if (['load', 'import-scale'].includes(mode) && output && r.status !== 0)
+  if ((['load', 'import-scale'].includes(mode) || output === 'visual') && output && r.status !== 0)
     writeFileSync(join(proof, output + '.stdout'), redact(r.stdout ?? ''))
   if (r.status !== 0) {
+    if (output === 'visual') writeFileSync(join(proof, 'visual.stderr'), redact(r.stderr ?? ''))
     const line =
       r.stderr?.split('\n').find((s) => /^(?:[A-Za-z]*Error|FATAL|error:|failed|not found)/i.test(s)) ??
       r.error?.code ??
@@ -689,6 +694,15 @@ async function drive(name) {
   assert(!done.has(name), 'Use a fresh launch for a repeated feature')
   record('doctor', await doctor())
   record('drive', { name })
+  if (name === 'visual') {
+    copyFileSync(join(import.meta.dirname, 'visual.mjs'), path('tooling/visual.mjs'))
+    run(node, ['--import', 'tsx', 'tooling/visual.mjs'], { VISUAL_PROOF: proof }, 'visual')
+    for (const image of visualImages) {
+      assert(existsSync(join(proof, image + '.png')), image)
+      assert(readFileSync(join(proof, image + '.aria.txt'), 'utf8').trim(), image)
+    }
+    record('visual.evidence', { images: visualImages.length })
+  }
   if (name === 'board') await board()
   if (name === 'upgrade') await upgrade()
   if (name === 'bot') botCopy()

@@ -1,12 +1,15 @@
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
+import { contentSummary, parseContent, saveContent } from '../../../../../modules/content/index.ts'
 import {
   type ChatAgent,
   type ChatJob,
   type ChatResult,
   liveTestPrompt,
   testAgent,
+  textOnlyPrompt,
 } from '../../../../../packages/operations/chat.ts'
+import { disabledVisualComponents, visualGenerationEnabled } from '../../../../../packages/operations/visual.ts'
 import { type Context, fail, type Register } from '../../../core.ts'
 import { bot } from '../../access.ts'
 import { eligibleChat, inventory, overview } from '../../routing/inventory.ts'
@@ -185,13 +188,51 @@ async function source(db: PoolClient, job: Job) {
   return row
 }
 
+function botDocument(input: unknown) {
+  for (let repairs = 0; ; repairs++) {
+    try {
+      const parsed = parseContent(input)
+      return parsed.sections ? undefined : parsed
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'INVALID_CONTENT' && 'path' in error))
+        throw error
+      const match = /^blocks\.(\d+)\.source$/.exec(String(error.path))
+      if (
+        repairs === 2 ||
+        !match ||
+        !input ||
+        typeof input !== 'object' ||
+        !('blocks' in input) ||
+        !Array.isArray(input.blocks)
+      )
+        return undefined
+      const blocks = [...input.blocks]
+      const index = Number(match[1])
+      const block = blocks[index]
+      if (block?.type !== 'visual' || typeof block.summary !== 'string') return undefined
+      blocks[index] = { type: 'text', text: block.summary }
+      input = { ...input, blocks }
+    }
+  }
+}
+
 async function processJob(db: PoolClient, job: Job, result?: ChatResult): Promise<ChatJob | null> {
   const allowed = await authorized(db, job, !!result)
   if (allowed === 'busy') return null
   await db.query(`select set_config('app.actor_id',$1,true)`, [job.bot_id])
   const message = allowed ? await source(db, job) : null
   const test = !job.room_id
-  const reply = result && 'text' in result ? result.text : null
+  const textOnly = !!message && textOnlyPrompt(message.prompt)
+  const visual = !test && !textOnly && visualGenerationEnabled(process.env)
+  const document =
+    message && visual && result && 'text' in result && result.content !== undefined
+      ? botDocument(result.content)
+      : undefined
+  const reply = document
+    ? contentSummary(document)
+    : result && 'text' in result && (result.content === undefined || textOnly)
+      ? result.text
+      : null
   const success = reply && (!test || reply === 'OK')
   const next = !message ? 'failed' : !result ? 'running' : success ? 'passed' : 'failed'
   const changed = await db.query(
@@ -214,11 +255,15 @@ async function processJob(db: PoolClient, job: Job, result?: ChatResult): Promis
           job.message_id,
           room.cursor - (next === 'passed' ? 1 : 0),
         ])
-        if (next === 'passed')
-          await db.query(
-            `insert into chat_messages(room_id,body,reply_to,state,position,changed) values($1,$2,$3,'complete',$4,$4)`,
+        if (next === 'passed') {
+          const {
+            rows: [created],
+          } = await db.query(
+            `insert into chat_messages(room_id,body,reply_to,state,position,changed) values($1,$2,$3,'complete',$4,$4) returning id`,
             [job.room_id, reply, message!.thread, room.cursor],
           )
+          if (document) await saveContent({ db }, { roomId: job.room_id!, messageId: created.id }, document)
+        }
       }
     }
     await db.query(`insert into events(action,actor_id,data) values($1,principal(),$2)`, [
@@ -237,6 +282,8 @@ async function processJob(db: PoolClient, job: Job, result?: ChatResult): Promis
     engine: job.engine,
     model: job.model,
     prompt: message.prompt,
+    visual,
+    visualDisabled: visual ? disabledVisualComponents(process.env) : [],
     test,
     expiresAt: job.expires_at.toISOString(),
   }
