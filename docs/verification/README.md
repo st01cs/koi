@@ -277,3 +277,7 @@ Apple M2、24 GiB、macOS arm64、Node 26.15.1、PostgreSQL 18.7、本机回环�
 | AC-45，AC-BOT-21、24 部分 | Web、CLI、SDK 和 REST 的计划一致。拒绝不兼容版本、身份模型与越权空间。合成身份从 4 个增加到 5 个后旧计划返回 409，CLI 退出 4，刷新后核验通过。单独验证只改角色、租约到期时间或 Webhook 开关的失效路径。冻结实例拒绝旧写入与 Runner，Worker 不启动调度。 |
 
 证据留在每轮 `.audit/verify-koi/run-…/` 的 `run.jsonl`、`upgrade-legacy.stdout`、`upgrade-verified.png`、`upgrade-stale.png` 与 `upgrade-refreshed.png`，不提交。此处未验证 Docker 运行、正式身份切换、授权撤销、备份恢复、真实 Jira 或外部模型，不改变 M8 放行结论。
+
+## 桌面 Runner
+
+[D0 验证记录](runner-d0.md)与原接入专项分列。

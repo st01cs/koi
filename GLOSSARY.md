@@ -605,3 +605,7 @@ _Avoid_: 新成员、占位账号
 **增量导入（Incremental Import）**：
 在已有迁移结果上识别并处理来源中新增或变更记录的导入方式。
 _Avoid_: 双向同步
+
+## 桌面运行端
+
+参见[桌面术语补充](docs/runner-desktop/glossary.md)。平台的执行、绑定与授权定义不变。

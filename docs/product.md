@@ -152,3 +152,7 @@
 - [ADR-0024：当前状态与待发布事件一起提交，不以完整事件溯源读取业务状态](adr/0024-state-and-durable-events.md)
 - [ADR-0025：版本化结构文档是正文的权威表示](adr/0025-structured-documents.md)
 - [ADR-0026：人类登录与统一参与者授权分离](adr/0026-human-auth-and-actors.md)
+
+## Runner 桌面应用
+
+[桌面设计索引与替代关系](runner-desktop.md) · [桌面端交付边界](runner-desktop/product.md) · [实施切片](runner-desktop/implementation-plan.md) · [验收](runner-desktop/acceptance.md)。桌面 Q 编号独立。
