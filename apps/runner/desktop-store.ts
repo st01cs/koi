@@ -1,0 +1,176 @@
+import { randomUUID } from 'node:crypto'
+import { closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { z } from 'zod'
+import type { LocalPolicyState } from './local-policy.ts'
+
+const connection = z.strictObject({
+  baseUrl: z
+    .url()
+    .transform((value) => new URL(value))
+    .refine(
+      (u) =>
+        !u.username &&
+        !u.password &&
+        !u.href.includes('?') &&
+        !u.href.includes('#') &&
+        (u.protocol === 'https:' ||
+          (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname))),
+    )
+    .transform((u) => u.href.replace(/\/$/, '')),
+  workspace: z.uuid(),
+  deviceId: z.uuid(),
+  alias: z.string().trim().min(1).max(128),
+  purpose: z.enum(['personal', 'shared']),
+  ownerId: z.uuid(),
+  secretRef: z
+    .string()
+    .regex(/^keychain:[a-f0-9-]{36}$/)
+    .refine((v) => z.uuid().safeParse(v.slice(9)).success),
+})
+export type DesktopConnection = z.infer<typeof connection>
+export function newSecretRef() {
+  return `keychain:${randomUUID()}`
+}
+
+const migrations = [
+  `CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL CHECK(paused IN (0,1))) STRICT;
+   INSERT INTO settings VALUES (1,0);
+   CREATE TABLE connections (
+     baseUrl TEXT NOT NULL, workspace TEXT NOT NULL, deviceId TEXT NOT NULL,
+     alias TEXT NOT NULL, purpose TEXT NOT NULL, ownerId TEXT NOT NULL, secretRef TEXT NOT NULL UNIQUE,
+     PRIMARY KEY(baseUrl, workspace)
+   ) STRICT;`,
+  `CREATE TABLE revoked (secretRef TEXT PRIMARY KEY) STRICT;
+   CREATE TRIGGER disconnect AFTER DELETE ON connections BEGIN
+     INSERT INTO revoked VALUES (OLD.secretRef);
+   END;
+   CREATE TRIGGER rotate AFTER UPDATE OF secretRef ON connections WHEN NEW.secretRef != OLD.secretRef BEGIN
+     INSERT INTO revoked VALUES (OLD.secretRef);
+   END;`,
+  `ALTER TABLE settings ADD COLUMN policy TEXT;
+   CREATE TABLE runs (id TEXT PRIMARY KEY, started INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','unknown','completed','failed','cancelled'))) STRICT;`,
+  `ALTER TABLE runs ADD COLUMN backgroundAccount TEXT; CREATE INDEX usage ON runs(backgroundAccount,started);`,
+]
+
+function migrate(db: DatabaseSync, file: string) {
+  db.exec('PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE')
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version)
+  if (!Number.isInteger(version) || version < 0 || version > migrations.length) throw Error('UNSUPPORTED_STORE_VERSION')
+  if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw Error('STORE_CORRUPT')
+  if (!version && db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) throw Error('UNKNOWN_STORE')
+  if (version && version < migrations.length) {
+    // The writer lock excludes changes during the copy. Never copy a database with a separate WAL.
+    if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') throw Error('UNSAFE_STORE_BACKUP')
+    const backup = `${file}.v${version}.bak`
+    const temp = `${backup}.${randomUUID()}`
+    copyFileSync(file, temp, constants.COPYFILE_EXCL)
+    renameSync(temp, backup)
+  }
+  for (let i = version; i < migrations.length; i++) db.exec(`${migrations[i]} PRAGMA user_version=${i + 1};`)
+  if (!db.prepare('SELECT policy, paused FROM settings WHERE id=1 AND paused IN (0,1)').get())
+    throw Error('STORE_CORRUPT')
+  db.prepare('SELECT baseUrl, workspace, deviceId, alias, purpose, ownerId, secretRef FROM connections LIMIT 0').all()
+  db.prepare('SELECT secretRef FROM revoked LIMIT 0').all()
+  db.exec('COMMIT')
+}
+
+function checkPrivate(path: string, directory: boolean) {
+  const s = lstatSync(path)
+  if ((directory ? !s.isDirectory() : !s.isFile() || s.nlink !== 1) || s.uid !== process.getuid?.() || s.mode & 0o077)
+    throw Error('UNSAFE_PERMISSIONS')
+}
+
+export function openStore(root: string) {
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  checkPrivate(root, true)
+  const file = join(root, 'desktop.sqlite')
+  closeSync(openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600))
+  checkPrivate(file, false)
+  const db = new DatabaseSync(file)
+  try {
+    migrate(db, file)
+  } catch (error) {
+    db.close()
+    throw error
+  }
+  return {
+    close() {
+      if (db.isOpen) db.close()
+    },
+    policy: {
+      load() {
+        const value = db.prepare('SELECT policy FROM settings WHERE id=1').get()?.policy
+        return value === null ? null : JSON.parse(String(value))
+      },
+      save(state: LocalPolicyState): undefined {
+        db.prepare('UPDATE settings SET policy=?, paused=? WHERE id=1').run(
+          JSON.stringify(state),
+          Number(state.mode !== 'ready'),
+        )
+      },
+    },
+    beginRun(id: string, background?: { account: string; limit: number }) {
+      const key = z.uuid().parse(id)
+      if (db.prepare('SELECT 1 FROM runs WHERE id=?').get(key)) return false
+      if (db.prepare("SELECT 1 FROM runs WHERE state IN ('unknown','active')").get()) throw Error('BUSY')
+      const account = background ? z.uuid().parse(background.account) : null
+      const now = Date.now()
+      if (background) {
+        const day = new Date(now).setHours(0, 0, 0, 0)
+        const count = Number(
+          db.prepare('SELECT count(*) AS n FROM runs WHERE backgroundAccount=? AND started>=?').get(account, day)?.n,
+        )
+        if (count >= z.int().nonnegative().parse(background.limit)) throw Error('DAILY_LIMIT')
+      }
+      db.prepare("INSERT INTO runs(id,started,state,backgroundAccount) VALUES (?,?,'active',?)").run(key, now, account)
+      return true
+    },
+    finishRun(id: string, state: 'completed' | 'failed' | 'cancelled') {
+      if (!db.prepare("UPDATE runs SET state=? WHERE id=? AND state='active'").run(state, id).changes)
+        throw Error('STALE_RUN')
+    },
+    recoverRuns() {
+      db.exec("UPDATE runs SET state='unknown' WHERE state='active'")
+    },
+    history() {
+      return db.prepare('SELECT id,started,state FROM runs ORDER BY started DESC LIMIT 100').all()
+    },
+    paused() {
+      return db.prepare('SELECT paused FROM settings WHERE id=1').get()?.paused === 1
+    },
+    setPaused(value: boolean) {
+      db.prepare('UPDATE settings SET paused=? WHERE id=1 AND policy IS NULL').run(Number(value))
+    },
+    connections(): DesktopConnection[] {
+      return db
+        .prepare('SELECT * FROM connections ORDER BY baseUrl, workspace')
+        .all()
+        .map((row) => connection.parse(row))
+    },
+    saveConnection(input: DesktopConnection) {
+      const c = connection.safeParse(input)
+      if (!c.success) throw Error('INVALID_CONNECTION')
+      const { baseUrl, workspace, deviceId, alias, purpose, ownerId, secretRef } = c.data
+      const result = db
+        .prepare(`INSERT INTO connections SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM revoked WHERE secretRef=?)
+        ON CONFLICT(baseUrl, workspace) DO UPDATE SET alias=excluded.alias, purpose=excluded.purpose
+        WHERE deviceId=excluded.deviceId AND ownerId=excluded.ownerId AND secretRef=excluded.secretRef`)
+        .run(baseUrl, workspace, deviceId, alias, purpose, ownerId, secretRef, secretRef)
+      if (!result.changes) throw Error('STALE_CONNECTION')
+    },
+    rotateSecret(previous: string, next: string) {
+      if (!connection.shape.secretRef.safeParse(next).success) throw Error('INVALID_CONNECTION')
+      const result = db
+        .prepare(`UPDATE connections SET secretRef=? WHERE secretRef=?
+        AND NOT EXISTS (SELECT 1 FROM revoked WHERE secretRef=?)`)
+        .run(next, previous, next)
+      if (!result.changes) throw Error('STALE_CONNECTION')
+    },
+    removeConnection(secretRef: string) {
+      db.prepare('DELETE FROM connections WHERE secretRef=?').run(secretRef)
+    },
+  }
+}
+export type DesktopStore = ReturnType<typeof openStore>
