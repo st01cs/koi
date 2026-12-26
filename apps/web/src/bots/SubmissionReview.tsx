@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { actorLabel, Notice, useAction, useScope, useText } from '../ui.tsx'
+import { CheckHistory } from './CheckHistory.tsx'
 import { type BotResult, canReview, type ReviewAction, reviewBody, reviewError } from './review.ts'
 
 export function SubmissionReview({ result, references }: { result: BotResult; references: boolean }) {
@@ -12,6 +13,7 @@ export function SubmissionReview({ result, references }: { result: BotResult; re
   const [sent, setSent] = useState<ReviewAction>()
   const pending = !review && (mode === 'review' || mode === 'review-and-complete')
   const editable = pending && canReview(actor, submission)
+  const manualChecks = data.codeDigest ? [] : checks
   const reviewer = review?.actorId ?? data.reviewerId ?? data.toId
   const participant = actors.find((a) => a.id === reviewer)
   const name = participant ? actorLabel(participant) : (review?.managedActor ?? t('未知参与者', 'Unknown participant'))
@@ -47,6 +49,7 @@ export function SubmissionReview({ result, references }: { result: BotResult; re
   }
   return (
     <div className="w-review">
+      <CheckHistory submission={submission} stale={mode === 'stale'} />
       {editable && !sent ? (
         <form
           className="w-stack"
@@ -56,7 +59,7 @@ export function SubmissionReview({ result, references }: { result: BotResult; re
             e.stopPropagation()
           }}
         >
-          {checks.map(({ index, criterion, result, verificationId, evidence }) => (
+          {manualChecks.map(({ index, criterion, result, verificationId, evidence }) => (
             <div className="w-review-check" key={`${index}:${verificationId ?? result}`}>
               <strong>
                 {index + 1}. {criterion}
@@ -120,7 +123,11 @@ export function SubmissionReview({ result, references }: { result: BotResult; re
                 className={choice === choices[0] ? 'w-btn primary' : 'w-btn'}
                 key={choice}
                 data-testid={`review-${choice}-${id}`}
-                disabled={action.busy || (choice === 'changes' && !comment.trim())}
+                disabled={
+                  action.busy ||
+                  (choice === 'changes' && !comment.trim()) ||
+                  (choice === 'complete' && !!data.codeDigest && !data.verified)
+                }
                 onClick={(e) => {
                   e.stopPropagation()
                   submit(choice, e.currentTarget.form!)

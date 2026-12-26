@@ -1,6 +1,7 @@
-import { useState } from 'react'
 import { Activity } from 'lucide-react'
+import { useState } from 'react'
 import type { Issue, RecordItem, Run } from '../../../packages/sdk/index.ts'
+import { CheckHistory } from './bots/CheckHistory.tsx'
 import { ActorOptions, Notice, split, useAction, useGet, useLabel, useScope, useText } from './ui.tsx'
 
 export function Execution({ issue: i, runs, records }: { issue: Issue; runs: Run[]; records: RecordItem[] }) {
@@ -181,6 +182,9 @@ export function Execution({ issue: i, runs, records }: { issue: Issue; runs: Run
               {r.kind} · {String(r.data.status ?? '')}{' '}
               {String(r.data.summary ?? r.data.reason ?? r.data.question ?? '').slice(0, 100)}
             </summary>
+            {r.kind === 'submission' && (
+              <CheckHistory submission={r} stale={r.data.revision !== i.revision || r.data.status === 'superseded'} />
+            )}
             <pre>{JSON.stringify(r.data, null, 2)}</pre>
             {writable &&
               r.data.status === 'open' &&
@@ -196,16 +200,19 @@ export function Execution({ issue: i, runs, records }: { issue: Issue; runs: Run
                       post(`/submissions/${r.id}/review`, {
                         decision: accept ? 'approve' : 'changes',
                         comment: answer,
-                        verification: i.criteria.map((_, index) => ({
-                          index,
-                          result: fields.get('v' + index),
-                          evidence: answer ? [answer] : [],
-                        })),
+                        verification: r.data.codeDigest
+                          ? []
+                          : i.criteria.map((_, index) => ({
+                              index,
+                              result: fields.get('v' + index),
+                              evidence: answer ? [answer] : [],
+                            })),
                       })
                     else post(`/records/${r.id}/resolve`, { answer, accept })
                   }}
                 >
                   {r.kind === 'submission' &&
+                    !r.data.codeDigest &&
                     i.criteria.map((x, index) => (
                       <label key={x}>
                         {x}

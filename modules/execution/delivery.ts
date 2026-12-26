@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { type Context, Fault, fail, type Register } from '../../apps/api/core.ts'
 import type { Issue, RecordItem, Run } from '../../packages/contracts/index.ts'
+import { type CheckHistory, executionCheck, independentCheck } from '../../packages/operations/evidence.ts'
 import { parseContent, saveContent } from '../content/index.ts'
 import {
   changeRecord,
@@ -16,6 +17,7 @@ import {
   text,
   uuid,
 } from './common.ts'
+import { type Criterion, hasCodeArtifact, independentAttempt, submittedChecks } from './evidence.ts'
 
 const delivery = z.object({
   summary: text,
@@ -23,12 +25,14 @@ const delivery = z.object({
   revision: z.int().positive().optional(),
   artifacts: references.default([]),
   evidence: references.default([]),
+  checks: z.array(executionCheck).max(100).default([]),
   reviewerId: uuid.optional(),
   limitations: text.optional(),
 })
 const verification = z.object({
   index: z.int().nonnegative(),
   result: z.enum(['pending', 'passed', 'failed', 'waived']),
+  check: independentCheck.optional(),
   evidence: references.optional(),
   reason: text.optional(),
 })
@@ -62,7 +66,7 @@ export async function submit(c: Context, issue: Issue, run: Run) {
     ).rowCount
   )
     fail(409, 'HELPER_UNRESOLVED')
-  const { content, ...input } = parse(delivery, c.body)
+  const { content, checks, ...input } = parse(delivery, c.body)
   const document = content === undefined ? undefined : parseContent(content)
   if ((input.revision ?? run.revision) !== issue.revision)
     fail(409, 'REVISION_CHANGED', 'Read the current context and acknowledge its revision', {
@@ -88,6 +92,8 @@ export async function submit(c: Context, issue: Issue, run: Run) {
     if (input.reviewerId === c.actor.id) fail(403, 'SELF_REVIEW')
     await recipient(c, issue, input.reviewerId)
   }
+  const criteria = issue.criteria.map((criterion, index) => ({ index, criterion, result: 'pending' }))
+  const measurements = submittedChecks(run, input.artifacts, checks, criteria)
   if (prior?.data.status === 'open') {
     await changeRecord(c, prior, { status: 'superseded' })
     await completeTask(c, { ...prior, issueId: issue.id })
@@ -102,11 +108,11 @@ export async function submit(c: Context, issue: Issue, run: Run) {
     )
     artifactIds.push(artifact.id)
   }
-  const criteria = issue.criteria.map((criterion, index) => ({ index, criterion, result: 'pending' }))
   const submission = await c.record(
     'submission',
     {
       ...input,
+      ...measurements,
       version,
       previousId: prior?.id,
       runId: run.id,
@@ -185,13 +191,25 @@ async function assess(c: Context, reviewing: boolean) {
   if (botDelivery && input?.decision === 'changes' && !input.comment) fail(400, 'REVIEW_COMMENT_REQUIRED')
   const checks = input?.verification ?? [parse(verification, c.body)]
   const basis = { submissionId: record.id, revision: record.data.revision, version: record.data.version }
-  const criteria = record.data.criteria as { criterion: string; result: string; verificationId?: string }[]
+  const criteria = record.data.criteria as Criterion[]
+  const history = record.data.checkHistory as CheckHistory | undefined
+  // Pre-evidence code records lack a restore binding. Require a fresh submission, not a manual pass.
+  if (!history && hasCodeArtifact((record.data.artifacts ?? []) as string[]) && (checks.length || input?.complete))
+    fail(400, 'CHECK_REQUIRED')
   const seen = new Set<number>()
   let result: RecordItem | undefined
-  for (const check of checks) {
+  for (const { check: measurement, ...check } of checks) {
     const criterion = criteria[check.index]
     if (!criterion || seen.has(check.index)) fail(400, 'INVALID_CRITERION')
     seen.add(check.index)
+    if (measurement) {
+      if (!history || measurement.index !== check.index) fail(400, 'INVALID_CHECK')
+      if (record.data.reviewerId !== c.actor.id && !isAdmin(c, m)) fail(403, 'NOT_REVIEWER')
+      const attempt = await independentAttempt(c, record, measurement)
+      history.push(attempt)
+      check.result = attempt.outcome
+      check.evidence = [attempt.report]
+    } else if (history) fail(400, 'CHECK_REQUIRED')
     const grantId = check.result === 'waived' && !isAdmin(c, m) ? await grant(c, issue) : undefined
     if (check.result === 'waived' && !check.reason) fail(400, 'REASON_REQUIRED')
     const evidence = check.evidence?.length
@@ -200,13 +218,23 @@ async function assess(c: Context, reviewing: boolean) {
     if (check.result === 'passed' && !evidence.length) fail(400, 'EVIDENCE_REQUIRED')
     result = await c.record(
       'verification',
-      { ...basis, ...check, grantId, evidence, criterion: criterion.criterion, verifierId: c.actor.id },
+      {
+        ...basis,
+        ...check,
+        check: measurement,
+        grantId,
+        evidence,
+        criterion: criterion.criterion,
+        verifierId: c.actor.id,
+      },
       issue.id,
     )
     criterion.result = check.result
     criterion.verificationId = result.id
   }
   const verified = criteria.every((item) => ['passed', 'waived'].includes(item.result))
+  if (input?.complete && history && !verified) fail(409, 'REVIEW_REQUIRED')
+  const assessment = { criteria, verified, checkHistory: history }
   if (input) {
     result = await c.record(
       'review',
@@ -215,8 +243,7 @@ async function assess(c: Context, reviewing: boolean) {
     )
     const status = input.decision === 'approve' ? 'approved' : 'changes'
     await changeRecord(c, record, {
-      criteria,
-      verified,
+      ...assessment,
       status,
       reviewId: result.id,
       decision: input.decision,
@@ -232,7 +259,7 @@ async function assess(c: Context, reviewing: boolean) {
       ...(returned && { rework: { botId: author, issueVersion: returned.version } }),
     })
     await notify(c, issue, author, `review.${status}`)
-  } else await changeRecord(c, record, { criteria, verified })
+  } else await changeRecord(c, record, assessment)
   return result
 }
 export function reviews(add: Register) {

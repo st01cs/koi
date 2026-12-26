@@ -3,8 +3,9 @@ import { useState } from 'react'
 import type { DeliveryView } from '../../../../../packages/operations/delivery.ts'
 import type { Issue, RecordItem, Run } from '../../../../../packages/sdk/index.ts'
 import { Notice, useAction } from '../../ui.tsx'
-import { canReview } from '../review.ts'
+import { CheckHistory } from '../CheckHistory.tsx'
 import type { BotPanel, BotPanelProps } from '../panel.ts'
+import { canReview } from '../review.ts'
 
 type Post = (path: string, body: object) => void
 type Controls = Pick<BotPanelProps, 'actor' | 'admin' | 't'> & { post: Post; busy: boolean }
@@ -107,6 +108,9 @@ function Task({
             {JSON.stringify({ portable: d.portable, files: d.files, switch: d.switch }, null, 2)}
           </pre>
         </details>
+      )}
+      {kind === 'submission' && (
+        <CheckHistory submission={record} stale={d.revision !== revision || d.status === 'superseded'} />
       )}
       {kind === 'submission' &&
         Array.isArray(d.criteria) &&

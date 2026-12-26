@@ -106,6 +106,41 @@ function render(
   )
 }
 
+it('keeps verification attempts with the tested version and identifies self-reported results', () => {
+  const digest = 'a'.repeat(64)
+  const attempt = {
+    index: 0,
+    command: 'test',
+    environment: 'isolated',
+    startedAt: '2026-03-01T10:00:00Z',
+    finishedAt: '2026-03-01T10:00:01Z',
+    beforeDigest: digest,
+    afterDigest: digest,
+    exitCode: 1,
+    result: 'passed',
+    report: 'sha256:' + 'b'.repeat(64),
+    untested: ['browser'],
+    source: 'executor',
+    actorId: '00000000-0000-4000-8000-000000000001',
+    outcome: 'failed',
+    reason: 'exit',
+  }
+  const old = { ...first, data: { ...first.data, codeDigest: digest, runId: 'run-1', checkHistory: [attempt] } }
+  const next = {
+    ...submission,
+    data: { ...submission.data, codeDigest: 'c'.repeat(64), runId: 'run-2', checkHistory: [] },
+  }
+  const html = render([next, old])
+  const [previous, current] = html.split('data-testid="check-history-v2"')
+  expect(previous).toContain('Historical version')
+  expect(previous).toContain('Failed · Nonzero exit')
+  expect(previous).toContain('browser')
+  expect(previous).toContain(attempt.report)
+  expect(current).toContain('Unverified')
+  expect(current).not.toContain(attempt.report)
+  expect(current).not.toContain('value="passed"')
+})
+
 it('keeps the pending link, reply and review together, without a second JSON form', () => {
   const html = render([submission, request, first], { lang: 'zh' })
   expect(html).toContain('thread-result-v2')
