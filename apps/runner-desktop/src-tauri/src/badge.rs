@@ -29,6 +29,7 @@ pub struct TrayState {
     pub badge: Badge,
     pub pid: Option<u64>,
     pending: Option<u64>,
+    muted: bool,
     pub active: Option<i32>,
     pub draining: bool,
 }
@@ -39,12 +40,14 @@ impl TrayState {
             badge: Badge::from_status(s, count),
             pid: s["pid"].as_u64(),
             pending: s["pending"].as_u64(),
+            muted: s["lifecycle"]["muted"] == true,
             active: count,
             draining: s["lifecycle"]["draining"] == true,
         }
     }
-    pub fn notification(self) -> (Badge, Option<u64>) {
-        (self.badge, self.pending)
+    pub fn notification(self) -> Option<Badge> {
+        (self.badge.alert() && (!self.muted || matches!(self.badge, Badge::Fault | Badge::Stopped)))
+            .then_some(self.badge)
     }
 }
 impl Badge {
@@ -103,6 +106,22 @@ impl Badge {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn quiet_keeps_badge_and_safety_alerts() {
+        let mut s = json!({"history":[],"pending":2,"lifecycle":{"muted":true}});
+        assert_eq!(TrayState::from_status(&s).badge, Badge::Pending);
+        assert_eq!(TrayState::from_status(&s).notification(), None);
+        s["mode"] = json!("stopped");
+        assert_eq!(
+            TrayState::from_status(&s).notification(),
+            Some(Badge::Stopped)
+        );
+        s["history"] = json!([{"state":"unknown"}]);
+        assert_eq!(
+            TrayState::from_status(&s).notification(),
+            Some(Badge::Fault)
+        );
+    }
     #[test]
     fn attention_overrides_activity_and_clears() {
         let mut s = json!({"history":[{"state":"active"}],"pending":2,"spaces":[{}]});

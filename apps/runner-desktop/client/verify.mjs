@@ -134,6 +134,14 @@ try {
     await page.locator('[aria-busy="true"]').first().waitFor({ state: 'hidden' })
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const label = await button.innerText()
+    if (label === 'Resources and policies') {
+      await click('15 min')
+      await page.getByText(/^Muted /).waitFor()
+      assert.equal((await request(`${root}/control.sock`, 'status')).lifecycle.muted, true)
+      await click('End temporary mute')
+      await page.getByText('Not muted', { exact: true }).waitFor()
+      assert.equal((await request(`${root}/control.sock`, 'status')).lifecycle.muted, false)
+    }
     assert.deepEqual(
       await page.getByRole('alert').allTextContents(),
       label === 'Agents' ? ['Isolation unconfirmed. Execution blocked.'] : [],

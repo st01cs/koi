@@ -205,6 +205,7 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
           lifecycle: {
             step: lifecycle.step(),
             appOnly: lifecycle.appOnly(),
+            muted: resources.muted(),
             accepting: !draining && present() && enabled() && mode === 'ready',
             blocked: lifecycle.blocked(),
             draining,

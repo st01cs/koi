@@ -160,6 +160,50 @@ export function Resources({ zh, call }: { zh: boolean; call: (input: unknown) =>
         </details>
       </section>
       <section>
+        <h2>{t('通知静音', 'Quiet notifications')}</h2>
+        <p>{t('仅影响普通系统提醒，角标、安全警示和任务不受影响。', 'Badges, security alerts and work continue.')}</p>
+        <p>
+          {status.muted ? t('已静音', 'Muted') : t('未静音', 'Not muted')}{' '}
+          {status.muteUntil > now && new Date(status.muteUntil).toLocaleString()}
+        </p>
+        <div className="rd-actions">
+          {[15, 60, 120].map((m) => (
+            <button type="button" key={m} disabled={busy} onClick={() => save({ action: 'mute', minutes: m })}>
+              {m} {t('分钟', 'min')}
+            </button>
+          ))}
+          <button type="button" disabled={busy} onClick={() => save({ action: 'mute', minutes: 'today' })}>
+            {t('今天剩余时间', 'Rest of today')}
+          </button>
+          <button type="button" disabled={busy} onClick={() => save({ action: 'mute', minutes: 0 })}>
+            {t('结束临时静音', 'End temporary mute')}
+          </button>
+        </div>
+        <form
+          key={JSON.stringify(status.quiet)}
+          onSubmit={(event) => {
+            event.preventDefault()
+            const f = new FormData(event.currentTarget)
+            void save({ action: 'quiet', hours: { from: f.get('from'), to: f.get('to') } })
+          }}
+        >
+          <label>
+            {t('每天从（本地时间）', 'Daily from (local time)')}
+            <input type="time" required name="from" defaultValue={status.quiet?.from ?? '22:00'} />
+          </label>
+          <label>
+            {t('到', 'Until')}
+            <input type="time" required name="to" defaultValue={status.quiet?.to ?? '08:00'} />
+          </label>
+          <button disabled={busy} type="submit">
+            {t('保存每日静音', 'Save daily quiet hours')}
+          </button>
+          <button disabled={busy || !status.quiet} type="button" onClick={() => save({ action: 'quiet', hours: null })}>
+            {t('取消每日静音', 'Disable daily quiet hours')}
+          </button>
+        </form>
+      </section>
+      <section>
         <h2>{t('专注 · 仅阻止新后台任务', 'Focus · block new background jobs only')}</h2>
         {until > now && (
           <p>

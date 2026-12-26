@@ -20,7 +20,7 @@ type AuditAction = NonNullable<Snapshot['events']>[number]['action']
 function auditModule(action: AuditAction) {
   if (['pair', 'connect', 'disconnect', 'rotate'].includes(action)) return 'connections'
   if (['workspace', 'handoff', 'cleanup', 'export', 'clone', 'register'].includes(action)) return 'workspace'
-  if (['resources', 'limit', 'schedule', 'focus'].includes(action)) return 'resources'
+  if (['resources', 'limit', 'schedule', 'focus', 'mute', 'quiet'].includes(action)) return 'resources'
   if (
     ['runtime', 'approve', 'deny', 'revoke', 'cancel', 'addAccount', 'deleteAccount', 'discardHeld', 'tools'].includes(
       action,

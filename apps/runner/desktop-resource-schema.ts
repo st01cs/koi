@@ -23,9 +23,17 @@ export const schedule = z.strictObject({
   acOnly: z.boolean(),
 })
 
+const time = z.string().regex(new RegExp(`^${clock}$`))
+export const quietHours = z
+  .strictObject({ from: time, to: time })
+  .refine((v) => v.from !== v.to)
+  .nullable()
 export const resourceStatus = z.strictObject({
   schedule,
   until: z.int().nonnegative(),
+  quiet: quietHours,
+  muteUntil: z.int().nonnegative(),
+  muted: z.boolean(),
   level: z.int().min(0).max(2),
   reading: z
     .strictObject({

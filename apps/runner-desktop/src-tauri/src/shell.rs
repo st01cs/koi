@@ -208,7 +208,7 @@ fn monitor(app: AppHandle, rx: mpsc::Receiver<Action>) {
             }
             if previous.map(TrayState::notification) != Some(current.notification()) {
                 let _ = app.run_on_main_thread(move || {
-                    let body = badge.alert().then(|| CString::new(text).unwrap());
+                    let body = current.notification().map(|_| CString::new(text).unwrap());
                     unsafe { runner_alert(body.as_ref().map_or(std::ptr::null(), |v| v.as_ptr())) };
                 });
             }

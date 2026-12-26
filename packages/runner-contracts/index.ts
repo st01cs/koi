@@ -62,6 +62,8 @@ export const auditEvent = z.strictObject({
     'limit',
     'schedule',
     'focus',
+    'mute',
+    'quiet',
     'handoff',
     'cleanup',
     'export',
@@ -74,6 +76,7 @@ export const snapshot = z.object({
   lifecycle: z
     .object({
       appOnly: z.boolean().optional(),
+      muted: z.boolean().optional(),
       accepting: z.boolean(),
       blocked: z.boolean(),
       draining: z.boolean(),

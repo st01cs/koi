@@ -75,3 +75,26 @@ it('rejects unknown data, persists limits without exposing identifiers and fails
   expect(broken.check(false, 'start')).toBe(false)
   await expect(broken.handle({ action: 'status' })).rejects.toThrow(/^RESOURCE_STORAGE$/)
 })
+
+it('separates notification mute from work and persists overnight quiet hours', async ({ onTestFinished }) => {
+  const root = mkdtempSync('/tmp/koi-mute-')
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const api = createResources(root)
+  const muted = await api.handle({ action: 'mute', minutes: 15 })
+  expect(muted.muted).toBe(true)
+  expect(muted.until).toBe(0)
+  expect(api.muted(muted.muteUntil)).toBe(false)
+  await api.handle({ action: 'mute', minutes: 0 })
+  await api.handle({ action: 'quiet', hours: { from: '22:00', to: '07:30' } })
+  const restored = createResources(root)
+  for (const [h, m, expected] of [
+    [21, 59, false],
+    [22, 0, true],
+    [7, 29, true],
+    [7, 30, false],
+  ] as const)
+    expect(restored.muted(new Date(2026, 11, 26, h, m).getTime())).toBe(expected)
+  await expect(restored.handle({ action: 'quiet', hours: { from: '12:00', to: '12:00' } })).rejects.toThrow(
+    'RESOURCE_INPUT',
+  )
+})

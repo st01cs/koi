@@ -5,17 +5,22 @@ import { availableParallelism, freemem, loadavg, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 
-import { schedule } from './desktop-resource-schema.ts'
+import { quietHours, schedule } from './desktop-resource-schema.ts'
 
 const quota = z.int().min(0).max(10000)
 const policy = z.strictObject({
   schedule,
   until: z.int().min(0).max(8640000000000000),
+  quiet: quietHours.default(null),
+  muteUntil: z.int().min(0).max(8640000000000000).default(0),
   limits: z.record(z.hash('sha256'), quota),
 })
+const duration = z.union([z.int().min(0).max(1440), z.literal('today')])
 const command = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('status') }),
-  z.strictObject({ action: z.literal('focus'), minutes: z.union([z.int().min(0).max(1440), z.literal('today')]) }),
+  z.strictObject({ action: z.literal('mute'), minutes: duration }),
+  z.strictObject({ action: z.literal('quiet'), hours: quietHours }),
+  z.strictObject({ action: z.literal('focus'), minutes: duration }),
   z.strictObject({ action: z.literal('schedule'), schedule }),
   z.strictObject({ action: z.literal('limit'), account: z.uuid(), limit: quota }),
 ])
@@ -137,6 +142,8 @@ export function createResources(root: string) {
   const monitor = resourceMonitor(() => read(root))
   let state: z.infer<typeof policy> = {
     schedule: { zone: 'UTC', windows: [], excluded: [], strict: false, acOnly: false },
+    quiet: null,
+    muteUntil: 0,
     limits: {},
     until: 0,
   }
@@ -152,6 +159,14 @@ export function createResources(root: string) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') broken = true
   }
   return {
+    muted(now = Date.now()) {
+      if (state.muteUntil > now) return true
+      if (!state.quiet) return false
+      const { from, to } = state.quiet
+      const d = new Date(now)
+      const local = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+      return from < to ? local >= from && local < to : local >= from || local < to
+    },
     backgroundLimit(account: string) {
       return !broken && z.uuid().safeParse(account).success ? (state.limits[key(account)] ?? 0) : 0
     },
@@ -170,8 +185,9 @@ export function createResources(root: string) {
       if (c.action !== 'status') {
         const next = { ...state }
         if (c.action === 'schedule') next.schedule = c.schedule
-        if (c.action === 'focus')
-          next.until =
+        if (c.action === 'quiet') next.quiet = c.hours
+        if (c.action === 'focus' || c.action === 'mute')
+          next[c.action === 'focus' ? 'until' : 'muteUntil'] =
             c.minutes === 'today' ? new Date(now).setHours(24, 0, 0, 0) : c.minutes ? now + c.minutes * 60000 : 0
         if (c.action === 'limit') {
           next.limits = { ...state.limits }
@@ -191,6 +207,9 @@ export function createResources(root: string) {
       const health = monitor(now)
       return {
         schedule: structuredClone(schedule),
+        quiet: structuredClone(state.quiet),
+        muteUntil: state.muteUntil,
+        muted: this.muted(now),
         until,
         ...structuredClone(health),
         ...decision(schedule, until, now, health),
