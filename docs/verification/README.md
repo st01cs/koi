@@ -1,5 +1,9 @@
 # 本地交付与验收记录
 
+## 自举开发
+
+[T02 授权、安全与停止](self-development-t02.md)记录 AC-SD-01、02 的平台回归、Desktop 联调与未通过的网络隔离探针。
+
 ## Runner 桌面集成
 
 [verify-koi-runner](../../.agents/skills/verify-koi-runner/SKILL.md) · [桌面功能地图](../../.agents/skills/verify-koi-runner/features/README.md)。2026-12-26 技能自验：`.audit/verify-koi-runner/` 下 `build-HfPtV6ZB` 原生开发预览，`run-my06ze0t` 就绪检查、`run-oxq0kgpx` 急停重启拒绝恢复、`run-4mg7vir1` 停服后离线读数均 PASS CLEAN；`ui-daXgAZWM` Chromium 交互和下载核对通过。覆盖 AC-DESK-05、20、38、43–45 子项；浏览器桥接不证明原生认证或正式发行。
