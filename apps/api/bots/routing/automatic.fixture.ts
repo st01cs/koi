@@ -16,11 +16,11 @@ export async function fixture() {
     await db.query('rollback')
     db.release()
   }
-  try {
+  // Keep both tenants visible in one transaction so the isolation test exercises row-level security.
+  async function workspace() {
     const id = randomUUID(),
       space = randomUUID(),
       projectId = randomUUID()
-    await db.query('begin')
     await db.query(`select set_config('app.workspace_id',$1,true),set_config('app.actor_id',$2,true)`, [space, id])
     await db.query(`insert into spaces(id,name,bot_model) values(tenant(),'Synthetic',true);
       insert into members(actor_id,name,type,role,capabilities) values(principal(),'Bot','bot','member','{sql}');
@@ -37,9 +37,8 @@ export async function fixture() {
       c.create({ projectId, title: 'Test', assigneeId: id, fields: { requiredCapabilities: ['sql'] } })
     const issue = await create()
     c.params = { ref: issue.id }
-    async function place(priority: number, manual = false, repository?: string) {
-      const runnerId = randomUUID(),
-        agentId = randomUUID(),
+    async function place(priority: number, manual = false, repository?: string, runnerId: string = randomUUID()) {
+      const agentId = randomUUID(),
         bindingId = randomUUID(),
         connectionId = randomUUID(),
         credential = randomUUID()
@@ -90,7 +89,11 @@ export async function fixture() {
       )
       return { bindingId, agentId, runnerId, credential, version: issue.version }
     }
-    return { c, db, issue, place, close, create }
+    return { c, db, issue, place, create }
+  }
+  try {
+    await db.query('begin')
+    return { ...(await workspace()), workspace, close }
   } catch (error) {
     await close()
     throw error
