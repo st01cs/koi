@@ -1,5 +1,9 @@
 # 本地交付与验收记录
 
+## Runner 桌面集成
+
+[D1–D14 实现、隔离证据和剩余验收](runner-desktop-integration.md)：开发包，未放行。
+
 ## Thread 可视化
 
 [AC-VIS-01–36 跟踪表](visual.md)：双 Thread 已通过合成浏览器测试，真实 Agent 未授权，未整体放行。
