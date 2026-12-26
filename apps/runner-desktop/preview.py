@@ -26,6 +26,7 @@ shutil.copy2(".audit/desktop/service.mjs", service)
 launcher = res / "koi-runner"
 launcher.write_text("""#!/bin/sh
 set -eu
+unset NODE_OPTIONS NODE_PATH NODE_REPL_EXTERNAL_MODULE
 base=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 export KOI_PREVIEW_HOME="${KOI_PREVIEW_HOME:-$HOME/.koi-development}"
 exec "$base/../MacOS/node" "$base/service.mjs" "$@"
@@ -34,6 +35,8 @@ launcher.chmod(0o755)
 for name in ["recover", "keychain", "peer", "guard"]:
     helper = mac / name
     command = ["xcrun", "clang"]
+    if name == "peer":
+        command.extend(["-framework", "Security", "-framework", "CoreFoundation"])
     if name not in ("peer", "guard"):
         command.extend(
             [
