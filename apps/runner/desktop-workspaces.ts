@@ -52,7 +52,7 @@ const item = z.strictObject({
   metadata: hash,
   delivery: z
     .discriminatedUnion('state', [
-      z.strictObject({ state: z.literal('received'), digest: hash, receipt: id }),
+      z.strictObject({ state: z.literal('received'), digest: hash, receipt: id, patchSha256: hash.optional() }),
       z.strictObject({ state: z.literal('failed'), digest: hash }),
     ])
     .nullable(),
@@ -98,6 +98,7 @@ type Review = {
   base: string
   digest: string
   files: ReturnType<typeof previewSnapshot>['files']
+  patchSha256?: string
   patch: string
   bytes: number
 }
@@ -132,9 +133,28 @@ function review(d: ReturnType<typeof previewSnapshot>): Review {
     base: d.base,
     digest: d.digest,
     files: d.files,
+    patchSha256: sha(d.patch),
     patch: d.patch.subarray(0, 48000).toString(),
     bytes: d.patch.length,
   }
+}
+type Diff = ReturnType<typeof worktreeDiff>
+function manifest(diff: Diff) {
+  return Buffer.from(
+    JSON.stringify({
+      version: 1,
+      base: diff.base,
+      bytes: diff.patch.length,
+      sha256: sha(diff.patch),
+      files: diff.files,
+    }) + '\n',
+  )
+}
+async function verifyFile(file: string, expected: Buffer) {
+  await privatePath(file)
+  const stat = await lstat(file)
+  check(stat.nlink === 1 && stat.size === expected.length && (await realpath(file)) === file)
+  check((await readFile(file)).equals(expected))
 }
 type Entry = { path: string; dir: boolean; signature: string }
 function signature(path: string, s: import('node:fs').Stats) {
@@ -252,8 +272,12 @@ async function status(root: string, w: Item): Promise<WorkspaceView['items'][num
     if (delivery?.state === 'received') {
       await inspect(join(root, 'inbox'))
       const file = join(root, 'inbox', delivery.receipt + '.patch')
-      await privatePath(file)
-      check(delivery.digest === diff.digest && (await readFile(file)).equals(diff.patch))
+      check(delivery.digest === diff.digest)
+      await verifyFile(file, diff.patch)
+      if (delivery.patchSha256) {
+        check(delivery.patchSha256 === sha(diff.patch))
+        await verifyFile(file + '.json', manifest(diff))
+      }
     }
     const pinned = w.pin && (w.pin.until === null || w.pin.until > Date.now())
     const reason = pinned
@@ -506,8 +530,13 @@ export function createWorkspaces(root: string, feed: HomeFeed = () => []) {
                   await inspect(destination)
                   const receipt = randomUUID(),
                     target = join(destination, receipt + '.patch')
-                  await writeFile(target, diff.patch, { flag: 'wx', mode: 0o600, flush: true })
-                  check((await readFile(target)).equals(diff.patch))
+                  const options = { flag: 'wx', mode: 0o600, flush: true }
+                  const metadata = manifest(diff)
+                  await writeFile(target + '.json', metadata, options)
+                  await writeFile(target, diff.patch, options)
+                  await verifyFile(target, diff.patch)
+                  await verifyFile(target + '.json', metadata)
+                  check(worktreeDiff(t).digest === diff.digest)
                   extra.result = target
                   return { receipt, digest: diff.digest }
                 }
@@ -516,11 +545,17 @@ export function createWorkspaces(root: string, feed: HomeFeed = () => []) {
                   const prior = w.delivery
                   if (
                     prior?.state === 'received' &&
+                    prior.patchSha256 === sha(diff.patch) &&
                     prior.digest === diff.digest &&
                     (await status(dir, w)).reason !== 'unknown'
                   )
                     extra.result = join(dir, 'inbox', prior.receipt + '.patch')
-                  else w.delivery = item.shape.delivery.parse(await handoff(t, c.digest, deliver))
+                  else {
+                    const result = await handoff(t, c.digest, deliver)
+                    w.delivery = item.shape.delivery.parse(
+                      result.state === 'received' ? { ...result, patchSha256: sha(diff.patch) } : result,
+                    )
+                  }
                   dirty = true
                 }
               }

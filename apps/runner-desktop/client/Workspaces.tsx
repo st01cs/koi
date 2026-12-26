@@ -491,9 +491,11 @@ export function Workspaces({ page, zh, call }: Props) {
                   )}
                   {w.delivery && (
                     <p>
-                      {w.delivery.state === 'received'
-                        ? `${t('本机接收凭据', 'Local receipt')} ${w.delivery.receipt}`
-                        : t('交接失败，请重试', 'Delivery failed. Retry.')}
+                      {w.reason === 'unknown'
+                        ? t('无法核实交接，请复查', 'Delivery unverified. Review again.')
+                        : w.delivery.state === 'received'
+                          ? `${t('本机接收凭据', 'Local receipt')} ${w.delivery.receipt}`
+                          : t('交接失败，请重试', 'Delivery failed. Retry.')}
                     </p>
                   )}
                   {!storage && !w.finish && (
@@ -554,12 +556,14 @@ export function Workspaces({ page, zh, call }: Props) {
                       {review.files.length > 0 && (
                         <>
                           <p>
+                            SHA-256 · <code style={{ overflowWrap: 'anywhere' }}>{review.patchSha256}</code>
+                            <br />
                             {t('本机补丁目标', 'Local patch destination')} · {data.target}/exports · {data.target}/inbox
                           </p>
                           <p>
                             {t(
-                              '导出不算交接。本机接收不会上传至平台。',
-                              'Export is not handoff. Local delivery does not upload to the platform.',
+                              '请一并保留 .patch 和 .patch.json 校验清单。导出不算交接，不会上传至平台。',
+                              'Keep the .patch and .patch.json manifest together. Export is not handoff. Neither action uploads to the platform.',
                             )}
                           </p>
                           <div className="rd-actions">

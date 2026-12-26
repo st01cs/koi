@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -166,3 +167,46 @@ it('sweeps only while idle, after the full retention period', async () => {
   await sweepExpired(call, () => true)
   expect((await call({ action: 'list' })).items).toHaveLength(0)
 }, 30000)
+it('exports a verifiable portable binary patch and protects stale or corrupted deliveries', async () => {
+  const { id, cwd } = (await call({ action: 'empty', name: 'portable' })).items[0]!
+  const binary = Buffer.from([0, 255, 1, 2, 0, 128])
+  await writeFile(join(cwd, 'data.bin'), binary)
+  await writeFile(join(cwd, 'new file.txt'), 'new\n')
+  const review = (await call({ action: 'diff', id })).review!
+  const request = { action: 'export', id, digest: review.digest }
+  await expect(call({ ...request, path: repo })).rejects.toThrow()
+  await writeFile(join(cwd, 'new file.txt'), 'changed')
+  await expect(call(request)).rejects.toThrow()
+  await expect(call({ ...request, action: 'handoff' })).rejects.toThrow()
+  await writeFile(join(cwd, 'new file.txt'), 'new\n')
+  const target = (await call(request)).result!
+  const patch = await readFile(target)
+  const metadata = await readFile(target + '.json', 'utf8')
+  expect(metadata).not.toContain(root)
+  const checksum = createHash('sha256').update(patch).digest('hex')
+  expect(JSON.parse(metadata)).toEqual({
+    version: 1,
+    base: review.base,
+    bytes: patch.length,
+    sha256: checksum,
+    files: review.files,
+  })
+  expect(review.patchSha256).toBe(checksum)
+  await git(root, 'init', repo)
+  await git(repo, 'apply', target)
+  expect(await readFile(join(repo, 'data.bin'))).toEqual(binary)
+  expect(await readFile(join(repo, 'new file.txt'), 'utf8')).toBe('new\n')
+  const send = { ...request, action: 'handoff' }
+  const inbox = (await call(send)).result!
+  expect(await readFile(inbox)).toEqual(patch)
+  expect((await call(send)).result).toBe(inbox)
+  await writeFile(inbox + '.json', '{}')
+  expect((await createWorkspaces(state)({ action: 'list' })).items[0]).toMatchObject({
+    reason: 'unknown',
+    cleanup: null,
+  })
+  const retry = (await call(send)).result!
+  expect(retry).not.toBe(inbox)
+  await writeFile(retry, Buffer.alloc(patch.length))
+  expect((await call({ action: 'list' })).items[0]).toMatchObject({ reason: 'unknown', cleanup: null })
+}, 60000)
