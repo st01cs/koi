@@ -1,5 +1,6 @@
 // Run from the repository root with node --import tsx apps/runner-desktop/client/verify.mjs
 import { readFileSync, mkdtempSync, rmSync, mkdirSync, realpathSync } from 'node:fs'
+import { offlineDoctor } from '../../runner/desktop-offline.ts'
 import { startDesktop } from '../../runner/desktop-service.ts'
 import { request } from '../../../packages/runner-client/index.ts'
 import assert from 'node:assert/strict'
@@ -25,7 +26,7 @@ async function request(command,input){
  if(command==='recover')throw Error('declined')
  return {paused,mode:stopped?'stopped':paused?'paused':'ready',pid:42,tools:command==='tools'?[{name:'Example',path:'/synthetic/tool',fingerprint:'abc'}]:[]}
 }
-createRoot(document.body).render(<Desktop panel={location.pathname==='/panel'} request={request} openWindow={()=>window.opened=true}/>)`,
+createRoot(document.body).render(<Desktop panel={location.pathname==='/panel'} request={request} offline={()=>window.offline()} openWindow={()=>window.opened=true}/>)`,
   },
   bundle: true,
   jsx: 'automatic',
@@ -197,6 +198,14 @@ try {
   for (const method of ['runtime', 'lifecycle', 'workspace', 'pair', 'distribution', 'resources'])
     assert(seen.has(method), method)
   assert.deepEqual(errors, [])
+  await page.exposeFunction('offline', () => offlineDoctor(root))
+  await stop()
+  await page.evaluate(() => window.dispatchEvent(new Event('runner-refresh')))
+  await click('Inspect offline')
+  const offline = page.waitForEvent('download')
+  await page.getByRole('link', { name: 'Export offline report' }).click()
+  assert.deepEqual(JSON.parse(readFileSync(await (await offline).path(), 'utf8')), offlineDoctor(root))
+  console.log('Offline report export after service shutdown passed')
   console.log('Desktop panel, bilingual navigation, setup and local service IPC passed')
 } finally {
   await stop()

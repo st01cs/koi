@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { product } from '../../../packages/contracts/index.ts'
 import './desktop.css'
 
-import { type Command, navigation, type Snapshot } from '../../../packages/runner-contracts/index.ts'
+import { type Command, navigation, offlineReport, type Snapshot } from '../../../packages/runner-contracts/index.ts'
 import { Connections } from './Connections.tsx'
 import { Distribution } from './Distribution.tsx'
 import { Resources } from './Resources.tsx'
@@ -11,6 +11,7 @@ import { Setup } from './Setup.tsx'
 import { Workspaces } from './Workspaces.tsx'
 
 type Props = {
+  offline?: () => Promise<unknown>
   panel: boolean
   request: (command: string, input?: unknown) => Promise<Snapshot>
   openWindow: () => void
@@ -113,7 +114,41 @@ function useService(request: Props['request']) {
   return { status, tools, failed, busy, run }
 }
 
-export function Desktop({ panel, request, openWindow }: Props) {
+function Recovery({ read, zh }: { read: () => Promise<unknown>; zh: boolean }) {
+  const [report, setReport] = useState('')
+  const [failure, fail] = useState(false)
+  async function load() {
+    setReport('')
+    fail(false)
+    try {
+      setReport(JSON.stringify(offlineReport.parse(await read()), null, 2))
+    } catch {
+      fail(true)
+    }
+  }
+  return (
+    <section>
+      <p>
+        {zh
+          ? '实时状态未知。只读检查本机索引，null 表示不可用。可在菜单栏选择启动服务。'
+          : 'Live state unknown. Read-only local counts. Null means unavailable. Use Start service in the menu bar.'}
+      </p>
+      <button type="button" onClick={load}>
+        {zh ? '离线检查' : 'Inspect offline'}
+      </button>
+      {failure && <p role="alert">{zh ? '离线检查不可用' : 'Offline check unavailable'}</p>}
+      {report && (
+        <>
+          <pre>{report}</pre>
+          <a download="koi-offline.json" href={`data:application/json;charset=utf-8,${encodeURIComponent(report)}`}>
+            {zh ? '确认导出离线诊断' : 'Export offline report'}
+          </a>
+        </>
+      )}
+    </section>
+  )
+}
+export function Desktop({ panel, request, openWindow, offline }: Props) {
   const [language, setLanguage] = usePreference(
     'runner.desktop.language',
     navigator.language.startsWith('zh') ? 'zh' : 'en',
@@ -402,6 +437,7 @@ export function Desktop({ panel, request, openWindow }: Props) {
               {pages[page][zh ? 0 : 1]}
             </h1>
           )}
+          {failed && !status && !panel && !hidden && offline && <Recovery read={offline} zh={zh} />}
           {failed && (
             <p role="alert">
               {failed === 'recover'

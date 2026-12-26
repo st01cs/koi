@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { request } from '../../packages/runner-client/index.ts'
 import { navigation } from '../../packages/runner-contracts/index.ts'
+import { offlineDoctor } from './desktop-offline.ts'
 import { privatePath } from './shared.ts'
 
 const pages = [
@@ -48,6 +49,7 @@ export async function desktopCli(root: string, action: string, args = process.ar
         options: {
           json: flag,
           verbose: flag,
+          offline: flag,
           connections: flag,
           'non-interactive': flag,
           connection: text,
@@ -92,6 +94,7 @@ export async function desktopCli(root: string, action: string, args = process.ar
             .map(([k, v]) => `${k}  ${typeof v === 'object' ? JSON.stringify(v) : v}`)
             .join('\n'),
     )
+  if (parsed.offline && action !== 'doctor') return fail(2, 'Invalid option for command')
   if (action === 'version') return output({ name: 'koi Runner', version: '0.0.1', channel: 'development', protocol: 1 })
   if (
     (parsed.connection && !['disconnect', 'pause', 'resume'].includes(action)) ||
@@ -107,6 +110,7 @@ export async function desktopCli(root: string, action: string, args = process.ar
       [
         'koi Runner · Development',
         'version status start stop restart connect disconnect pause resume emergency-stop doctor logs open help',
+        'doctor [--offline] [--json]',
         'status [--connections] [--verbose] [--json]',
         'open [--page ' + pages.join('|') + ']',
         'open --run UUID',
@@ -120,6 +124,7 @@ export async function desktopCli(root: string, action: string, args = process.ar
         ),
       ].join('\n'),
     )
+  if (action === 'doctor' && parsed.offline) return output(offlineDoctor(root))
   const migrated = Object.hasOwn(legacy, action) ? legacy[action] : undefined
   if (action === 'open' || action === 'connect' || migrated) {
     const page =

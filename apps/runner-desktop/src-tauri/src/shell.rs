@@ -301,6 +301,30 @@ fn policy(visible: bool) -> ActivationPolicy {
     }
 }
 
+#[tauri::command]
+async fn offline_report() -> Result<Value, ()> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let contents = env::current_exe()
+            .map_err(|_| ())?
+            .parent()
+            .and_then(|p| p.parent())
+            .ok_or(())?
+            .to_owned();
+        let out = Command::new(contents.join("Resources/koi-runner"))
+            .args(["doctor", "--offline", "--json"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| ())?;
+        if !out.status.success() || out.stdout.len() > 4096 {
+            return Err(());
+        }
+        serde_json::from_slice(&out.stdout).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let home = instance::home()?;
     let page = env::var("KOI_RUNNER_PAGE")
@@ -317,7 +341,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let app = tauri::Builder::default()
         .manage(tx)
         .manage(identifier)
-        .invoke_handler(tauri::generate_handler![open_view, control::control])
+        .invoke_handler(tauri::generate_handler![
+            open_view,
+            control::control,
+            offline_report
+        ])
         .on_window_event(|w, e| match e {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();

@@ -49,7 +49,8 @@ for name in ["recover", "keychain", "peer", "guard"]:
         )
     command.extend(
         [
-            f"apps/runner-desktop/{name}." + ("c" if name in ("peer", "guard") else "m"),
+            f"apps/runner-desktop/{name}."
+            + ("c" if name in ("peer", "guard") else "m"),
             "-o",
             helper,
         ]
@@ -168,7 +169,11 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
                 (e["action"], e["source"], e["outcome"])
                 for e in cli("logs")["events"]
                 if e["action"] in ("started", "pause")
-            ] == [("started", "service", "ok"), ("pause", "cli", "failed"), ("pause", "gui", "ok")]
+            ] == [
+                ("started", "service", "ok"),
+                ("pause", "cli", "failed"),
+                ("pause", "gui", "ok"),
+            ]
             print("doctor", cli("doctor"))
             cli("restart")
             assert wait(True) != pid
@@ -184,3 +189,14 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
             print("GUI pause, GUI exit, persistent service restart, CLI resume: PASS")
     finally:
         cli("stop")
+    if not manual:
+        report = json.loads(
+            sp.check_output(
+                [launcher, "doctor", "--offline", "--json"], env=env, timeout=10
+            )
+        )
+        assert report["live"] == "unknown" and report["index"]["runs"] == 0
+        assert (
+            report["audit"]["events"] > 0 and not (Path(home) / "control.sock").exists()
+        )
+        print("Offline doctor reads counts without restarting service: PASS")

@@ -119,3 +119,12 @@ export const reply = z.union([
   header.extend({ result: snapshot }),
   header.extend({ error: z.enum(['VERSION', 'COMMAND', 'FAILED', 'DENIED', 'REPLAY', 'BUSY', 'MISSING']) }),
 ])
+
+const count = z.int().nonnegative()
+export const offlineReport = z.object({
+  live: z.literal('unknown'),
+  platform: z.enum(['darwin', 'linux', 'win32']),
+  architecture: z.enum(['arm64', 'x64', 'ia32', 'arm']),
+  index: z.strictObject({ connections: count, runs: count, unverified: count, deliveries: count }).nullable(),
+  audit: z.strictObject({ events: count, failures: count }).nullable(),
+})

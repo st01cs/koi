@@ -21,6 +21,7 @@ createRoot(document.getElementById('root')!).render(
   <Desktop
     panel={d0View === 'panel'}
     request={request}
+    offline={() => invoke('offline_report')}
     openWindow={() => void invoke('open_view', { label: 'main' })}
   />,
 )
