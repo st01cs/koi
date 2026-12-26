@@ -210,3 +210,31 @@ it('exports a verifiable portable binary patch and protects stale or corrupted d
   await writeFile(retry, Buffer.alloc(patch.length))
   expect((await call({ action: 'list' })).items[0]).toMatchObject({ reason: 'unknown', cleanup: null })
 }, 60000)
+
+it('requires complete, digest-bound UTF-8 review for large local exports', async () => {
+  const w = (await call({ action: 'empty', name: 'large' })).items[0]!
+  const file = join(w.cwd, 'large.txt')
+  const value = '跨页内容🍀'.repeat(6500) + '\n'
+  await writeFile(file, value)
+  const diff = { action: 'diff', id: w.id }
+  const first = (await call(diff)).review!
+  expect(first.cursor).toBeTruthy()
+  const save = { action: 'export', id: w.id, digest: first.digest }
+  await expect(call({ ...save, reviewed: first.cursor })).rejects.toThrow('WORKSPACE_REFUSED')
+  await writeFile(file, 'changed')
+  await expect(call({ ...diff, cursor: first.cursor })).rejects.toThrow('WORKSPACE_REFUSED')
+  await writeFile(file, value)
+  let current = first,
+    text = current.patch
+  while (current.cursor) {
+    const next = (await call({ ...diff, cursor: current.cursor })).review!
+    expect(next.through).toBeGreaterThan(current.through!)
+    text += next.patch
+    current = next
+  }
+  expect(text).toContain(value)
+  expect(current.reviewed).toBeTruthy()
+  await expect(createWorkspaces(state)({ ...save, reviewed: current.reviewed })).rejects.toThrow('WORKSPACE_REFUSED')
+  const result = await call({ ...save, reviewed: current.reviewed })
+  expect(await readFile(result.result!, 'utf8')).toBe(text)
+}, 30000)

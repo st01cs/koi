@@ -75,14 +75,14 @@ const command = z.discriminatedUnion('action', [
     approveRead: z.literal(true),
   }),
   z.strictObject({ action: z.literal('changes'), id }),
-  z.strictObject({ action: z.literal('preview'), ...spec }),
-  z.strictObject({ action: z.literal('create'), ...spec, digest: hash, name: label }),
+  z.strictObject({ action: z.literal('preview'), cursor: id.optional(), ...spec }),
+  z.strictObject({ action: z.literal('create'), reviewed: id.optional(), ...spec, digest: hash, name: label }),
   z.strictObject({ action: z.literal('empty'), name: label }),
-  z.strictObject({ action: z.literal('diff'), id }),
+  z.strictObject({ action: z.literal('diff'), id, cursor: id.optional() }),
   z.strictObject({ action: z.literal('pin'), id, pin: item.shape.pin }),
   z.strictObject({ action: z.literal('finish'), id, outcome }),
   z.strictObject({ action: z.literal('cleanup'), id, digest: hash }),
-  z.strictObject({ action: z.enum(['export', 'handoff']), id, digest: hash }),
+  z.strictObject({ action: z.enum(['export', 'handoff']), id, digest: hash, reviewed: id.optional() }),
   z.strictObject({
     action: z.literal('input'),
     id,
@@ -98,6 +98,9 @@ type Review = {
   base: string
   digest: string
   files: ReturnType<typeof previewSnapshot>['files']
+  cursor?: string
+  reviewed?: string
+  through?: number
   patchSha256?: string
   patch: string
   bytes: number
@@ -128,14 +131,45 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw Error('WORKSPACE_REFUSED')
 }
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
-function review(d: ReturnType<typeof previewSnapshot>): Review {
+// Keep only a short-lived cursor. Recompute the Git digest on every page and again at confirmation.
+function reviewSession() {
+  let page: { key: string; token: string; end: number; expires: number } | undefined
+  function matches(key: string, token?: string) {
+    return page && page.key === key && page.token === token && page.expires > performance.now() ? page : undefined
+  }
+  const single = (patch: Buffer) =>
+    patch.length <= 48000 && Buffer.byteLength(JSON.stringify(patch.toString())) <= 64000
   return {
-    base: d.base,
-    digest: d.digest,
-    files: d.files,
-    patchSha256: sha(d.patch),
-    patch: d.patch.subarray(0, 48000).toString(),
-    bytes: d.patch.length,
+    read(id: string, d: ReturnType<typeof previewSnapshot>, cursor?: string): Review {
+      const key = id + ':' + d.digest
+      const start = cursor ? matches(key, cursor)?.end : 0
+      check(start !== undefined && (!cursor || start < d.patch.length))
+      const small = single(d.patch)
+      let end = small ? d.patch.length : Math.min(start + 48000, d.patch.length)
+      while (end < d.patch.length && (d.patch[end]! & 0xc0) === 0x80) end--
+      let patch = d.patch.subarray(start, end).toString()
+      if (Buffer.byteLength(JSON.stringify(patch)) > 64000) {
+        end = start + 10000
+        while (end < d.patch.length && (d.patch[end]! & 0xc0) === 0x80) end--
+        patch = d.patch.subarray(start, end).toString()
+      }
+      check(!d.patch.length || end > start)
+      const token = randomUUID()
+      if (!small) page = { key, token, end, expires: performance.now() + 600000 }
+      return {
+        base: d.base,
+        digest: d.digest,
+        files: d.files,
+        patchSha256: sha(d.patch),
+        patch,
+        bytes: d.patch.length,
+        through: end,
+        ...(!small && (end < d.patch.length ? { cursor: token } : { reviewed: token })),
+      }
+    },
+    allowed(id: string, d: ReturnType<typeof previewSnapshot>, token?: string) {
+      return single(d.patch) || matches(id + ':' + d.digest, token)?.end === d.patch.length
+    },
   }
 }
 type Diff = ReturnType<typeof worktreeDiff>
@@ -312,6 +346,7 @@ async function status(root: string, w: Item): Promise<WorkspaceView['items'][num
 export function createWorkspaces(root: string, feed: HomeFeed = () => []) {
   const dir = join(root, 'desktop-workspaces'),
     file = join(dir, 'index.json')
+  const pages = reviewSession()
   let identity: string | undefined
   return async (input: unknown): Promise<WorkspaceView> => {
     try {
@@ -444,11 +479,13 @@ export function createWorkspaces(root: string, feed: HomeFeed = () => []) {
               snapshot = previewSnapshot(p, c.selection)
               check(snapshot.base === base)
             }
-            const result = snapshot
-              ? review(snapshot)
-              : { base, digest: sha(JSON.stringify([s.id, base])), files: [], patch: '', bytes: 0 }
-            if (c.action === 'preview') extra.review = result
-            else check(result.digest === c.digest && result.bytes <= 48000)
+            const digest = snapshot?.digest ?? sha(JSON.stringify([s.id, base]))
+            if (c.action === 'preview') {
+              check(!c.cursor || snapshot)
+              extra.review = snapshot
+                ? pages.read(c.id, snapshot, c.cursor)
+                : { base, digest, files: [], patch: '', bytes: 0 }
+            } else check(digest === c.digest && (!snapshot || pages.allowed(c.id, snapshot, c.reviewed)))
           }
           if (c.action !== 'preview') {
             const t =
@@ -519,9 +556,9 @@ export function createWorkspaces(root: string, feed: HomeFeed = () => []) {
               extra.result = join(folder, c.name)
             } else {
               const diff = worktreeDiff(t)
-              if (c.action === 'diff') extra.review = review(diff)
+              if (c.action === 'diff') extra.review = pages.read(c.id, diff, c.cursor)
               else {
-                check(diff.digest === c.digest && diff.files.length && diff.patch.length <= 48000)
+                check(diff.digest === c.digest && diff.files.length && pages.allowed(c.id, diff, c.reviewed))
                 async function deliver() {
                   const destination = join(dir, c.action === 'handoff' ? 'inbox' : 'exports')
                   await mkdir(destination, { mode: 0o700 }).catch((e) => {

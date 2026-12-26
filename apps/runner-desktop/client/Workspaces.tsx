@@ -91,10 +91,17 @@ export function Workspaces({ page, zh, call }: Props) {
           {f.binary ? t('二进制', 'Binary') : `+${f.added} −${f.removed}`}
         </div>
       ))}
-      {review.bytes > 48000 && (
-        <p role="alert">{t('预览已截断，不能确认', 'Preview truncated. Confirmation disabled.')}</p>
+      {review.through !== undefined && (
+        <p>
+          {size(review.through)} / {size(review.bytes)}
+        </p>
       )}
       <pre style={{ maxHeight: 280, overflow: 'auto', fontSize: 12 }}>{review.patch}</pre>
+      {review.cursor && (last?.action === 'preview' || last?.action === 'diff') && (
+        <button type="button" disabled={busy} onClick={() => run({ ...last, cursor: review.cursor })}>
+          {t('继续检查下一段', 'Review next section')}
+        </button>
+      )}
     </div>
   )
   const storage = page === 'storage'
@@ -347,8 +354,18 @@ export function Workspaces({ page, zh, call }: Props) {
                             <button
                               type="button"
                               className="rd-primary"
-                              disabled={review.bytes > 48000}
-                              onClick={() => run({ ...last, action: 'create', digest: review.digest, name: s.name })}
+                              disabled={!!review.cursor}
+                              onClick={() =>
+                                run({
+                                  id: last.id,
+                                  ref: last.ref,
+                                  selection: last.selection,
+                                  action: 'create',
+                                  digest: review.digest,
+                                  reviewed: review.reviewed,
+                                  name: s.name,
+                                })
+                              }
                             >
                               {t('确认并创建隔离树', 'Confirm and create isolated tree')}
                             </button>
@@ -571,8 +588,8 @@ export function Workspaces({ page, zh, call }: Props) {
                               <button
                                 type="button"
                                 key={action}
-                                disabled={review.bytes > 48000}
-                                onClick={() => run({ action, id, digest: review.digest })}
+                                disabled={!!review.cursor}
+                                onClick={() => run({ action, id, digest: review.digest, reviewed: review.reviewed })}
                               >
                                 {action === 'export'
                                   ? t('导出补丁', 'Export patch')
