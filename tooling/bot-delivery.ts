@@ -254,6 +254,7 @@ export async function verify(admin: Client, bot: Bot, self: Client, project: Pro
   }
   for (const [scope, id] of Object.entries(controls)) {
     const run = await start(next)
+    const helper = scope === 'run' ? await start(startParams, { primaryId: run.id }) : undefined
     const targetId = id || (scope === 'run' ? run.id : run.data?.activityId)
     const command = (action: string) =>
       admin.post<{ deviceStop: string; revoked: string[] }>('/delivery/control', {
@@ -262,11 +263,21 @@ export async function verify(admin: Client, bot: Bot, self: Client, project: Pro
         action,
         reason: 'Synthetic stop',
       })
+    const checkStoppedRuns = async (ids: string[]) => {
+      for (const runId of ids) {
+        const saved = await admin.get<Run>(`/runs/${runId}`)
+        assert.equal(saved.status, 'canceled', runId)
+        assert.equal(saved.data?.deviceStop, 'unconfirmed', runId)
+      }
+    }
     const stop = await command('stop')
     assert.equal(stop.deviceStop, 'unconfirmed')
     assert(stop.revoked.includes(run.id))
+    if (helper) assert(stop.revoked.includes(helper.id))
+    await checkStoppedRuns(stop.revoked)
     if (id) await denied(start(next), 'EXECUTION_STOPPED')
     await command('resume')
+    await checkStoppedRuns(stop.revoked)
     await denied(on(run, next)('heartbeat'), 'STALE_RUN')
   }
   const history = await view()

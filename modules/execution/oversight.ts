@@ -40,6 +40,7 @@ async function stop(c: Context) {
   await controlLock(c, true)
   if (!(await c.db.query(source[scope], [targetId])).rowCount) fail(404, 'SCOPE_NOT_FOUND')
   const stopped = action === 'stop'
+  const deviceStop = 'unconfirmed'
   if (!stopped) {
     const result = await c.db.query(
       `update delivery_stops set stopped=false,actor_id=principal(),reason=$3 where scope=$1 and target_id=$2 and stopped`,
@@ -54,15 +55,21 @@ async function stop(c: Context) {
   const revoked = stopped
     ? (
         await c.db.query(
-          `update runs r set status='canceled',lease_until=clock_timestamp(),updated_at=clock_timestamp()
-    from issues i where i.id=r.issue_id and r.status in ('running','suspended') and case $1::text
-      when 'workspace' then r.workspace_id::text when 'project' then i.project_id::text when 'run' then r.id::text
-      when 'bot' then r.actor_id::text when 'device' then r.data->>'runnerId' else r.data->>($1||'Id') end=$2 returning r.id`,
-          [scope, targetId],
+          `with targets as (
+      select r.id from runs r join issues i on i.id=r.issue_id
+      where r.status in ('running','suspended') and case $1::text
+        when 'workspace' then r.workspace_id::text when 'project' then i.project_id::text when 'run' then r.id::text
+        when 'bot' then r.actor_id::text when 'device' then r.data->>'runnerId' else r.data->>($1||'Id') end=$2
+    )
+    update runs r set status='canceled',lease_until=clock_timestamp(),updated_at=clock_timestamp(),data=r.data||$3::jsonb
+    where r.status in ('running','suspended') and
+      (r.id in (select id from targets) or r.data->>'primaryId' in (select id::text from targets))
+    returning r.id`,
+          [scope, targetId, { deviceStop }],
         )
       ).rows.map((r) => r.id)
     : []
-  const result = { scope, targetId, stopped, revoked, deviceStop: 'unconfirmed' }
+  const result = { scope, targetId, stopped, revoked, deviceStop }
   await c.event(`delivery.${action}`, null, {
     ...result,
     reason,
