@@ -31,6 +31,7 @@ const labels = {
   active: ['运行中', 'Running'],
   failed: ['失败', 'Failed'],
   cancelled: ['已取消', 'Cancelled'],
+  interrupted: ['本机进程已退出，业务结果待核实', 'Local process ended, outcome unverified'],
   unknown: ['结果未知', 'Outcome unknown'],
   ready: ['已配置密钥，尚未验证', 'Key configured, not verified'],
   login: ['缺少密钥', 'Key missing'],

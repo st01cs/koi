@@ -9,6 +9,7 @@ export function desktopCore(
   admit: (background: boolean, phase: 'start' | 'continue', scope: LocalScope) => boolean = () => true,
 ) {
   store.recoverRuns()
+  store.inspectGroups()
   const policy = createLocalPolicy(store.policy, verify)
   if (store.paused()) policy.pause()
   const active = new Map<string, AbortController>()

@@ -56,6 +56,7 @@ const migrations = [
   `ALTER TABLE runs ADD COLUMN destination TEXT; ALTER TABLE runs ADD COLUMN delivery BLOB;
    CREATE UNIQUE INDEX waiting ON runs(destination) WHERE delivery IS NOT NULL;`,
   `CREATE TABLE engineAccounts(id TEXT PRIMARY KEY, metadata TEXT NOT NULL) STRICT;`,
+  `ALTER TABLE runs ADD COLUMN processGroup INTEGER CHECK(processGroup=0 OR processGroup>1);`,
 ]
 
 function migrate(db: DatabaseSync, file: string) {
@@ -125,7 +126,8 @@ export function openStore(root: string) {
     beginRun(id: string, background?: { account: string; limit: number }) {
       const key = z.uuid().parse(id)
       if (db.prepare('SELECT 1 FROM runs WHERE id=?').get(key)) return false
-      if (db.prepare("SELECT 1 FROM runs WHERE state IN ('unknown','active')").get()) throw Error('BUSY')
+      if (db.prepare("SELECT 1 FROM runs WHERE state='active' OR (state='unknown' AND processGroup IS NOT 0)").get())
+        throw Error('BUSY')
       const account = background ? z.uuid().parse(background.account) : null
       const now = Date.now()
       if (background) {
@@ -176,11 +178,37 @@ export function openStore(root: string) {
     acknowledge(destination: string, id: string) {
       db.prepare('UPDATE runs SET delivery=NULL,destination=NULL WHERE id=? AND destination=?').run(id, destination)
     },
+    trackGroup(id: string, pid: number) {
+      if (
+        !db
+          .prepare("UPDATE runs SET processGroup=? WHERE id=? AND state='active' AND processGroup IS NULL")
+          .run(z.int().min(2).parse(pid), id).changes
+      )
+        throw Error('STALE_RUN')
+    },
+    inspectGroups() {
+      // A stale PID may now belong to someone else. Probe only, never signal it.
+      for (const row of db.prepare("SELECT id,processGroup FROM runs WHERE state='unknown' AND processGroup>1").all()) {
+        try {
+          process.kill(-Number(row.processGroup), 0)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH')
+            db.prepare("UPDATE runs SET processGroup=0 WHERE id=? AND state='unknown' AND processGroup=?").run(
+              row.id!,
+              row.processGroup!,
+            )
+        }
+      }
+    },
     recoverRuns() {
       db.exec("UPDATE runs SET state='unknown' WHERE state='active'")
     },
     history() {
-      return db.prepare('SELECT id,started,state FROM runs ORDER BY started DESC LIMIT 100').all()
+      return db
+        .prepare(
+          "SELECT id,started,CASE WHEN state='unknown' AND processGroup=0 THEN 'interrupted' ELSE state END AS state FROM runs ORDER BY started DESC,rowid DESC LIMIT 100",
+        )
+        .all()
     },
     paused() {
       return db.prepare('SELECT paused FROM settings WHERE id=1').get()?.paused === 1

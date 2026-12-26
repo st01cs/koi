@@ -31,10 +31,10 @@ export KOI_PREVIEW_HOME="${KOI_PREVIEW_HOME:-$HOME/.koi-development}"
 exec "$base/../MacOS/node" "$base/service.mjs" "$@"
 """)
 launcher.chmod(0o755)
-for name in ["recover", "keychain", "peer"]:
+for name in ["recover", "keychain", "peer", "guard"]:
     helper = mac / name
     command = ["xcrun", "clang"]
-    if name != "peer":
+    if name not in ("peer", "guard"):
         command.extend(
             [
                 "-fobjc-arc",
@@ -46,7 +46,7 @@ for name in ["recover", "keychain", "peer"]:
         )
     command.extend(
         [
-            f"apps/runner-desktop/{name}." + ("c" if name == "peer" else "m"),
+            f"apps/runner-desktop/{name}." + ("c" if name in ("peer", "guard") else "m"),
             "-o",
             helper,
         ]
@@ -63,7 +63,7 @@ identifier = "io.koi.runner.development"
             CFBundlePackageType="APPL",
             CFBundleShortVersionString="0.0.1",
             CFBundleVersion="1",
-            KoiStoreSchema=7,
+            KoiStoreSchema=8,
             KoiProtocol=1,
             LSUIElement=True,
             LSMinimumSystemVersion="14.0",

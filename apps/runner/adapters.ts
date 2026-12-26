@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import type { Issue } from '../../packages/sdk/index.ts'
 import type { LocalExecution } from './workspace.ts'
@@ -163,16 +163,22 @@ export function runProcess(
   expected?: 'OK',
   onContent?: (content: unknown) => void,
   onActivity?: (stream: 'spawn' | 'stdout' | 'stderr' | 'exit', bytes: number) => void,
+  trackGroup?: (pid: number) => void,
 ) {
   signal.throwIfAborted()
   return new Promise<string>((resolve, reject) => {
-    const child = spawn(invocation.binary, invocation.args, {
-      cwd,
-      env: invocation.env,
-      detached: true,
-      shell: false,
-      stdio: 'pipe',
-    })
+    const guarded = trackGroup && process.platform === 'darwin' && dirname(process.execPath).endsWith('/Contents/MacOS')
+    const child = spawn(
+      guarded ? join(dirname(process.execPath), 'guard') : invocation.binary,
+      guarded ? [String(process.pid), invocation.binary, ...invocation.args] : invocation.args,
+      {
+        cwd,
+        env: invocation.env,
+        detached: true,
+        shell: false,
+        stdio: 'pipe',
+      },
+    )
     if (onActivity) {
       child.once('spawn', () => onActivity('spawn', 0))
       child.stderr.on('data', (chunk) => onActivity('stderr', Buffer.byteLength(chunk)))
@@ -206,7 +212,15 @@ export function runProcess(
     child.on('exit', killGroup)
     signal.addEventListener('abort', stop, { once: true })
     child.stdin.on('error', stop)
-    child.stdin.end(prompt)
+    if (guarded && child.pid) {
+      try {
+        trackGroup(child.pid)
+      } catch {
+        stop()
+        child.stdin.destroy()
+      }
+    }
+    if (!invalid) child.stdin.end(guarded ? `1${prompt}` : prompt)
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (s: string) => {
       onActivity?.('stdout', Buffer.byteLength(s))

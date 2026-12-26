@@ -78,7 +78,7 @@ test('busy service, unfinished runs and workspace contents block changes', mac, 
   }
   const db = new DatabaseSync(join(f.root, 'desktop.sqlite'))
   db.exec(
-    "PRAGMA user_version=7; CREATE TABLE runs(state TEXT,delivery BLOB); INSERT INTO runs(state) VALUES('unknown')",
+    "PRAGMA user_version=8; CREATE TABLE runs(state TEXT,delivery BLOB); INSERT INTO runs(state) VALUES('unknown')",
   )
   assert.throws(remove, /protected run/)
   db.exec("UPDATE runs SET state='completed'")

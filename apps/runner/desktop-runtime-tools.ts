@@ -57,6 +57,7 @@ export async function answer(
   canStart: () => boolean,
   onActivity: NonNullable<Parameters<typeof runProcess>[7]>,
   managedCwd?: string,
+  trackGroup?: (pid: number) => void,
 ) {
   const name = tool.profile.engine
   const model = task.model === 'local' ? [] : ['--model', task.model]
@@ -132,6 +133,7 @@ export async function answer(
         task.test ? 'OK' : undefined,
         undefined,
         onActivity,
+        trackGroup,
       )
     } finally {
       await tree.close()

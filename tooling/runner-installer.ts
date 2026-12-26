@@ -67,13 +67,13 @@ export function verify(app: string, team: string) {
       plist.CFBundleExecutable === 'runner' &&
       plist.CFBundlePackageType === 'APPL' &&
       /^\d+\.\d+\.\d+$/.test(plist.CFBundleShortVersionString) &&
-      plist.KoiStoreSchema === 7 &&
+      plist.KoiStoreSchema === 8 &&
       plist.KoiProtocol === 1,
     'incompatible bundle',
   )
   const build = Number(plist.CFBundleVersion)
   check(Number.isSafeInteger(build) && build > 0 && String(build) === plist.CFBundleVersion, 'invalid build')
-  for (const component of ['runner', 'node', 'recover', 'keychain', 'peer']) {
+  for (const component of ['runner', 'node', 'recover', 'keychain', 'peer', 'guard']) {
     const file = join(contents, 'MacOS', component)
     check(regular(file).mode & 0o111, 'missing executable')
     command('/usr/bin/codesign', '--verify', '--strict', '--all-architectures', `-R=${publisher}`, file)
@@ -119,7 +119,7 @@ function idle(root: string) {
   try {
     db.exec('PRAGMA trusted_schema=OFF')
     check(
-      db.prepare('PRAGMA user_version').get()?.user_version === 7 &&
+      db.prepare('PRAGMA user_version').get()?.user_version === 8 &&
         db.prepare('PRAGMA quick_check').get()?.quick_check === 'ok',
       'unsupported store',
     )

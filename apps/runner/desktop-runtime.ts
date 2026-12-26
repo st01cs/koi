@@ -216,6 +216,8 @@ export function createRuntime({
               } else activity.push({ at, stream, bytes })
               if (activity.length > 100) activity.shift()
             },
+            undefined,
+            (pid) => store.trackGroup(id, pid),
           )
           if (!connected(d.connection)) throw Error('DISABLED')
           return chatResultSchema.parse({ id, text })
@@ -441,6 +443,7 @@ export function createRuntime({
                       if (activity.length > 100) activity.shift()
                     },
                     tree?.cwd,
+                    (pid) => store.trackGroup(id, pid),
                   )
                   await check()
                   if (tree) {
@@ -508,6 +511,7 @@ export function createRuntime({
         }
         devices.delete(key)
       }
+    store.inspectGroups()
     if (!connections.length && !force) return
     if (force || scanRequested || Date.now() - scanned > 600000) {
       const inventory = await discover(accounts, locations)
