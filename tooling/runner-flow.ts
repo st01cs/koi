@@ -399,7 +399,13 @@ printf '{"summary":"Synthetic desktop review"}'
           const stopped = writes()
           await delay(500)
           assert.equal(writes(), stopped)
-          const stoppedRuns = await admin.get<{ items: Run[] }>(`/runs?issueId=${activeIssue.id}`)
+          let stoppedRuns = await admin.get<{ items: Run[] }>(`/runs?issueId=${activeIssue.id}`)
+          // Local process exit precedes the asynchronous server-side cancellation.
+          for (let i = 0; i < 50 && stoppedRuns.items.some((r) => r.id === runId && r.status !== 'canceled'); i++) {
+            await delay(100)
+            stoppedRuns = await admin.get<{ items: Run[] }>(`/runs?issueId=${activeIssue.id}`)
+          }
+          phase += ' server ' + stoppedRuns.items.map((r) => r.status).join(',')
           assert.deepEqual(
             stoppedRuns.items.map((r) => [r.id, r.status]),
             [[runId, 'canceled']],

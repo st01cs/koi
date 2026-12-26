@@ -20,6 +20,7 @@ import {
 import { setup } from './bot-flow.ts'
 import { baseUrl } from './fixture.ts'
 import { screenshotPath } from './screenshots.ts'
+import { rehearse } from './self-dev/rehearsal.ts'
 
 assert.match(process.cwd(), /\/koi-verify-\w{6}$/, 'Run in verify-koi only')
 assert.equal(realpathSync(process.env.HOME!), process.cwd())
@@ -67,6 +68,7 @@ async function verify() {
     fingerprint: 'synthetic-v1',
   }
   let supportsRework = true
+  let supportsExactRestore = false
   function heartbeat(grant?: { agentId: string; bindingId: string; background: boolean }) {
     return runner.post<{ assignments: unknown[]; pendingBindings: string[] }>(
       device + '/report',
@@ -77,6 +79,7 @@ async function verify() {
         scannedAt: new Date().toISOString(),
         runnerVersion: 'synthetic',
         supportsRework,
+        supportsExactRestore,
         modes: ['scratch'],
         repositories: [],
         tools: [],
@@ -468,6 +471,41 @@ async function verify() {
     console.log(
       `changes=${returned.status} resubmit=${resubmitted.status} approved=${done.status} runs=${rework.runs} submissions=${rework.submissions} reviews=${rework.reviews}`,
     )
+    if (process.platform === 'darwin') {
+      phase = 'self-development code rework and independent verification'
+      const code = await assign('Synthetic code change', ['Preserve the detail and verify the title'])
+      const submissionId = await rehearse({
+        workspace: workspace.id,
+        issue: code,
+        admin,
+        pickup,
+        execute: (work, action, body) =>
+          new Client({ ...options, token: work.token }).post(`/runs/${work.run.id}/${action}`, { credential, ...body }),
+        enableRestore: () => {
+          supportsExactRestore = true
+        },
+        waitForRefusal: () =>
+          until(
+            () => admin.get<AssignmentStatus>(`/issues/${code.id}/assignment-status`),
+            (s) => s.reason === 'EXACT_RESTORE_UNSUPPORTED',
+          ),
+        waitForJob: async () => {
+          await until(
+            () => approve(true),
+            (r) => r.pendingBindings.includes(bindingId),
+          )
+          const job = await pickup()
+          assert(job)
+          return job
+        },
+      })
+      await page.goto(`${location}&view=board&issue=${code.id}`)
+      const history = id('check-history-' + submissionId).first()
+      await history.waitFor()
+      assert.equal(await history.locator('details').count(), 2)
+      await history.locator('summary').last().click()
+      await shot(screenshotPath('self-development-evidence'), history)
+    }
     assert.deepEqual(manualPosts, { accept: 0, dispatch: 0 })
     return {
       rework,

@@ -719,6 +719,16 @@ async function drive(name) {
       )
     if (file === 'auto-assignment.ts') {
       checkAssignment(output)
+      if (process.platform === 'darwin') {
+        const proof = output.split('\n').find(line => line.includes('"scenario":"self-development"'))
+        assert(proof)
+        const code = JSON.parse(proof)
+        assert(code.synthetic && code.restored && code.receipt && code.merged === false)
+        assert.deepEqual(code.versions, [1,2])
+        assert.deepEqual(code.history, ['failed','pending','passed'])
+        assert.equal(code.blocked, 'EXACT_RESTORE_UNSUPPORTED')
+        keepScreenshot('self-development-evidence')
+      }
       for (const image of autoImages) keepScreenshot(image)
     }
     if (file === 'runner-flow.ts') {
