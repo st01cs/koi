@@ -117,15 +117,28 @@ try {
     }
   })
   await render('service', 1040)
-  for (let i = 0; i < 5; i++) await click(i === 3 ? 'Continue or skip pairing' : 'Next')
+  for (let i = 0; i < 4; i++) await click(i === 3 ? 'Continue or skip pairing' : 'Next')
+  const mode = page.getByRole('combobox', { name: /Service mode/ })
+  assert.equal(await mode.inputValue(), 'check')
+  await mode.selectOption('app')
+  assert(await page.getByLabel('Start at login').isDisabled())
+  await click('Next')
+  await page.getByText(/Only while the app runs/).waitFor()
   await click('Save settings')
   await page.getByText('Save settings').waitFor({ state: 'hidden' })
-  assert.equal((await request(`${root}/control.sock`, 'status')).lifecycle.step, 6)
+  const configured = (await request(`${root}/control.sock`, 'status')).lifecycle
+  assert.equal(configured.step, 6)
+  assert.equal(configured.appOnly, true)
   for (const button of await buttons.all()) {
     await button.click()
     await page.locator('[aria-busy="true"]').first().waitFor({ state: 'hidden' })
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    assert.equal(await page.getByRole('alert').count(), 0, await button.innerText())
+    const label = await button.innerText()
+    assert.deepEqual(
+      await page.getByRole('alert').allTextContents(),
+      label === 'Agents' ? ['Isolation unconfirmed. Execution blocked.'] : [],
+      label,
+    )
   }
   await page.screenshot({ path: '.audit/desktop/service-settings.png' })
   await click('Privacy mode')
@@ -136,7 +149,12 @@ try {
   await click('Last 100 audit events')
   await page.getByLabel('Search events').fill('configure')
   await page.getByText(/gui · configure · ok/).waitFor()
-  const day = (await page.getByText(/gui · configure · ok/).first().innerText()).slice(0, 10)
+  const day = (
+    await page
+      .getByText(/gui · configure · ok/)
+      .first()
+      .innerText()
+  ).slice(0, 10)
   const from = page.getByLabel('From (UTC)')
   const through = page.getByLabel('Through (UTC)')
   const moduleFilter = page.getByRole('combobox', { name: 'Module' })
@@ -163,7 +181,7 @@ try {
   await from.fill(day)
   const preview = await page.locator('details pre').innerText()
   const downloaded = page.waitForEvent('download')
-  await page.getByRole('link',{name:'Confirm export'}).click()
+  await page.getByRole('link', { name: 'Confirm export' }).click()
   assert.equal(readFileSync(await (await downloaded).path(), 'utf8'), preview)
   const records = JSON.parse(preview).events
   assert(records.length && records.every((e) => e.action === 'configure'))

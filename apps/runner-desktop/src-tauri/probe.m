@@ -181,12 +181,17 @@ void runner_position(void *ptr, void *tray) {
     [window setFrame:frame display:YES];
     [NSApp activate];
 }
-int runner_quit(int active) {
+int runner_quit(int active, int appOnly) {
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"退出 koi Runner？ / Quit koi Runner?";
     NSString *count = active < 0 ? @"未知 / Unknown" : @(active).stringValue;
     alert.informativeText = [NSString stringWithFormat:@"正在执行 / Active: %@\n仅退出界面不会停止后台接单。\nQuitting the UI leaves the service running and able to accept work.", count];
     [alert addButtonWithTitle:@"取消 / Cancel"];
+    if (appOnly) {
+        alert.informativeText = [NSString stringWithFormat:@"仅应用运行期间 · 正在执行 / App only · Active: %@\n等待工作结束并停止服务 / Drain work and stop the service.", count];
+        if (active >= 0) [alert addButtonWithTitle:@"等待并完全退出 / Drain and Quit All"];
+        return [alert runModal] == NSAlertSecondButtonReturn ? 2 : 0;
+    }
     [alert addButtonWithTitle:@"仅退出界面 / Quit UI"];
     if (active >= 0) [alert addButtonWithTitle:active ? @"等待并完全退出 / Drain and Quit All" : @"完全退出 / Quit All"];
     return (int)([alert runModal] - NSAlertFirstButtonReturn);

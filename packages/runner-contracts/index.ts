@@ -73,6 +73,7 @@ export const snapshot = z.object({
   data: z.unknown().optional(),
   lifecycle: z
     .object({
+      appOnly: z.boolean().optional(),
       accepting: z.boolean(),
       blocked: z.boolean(),
       draining: z.boolean(),

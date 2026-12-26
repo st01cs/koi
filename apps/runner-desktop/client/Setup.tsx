@@ -6,7 +6,7 @@ const schema = z.object({
   step: z.int(),
   stable: z.boolean(),
   login: z.boolean(),
-  mode: z.enum(['background', 'check']),
+  mode: z.enum(['background', 'app', 'check']),
   blocked: z.boolean(),
 })
 type Options = z.infer<typeof schema>
@@ -24,7 +24,7 @@ export function Setup({ zh, call, pair, refresh, discovery, settings }: Props) {
   const [error, fail] = useState(false),
     [busy, wait] = useState(false),
     [login, setLogin] = useState(false),
-    [background, setBackground] = useState(false)
+    [mode, setMode] = useState<Options['mode']>('check')
   useEffect(() => {
     let mounted = true
     call({ action: 'status' })
@@ -33,7 +33,7 @@ export function Setup({ zh, call, pair, refresh, discovery, settings }: Props) {
         const data = schema.parse(raw)
         update(data)
         setLogin(data.step === 6 ? data.login : data.stable)
-        setBackground(data.mode === 'background')
+        setMode(data.mode)
       })
       .catch(() => {
         if (mounted) fail(true)
@@ -49,7 +49,7 @@ export function Setup({ zh, call, pair, refresh, discovery, settings }: Props) {
       const next = schema.parse(await call(input))
       update(next)
       if (next.step === 6) {
-        setBackground(next.mode === 'background')
+        setMode(next.mode)
         setLogin(next.login)
         refresh()
       }
@@ -72,14 +72,35 @@ export function Setup({ zh, call, pair, refresh, discovery, settings }: Props) {
   const policy = (
     <>
       <label>
-        <input type="checkbox" checked={background} onChange={(e) => setBackground(e.target.checked)} />
-        {t(
-          '允许已配对空间连接平台。执行仍须逐项授权。',
-          'Connect paired spaces to the platform. Execution still requires approval.',
-        )}
+        {t('服务运行方式', 'Service mode')}
+        <select
+          value={mode}
+          onChange={(e) => {
+            const choice = schema.shape.mode.parse(e.target.value)
+            setMode(choice)
+            if (choice === 'app') setLogin(false)
+          }}
+        >
+          <option value="check">{t('仅配置检查，不接单', 'Check only. No intake.')}</option>
+          <option value="app">{t('仅应用运行期间', 'Only while the app runs')}</option>
+          <option value="background">{t('后台常驻', 'Background service')}</option>
+        </select>
+        <p>
+          {mode === 'app'
+            ? t(
+                '退出时等待运行结束并停止服务。异常退出后最多 10 秒停止接单。',
+                'Quitting drains work and stops the service. After a crash, intake expires within 10 seconds.',
+              )
+            : t('执行仍须逐项授权。', 'Execution still requires approval.')}
+        </p>
       </label>
       <label>
-        <input type="checkbox" disabled={!info?.stable} checked={login} onChange={(e) => setLogin(e.target.checked)} />
+        <input
+          type="checkbox"
+          disabled={!info?.stable || mode === 'app'}
+          checked={login}
+          onChange={(e) => setLogin(e.target.checked)}
+        />
         {t('登录时启动', 'Start at login')}
       </label>
       {!info?.stable && (
@@ -136,9 +157,11 @@ export function Setup({ zh, call, pair, refresh, discovery, settings }: Props) {
               {(step === 4 || (settings && step === 6)) && policy}
               {step === 5 && (
                 <p>
-                  {background
-                    ? t('连接平台，未授予执行权限', 'Platform connections enabled. No execution granted.')
-                    : t('仅配置检查，不接单', 'Check only. No intake.')}{' '}
+                  {mode === 'app'
+                    ? t('仅应用运行期间', 'Only while the app runs')
+                    : mode === 'background'
+                      ? t('连接平台，未授予执行权限', 'Platform connections enabled. No execution granted.')
+                      : t('仅配置检查，不接单', 'Check only. No intake.')}{' '}
                   · {login ? t('登录启动', 'Start at login') : t('手动启动', 'Manual startup')}
                 </p>
               )}
@@ -153,11 +176,7 @@ export function Setup({ zh, call, pair, refresh, discovery, settings }: Props) {
                     {step === 3 ? t('继续或跳过配对', 'Continue or skip pairing') : t('下一步', 'Next')}
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => send({ action: 'configure', mode: background ? 'background' : 'check', login })}
-                  >
+                  <button type="button" disabled={busy} onClick={() => send({ action: 'configure', mode, login })}>
                     {t('保存设置', 'Save settings')}
                   </button>
                 )}

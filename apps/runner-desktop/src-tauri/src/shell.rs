@@ -32,7 +32,7 @@ extern "C" {
     );
     fn runner_position(window: *mut c_void, item: *const c_void);
     fn runner_alert(body: *const std::ffi::c_char);
-    fn runner_quit(active: i32) -> i32;
+    fn runner_quit(active: i32, app_only: i32) -> i32;
 }
 static APP: OnceLock<AppHandle> = OnceLock::new();
 #[derive(Clone, Copy)]
@@ -168,6 +168,9 @@ fn monitor(app: AppHandle, rx: mpsc::Receiver<Action>) {
             on_main(&app, Some("pending"));
             result = request("status");
         }
+        let app_only = result
+            .as_ref()
+            .is_ok_and(|s| s["lifecycle"]["appOnly"] == true);
         let mut current = TrayState::from_status(&result.unwrap_or(Value::Null));
         if let Some((stop, pid)) = stopping {
             // Abandon our pending stop if the observed service changed or its state is unknown.
@@ -188,10 +191,12 @@ fn monitor(app: AppHandle, rx: mpsc::Receiver<Action>) {
         if matches!(action, Some(Action::Quit)) {
             let handle = app.clone();
             let count = current.active.unwrap_or(-1);
-            let _ = app.run_on_main_thread(move || match unsafe { runner_quit(count) } {
-                1 => handle.exit(0),
-                2 => send(&handle, Action::QuitAll),
-                _ => {}
+            let _ = app.run_on_main_thread(move || {
+                match unsafe { runner_quit(count, app_only as i32) } {
+                    1 => handle.exit(0),
+                    2 => send(&handle, Action::QuitAll),
+                    _ => {}
+                }
             });
         }
         let badge = current.badge;

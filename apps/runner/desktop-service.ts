@@ -22,6 +22,8 @@ import { scanTools } from './tool-catalog.ts'
 
 export async function startDesktop(root: string, identifyPeer: Parameters<typeof serve>[2]) {
   let finish: () => Promise<void>
+  let closing: Promise<void> | undefined
+  const shutdown = () => (closing ??= stop(finish))
   const stop = await serve(
     root,
     () => {
@@ -33,8 +35,13 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
       const distribution = createDistribution(root, { store, pendingResults: store.pendingResults })
       let verifying = false,
         draining = false
-      const enabled = (connection?: DesktopConnection) =>
-        lifecycle.accepting() && (!connection || !store.connectionPaused(connection))
+      let lastGui: number | undefined
+      const boot = performance.now()
+      const present = () => !lifecycle.appOnly() || (lastGui !== undefined && performance.now() - lastGui < 10000)
+      const enabled = (connection?: DesktopConnection): boolean =>
+        lifecycle.accepting() &&
+        (present() || core.activeCount > 0) &&
+        (!connection || !store.connectionPaused(connection))
       async function authenticate(action: string) {
         if (!process.execPath.endsWith('/Contents/MacOS/node') || verifying || process.platform !== 'darwin')
           return false
@@ -78,8 +85,20 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
         core,
         pairing,
         enabled,
-        canStart: () => !draining,
+        canStart: () => !draining && present(),
       })
+      const lease = setInterval(() => {
+        if (
+          !present() &&
+          performance.now() - (lastGui ?? boot) >= 15000 &&
+          !core.activeCount &&
+          !store.history().some((row) => row.state === 'unknown')
+        ) {
+          draining = true
+          void shutdown()
+        }
+      }, 1000)
+      lease.unref()
       let sweeping: Promise<void> | undefined
       const idle = () =>
         enabled() &&
@@ -98,6 +117,7 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
       maintenance.unref()
       finish = async () => {
         draining = true
+        clearInterval(lease)
         clearInterval(maintenance)
         await sweeping
         await runtime.close()
@@ -117,6 +137,7 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
         return matches[0]!
       }
       return journal.wrap(async (method, input, peer) => {
+        if (peer === 'gui') lastGui = performance.now()
         let data: unknown
         if (method === 'navigate') {
           if (peer === 'cli') {
@@ -183,7 +204,8 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
           data,
           lifecycle: {
             step: lifecycle.step(),
-            accepting: !draining && enabled() && mode === 'ready',
+            appOnly: lifecycle.appOnly(),
+            accepting: !draining && present() && enabled() && mode === 'ready',
             blocked: lifecycle.blocked(),
             draining,
             active: core.activeCount,
@@ -217,5 +239,5 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
     },
     identifyPeer,
   )
-  return () => stop(finish)
+  return shutdown
 }

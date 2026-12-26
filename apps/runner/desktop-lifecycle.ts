@@ -16,7 +16,7 @@ import { z } from 'zod'
 
 const record = z.strictObject({
   step: z.int().min(0).max(6),
-  mode: z.enum(['background', 'check']),
+  mode: z.enum(['background', 'app', 'check']),
   starts: z.array(z.int()),
   blocked: z.boolean(),
 })
@@ -73,6 +73,7 @@ export function createLifecycle(
     const command = action.parse(input)
     const installed = stable ? read(login) : null
     if (command.action === 'configure') {
+      if (command.login && command.mode === 'app') throw Error('APP_ONLY')
       if (command.login && !stable) throw Error('MOVE_APP')
       if (installed !== null && installed !== xml) throw Error('FOREIGN_ENTRY')
       if (command.login && installed === null) {
@@ -98,7 +99,8 @@ export function createLifecycle(
   return {
     handle,
     step: () => state.step,
-    accepting: () => state.step === 6 && state.mode === 'background' && !state.blocked,
+    appOnly: () => state.mode === 'app',
+    accepting: () => state.step === 6 && state.mode !== 'check' && !state.blocked,
     blocked: () => state.blocked,
     close() {
       state.starts.pop()
