@@ -67,7 +67,7 @@ export function verify(app: string, team: string) {
       plist.CFBundleExecutable === 'runner' &&
       plist.CFBundlePackageType === 'APPL' &&
       /^\d+\.\d+\.\d+$/.test(plist.CFBundleShortVersionString) &&
-      plist.KoiStoreSchema === 8 &&
+      plist.KoiStoreSchema === 9 &&
       plist.KoiProtocol === 1,
     'incompatible bundle',
   )
@@ -119,7 +119,7 @@ function idle(root: string) {
   try {
     db.exec('PRAGMA trusted_schema=OFF')
     check(
-      db.prepare('PRAGMA user_version').get()?.user_version === 8 &&
+      db.prepare('PRAGMA user_version').get()?.user_version === 9 &&
         db.prepare('PRAGMA quick_check').get()?.quick_check === 'ok',
       'unsupported store',
     )

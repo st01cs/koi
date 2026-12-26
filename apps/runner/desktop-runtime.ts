@@ -20,6 +20,11 @@ import { syncHome } from './workspace.ts'
 const permission = z.enum(['device', 'tool', 'account', 'model', 'read', 'isolatedWrite', 'command', 'network'])
 const permissions = permission.options
 const command = z.union([
+  z.strictObject({
+    action: z.literal('discardHeld'),
+    id: z.uuid(),
+    receipt: z.enum(['failed', 'expired', 'detached']),
+  }),
   z.strictObject({ action: z.enum(['status', 'scan', 'refresh']) }),
   z.strictObject({ action: z.enum(['deny', 'revoke', 'request', 'cancel']), id: z.uuid() }),
   z.strictObject({
@@ -42,7 +47,7 @@ const chat = selection.extend({
   expiresAt: z.iso.datetime(),
 })
 const response = z.object({
-  chatReceipt: z.object({ id: z.uuid(), status: z.enum(['passed', 'failed']) }).optional(),
+  chatReceipt: z.object({ id: z.uuid(), status: z.enum(['passed', 'failed', 'expired']) }).optional(),
   pendingBindings: z.array(z.uuid()).max(10000).default([]),
   runnerId: z.uuid(),
   paused: z.boolean(),
@@ -60,6 +65,7 @@ type Options = {
   store: DesktopStore
   core: ReturnType<typeof desktopCore>
   enabled: (connection?: DesktopConnection) => boolean
+  authenticate?: (action: string) => Promise<boolean>
   canStart?: () => boolean
   pairing: { withCredential: <T>(connection: DesktopConnection, use: (credential: string) => Promise<T>) => Promise<T> }
 }
@@ -78,7 +84,7 @@ type Device = {
   state: 'offline' | 'online' | 'paused'
   pending?: { result: ChatResult; epoch: string; approval: string; expires: number }
 }
-const history = z.array(z.object({ id: z.uuid(), started: z.int(), state: z.string() }))
+const history = z.array(z.object({ id: z.uuid(), started: z.int(), state: z.string(), receipt: z.string().nullish() }))
 
 export function createRuntime({
   root,
@@ -89,6 +95,7 @@ export function createRuntime({
   core,
   pairing,
   enabled,
+  authenticate,
   canStart = () => true,
 }: Options) {
   let repositories: Repositories | null | undefined
@@ -169,7 +176,8 @@ export function createRuntime({
   }
   function allowed(t: Target, epoch: string, id: string, phase: 'start' | 'continue') {
     return (
-      (!t.share || store.connections().some((c) => repositories?.list(c).includes(t.share!))) &&
+      (!t.share ||
+        store.connections().some((c) => repositories?.list(c).some((s) => s.generation === t.share?.generation))) &&
       isolated &&
       tools.some((tool) => tool.profile.fingerprint === t.assignment.fingerprint) &&
       policy.allows(t.approval, t.scope, permissions, id, epoch, phase)
@@ -240,7 +248,7 @@ export function createRuntime({
     await pairing.withCredential(c, async (credential) => {
       if (!connected(c)) return
       const saved = store.waiting(c.secretRef)
-      if (saved && !d.pending && d.state === 'online')
+      if (saved && !saved.held && !d.pending && d.state === 'online')
         d.pending = openDelivery(deliveryKey(credential, c.secretRef), saved)
       const pending = d.pending
       if (pending && 'text' in pending.result) {
@@ -324,11 +332,9 @@ export function createRuntime({
         new Set(reply.assignments.map((a) => a.agentId)).size !== reply.assignments.length
       )
         throw Error('DEVICE_CHANGED')
-      if (
-        pending &&
-        (!saved || (reply.chatReceipt?.id === pending.result.id && reply.chatReceipt.status === 'passed'))
-      ) {
-        store.acknowledge(c.secretRef, pending.result.id)
+      if (pending && !saved) delete d.pending
+      else if (pending && reply.chatReceipt?.id === pending.result.id) {
+        store.settle(c.secretRef, pending.result.id, reply.chatReceipt.status)
         delete d.pending
       }
       if (reply.scanRequested) scanRequested = true
@@ -640,7 +646,15 @@ export function createRuntime({
     const cmd = command.parse(input)
     if (stop.signal.aborted) throw Error('CLOSED')
     if (cmd.action === 'status') return view()
-    if (cmd.action === 'cancel') core.cancel(cmd.id)
+    if (cmd.action === 'discardHeld') {
+      if (
+        !store.history().some((row) => row.id === cmd.id && row.receipt === cmd.receipt) ||
+        !(await authenticate?.(`discard:${cmd.id}`)) ||
+        stop.signal.aborted
+      )
+        throw Error('DENIED')
+      store.discardHeld(cmd.id, cmd.receipt)
+    } else if (cmd.action === 'cancel') core.cancel(cmd.id)
     else if (cmd.action === 'deny' || cmd.action === 'revoke') {
       if (!policy.close(cmd.id, cmd.action === 'deny' ? 'denied' : 'revoked')) throw Error('DENIED')
     } else {
@@ -683,7 +697,7 @@ export function createRuntime({
       if (
         !connected(d.connection) ||
         !target ||
-        (target.share && !repositories?.list(d.connection).includes(target.share))
+        (target.share && !repositories?.list(d.connection).some((s) => s.generation === target.share?.generation))
       )
         cancel(d)
     },

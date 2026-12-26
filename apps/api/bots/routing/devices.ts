@@ -10,7 +10,7 @@ import {
   report,
 } from '../../../../packages/operations/routing.ts'
 import { type Context, fail, type Register } from '../../core.ts'
-import { reportChat } from '../chat/queue/index.ts'
+import { jobStatusSql, reportChat } from '../chat/queue/index.ts'
 import { human, pauseUntil } from './access.ts'
 import { assignments, devices } from './inventory.ts'
 import { finishDraining } from './lifecycle.ts'
@@ -128,7 +128,7 @@ export async function device(
   const chatReceipt = chatResult
     ? (
         await db.query<{ id: string; status: string }>(
-          `select id,status from chat_jobs where runner_id=$1 and id=$2 and status in ('passed','failed')`,
+          `select j.id,${jobStatusSql} as status from chat_jobs j where j.runner_id=$1 and j.id=$2 and (${jobStatusSql}) in ('passed','failed','expired')`,
           [id, chatResult.id],
         )
       ).rows[0]

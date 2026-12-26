@@ -39,7 +39,7 @@ const release = z.strictObject({
   arch: z.literal(process.arch),
   platform: z.literal('darwin'),
   build: z.int().positive(),
-  schema: z.literal(8),
+  schema: z.literal(9),
   protocol: z.literal(1),
   safe: z.literal(true),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),

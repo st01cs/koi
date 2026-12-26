@@ -85,7 +85,7 @@ test('recovers interrupted upgrade, backs up the old identity and refuses downgr
     `
     import {DatabaseSync} from 'node:sqlite'
     const db=new DatabaseSync(process.argv[1])
-    db.exec('DROP TABLE engineAccounts; DROP TABLE pausedConnections; DROP TABLE runs; ALTER TABLE settings DROP COLUMN policy; DROP TRIGGER disconnect; DROP TRIGGER rotate; DROP TABLE revoked; PRAGMA user_version=1; BEGIN IMMEDIATE; DELETE FROM connections; CREATE TABLE revoked(bad INTEGER); PRAGMA user_version=2;')
+    db.exec('DROP TRIGGER protectDelivery; DROP TABLE engineAccounts; DROP TABLE pausedConnections; DROP TABLE runs; ALTER TABLE settings DROP COLUMN policy; DROP TRIGGER disconnect; DROP TRIGGER rotate; DROP TABLE revoked; PRAGMA user_version=1; BEGIN IMMEDIATE; DELETE FROM connections; CREATE TABLE revoked(bad INTEGER); PRAGMA user_version=2;')
     process.kill(process.pid,'SIGKILL')`,
     file,
   ])
@@ -104,4 +104,32 @@ test('recovers interrupted upgrade, backs up the old identity and refuses downgr
   const before = readFileSync(file)
   expect(() => openStore(root)).toThrow('UNSUPPORTED_STORE_VERSION')
   expect(readFileSync(file).equals(before)).toBe(true)
+})
+
+test('terminal refusal preserves ciphertext and rejects mismatched disposal across restart', ({ onTestFinished }) => {
+  const { root, row } = fixture()
+  let store = openStore(root)
+  onTestFinished(() => {
+    store.close()
+    rmSync(root, { recursive: true })
+  })
+  store.saveConnection(row)
+  for (const outcome of ['failed', 'expired', 'detached'] as const) {
+    const id = randomUUID()
+    store.beginRun(id)
+    store.finishRun(id, 'completed', { destination: row.secretRef, body: Buffer.from('synthetic') })
+    if (outcome === 'detached') store.removeConnection(row.secretRef)
+    else store.settle(row.secretRef, id, outcome)
+    store.close()
+    store = openStore(root)
+    expect(store.waiting(row.secretRef)?.held).toBe(true)
+    store.settle(row.secretRef, id, 'passed')
+    expect(store.history()[0]?.receipt).toBe(outcome)
+    expect(() => store.discardHeld(id, 'waiting')).toThrow('STALE_RESULT')
+    expect(store.pendingResults()).toBe(1)
+    store.discardHeld(id, outcome)
+    expect(store.pendingResults()).toBe(0)
+    expect(store.history()[0]?.receipt).toBe('discarded')
+    expect(store.beginRun(id)).toBe(false)
+  }
 })

@@ -71,6 +71,7 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
       const shares = repositories(root, store, workspace, authenticate).catch(() => null)
       const runtime: ReturnType<typeof createRuntime> = createRuntime({
         shares,
+        authenticate,
         root,
         accounts: createAccounts(store, authenticate),
         store,

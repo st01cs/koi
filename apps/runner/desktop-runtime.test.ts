@@ -54,6 +54,7 @@ it.for(['codex', 'claude', 'gemini', 'opencode'])(
         store,
         core,
         pairing: { withCredential: async (_, use) => use(credential) },
+        authenticate: async () => confirmed,
         canStart: () => !draining,
         enabled: (conn) => enabled && (!conn || !store.connectionPaused(conn)),
       })
@@ -211,5 +212,18 @@ it.for(['codex', 'claude', 'gemini', 'opencode'])(
     await refresh()
     expect(reports.at(-1)?.chatResult).toEqual({ id, error: 'denied' })
     expect(reports.at(-1)?.approvedAgents).toEqual([])
+    const held = uuid()
+    store.beginRun(held)
+    store.finishRun(held, 'completed', { destination: c.secretRef, body: Buffer.from('not-decryptable') })
+    store.settle(c.secretRef, held, 'failed')
+    await refresh()
+    expect(reports.at(-1)?.chatResult).toBeUndefined()
+    const discard = { action: 'discardHeld', id: held, receipt: 'failed' }
+    confirmed = false
+    await expect(runtime.handle(discard)).rejects.toThrow('DENIED')
+    expect(store.pendingResults()).toBe(1)
+    confirmed = true
+    await runtime.handle(discard)
+    expect(store.pendingResults()).toBe(0)
   },
 )

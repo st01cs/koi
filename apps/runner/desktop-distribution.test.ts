@@ -38,7 +38,7 @@ function fixture() {
       platform: 'darwin',
       arch: process.arch,
       channel: 'development',
-      schema: 8,
+      schema: 9,
       protocol: 1,
       safe: true,
       build,

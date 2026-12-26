@@ -53,6 +53,7 @@ export const auditEvent = z.strictObject({
     'cancel',
     'addAccount',
     'deleteAccount',
+    'discardHeld',
     'connect',
     'disconnect',
     'rotate',

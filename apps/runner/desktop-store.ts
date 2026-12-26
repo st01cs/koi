@@ -57,6 +57,14 @@ const migrations = [
    CREATE UNIQUE INDEX waiting ON runs(destination) WHERE delivery IS NOT NULL;`,
   `CREATE TABLE engineAccounts(id TEXT PRIMARY KEY, metadata TEXT NOT NULL) STRICT;`,
   `ALTER TABLE runs ADD COLUMN processGroup INTEGER CHECK(processGroup=0 OR processGroup>1);`,
+  `ALTER TABLE runs ADD COLUMN receipt TEXT CHECK(receipt IN ('passed','failed','expired','detached','discarded'));
+   UPDATE runs SET receipt='detached' WHERE destination IN (SELECT secretRef FROM revoked) AND delivery IS NOT NULL;
+   CREATE TRIGGER protectDelivery AFTER INSERT ON revoked BEGIN
+     UPDATE runs SET receipt='detached' WHERE destination=NEW.secretRef AND delivery IS NOT NULL;
+   END;
+   CREATE TRIGGER lateDelivery AFTER UPDATE OF delivery ON runs WHEN NEW.delivery IS NOT NULL AND NEW.destination IN (SELECT secretRef FROM revoked) BEGIN
+     UPDATE runs SET receipt='detached' WHERE id=NEW.id;
+   END;`,
 ]
 
 function migrate(db: DatabaseSync, file: string) {
@@ -166,17 +174,33 @@ export function openStore(root: string) {
     },
     waiting(destination: string) {
       const row = db
-        .prepare('SELECT id,delivery FROM runs WHERE destination=? AND delivery IS NOT NULL')
+        .prepare('SELECT id,delivery,receipt FROM runs WHERE destination=? AND delivery IS NOT NULL')
         .get(destination)
       if (!row) return
       if (!(row.delivery instanceof Uint8Array)) throw Error('INVALID_DELIVERY')
-      return { id: String(row.id), body: row.delivery }
+      return { id: String(row.id), body: row.delivery, held: row.receipt != null }
     },
     pendingResults() {
       return Number(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE delivery IS NOT NULL').get()?.n)
     },
-    acknowledge(destination: string, id: string) {
-      db.prepare('UPDATE runs SET delivery=NULL,destination=NULL WHERE id=? AND destination=?').run(id, destination)
+    settle(destination: string, id: string, status: 'passed' | 'failed' | 'expired') {
+      db.prepare(`UPDATE runs SET receipt=?1,delivery=CASE WHEN ?1='passed' THEN NULL ELSE delivery END,
+        destination=CASE WHEN ?1='passed' THEN NULL ELSE destination END
+        WHERE id=?2 AND destination=?3 AND receipt IS NULL AND delivery IS NOT NULL`).run({
+        '?1': status,
+        '?2': id,
+        '?3': destination,
+      })
+    },
+    discardHeld(id: string, receipt: string) {
+      if (
+        !db
+          .prepare(
+            `UPDATE runs SET delivery=NULL,destination=NULL,receipt='discarded' WHERE id=? AND receipt=? AND receipt IN ('failed','expired','detached') AND delivery IS NOT NULL`,
+          )
+          .run(id, receipt).changes
+      )
+        throw Error('STALE_RESULT')
     },
     trackGroup(id: string, pid: number) {
       if (
@@ -206,7 +230,7 @@ export function openStore(root: string) {
     history() {
       return db
         .prepare(
-          "SELECT id,started,CASE WHEN state='unknown' AND processGroup=0 THEN 'interrupted' ELSE state END AS state FROM runs ORDER BY started DESC,rowid DESC LIMIT 100",
+          "SELECT id,started,COALESCE(receipt,CASE WHEN delivery IS NOT NULL THEN 'waiting' END) AS receipt,CASE WHEN state='unknown' AND processGroup=0 THEN 'interrupted' ELSE state END AS state FROM runs ORDER BY (state='active' OR (state='unknown' AND processGroup IS NOT 0)) DESC, (delivery IS NOT NULL) DESC,started DESC,rowid DESC LIMIT 100",
         )
         .all()
     },

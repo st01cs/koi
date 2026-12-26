@@ -31,6 +31,10 @@ const labels = {
   active: ['运行中', 'Running'],
   failed: ['失败', 'Failed'],
   cancelled: ['已取消', 'Cancelled'],
+  waiting: ['等待回执', 'Awaiting receipt'],
+  passed: ['平台已接收', 'Received by platform'],
+  detached: ['原连接已断开', 'Disconnected'],
+  discarded: ['本机回复已丢弃', 'Local reply discarded'],
   interrupted: ['本机进程已退出，业务结果待核实', 'Local process ended, outcome unverified'],
   unknown: ['结果未知', 'Outcome unknown'],
   ready: ['已配置密钥，尚未验证', 'Key configured, not verified'],
@@ -408,6 +412,29 @@ export function Runtime({ page, zh, call, selected }: Props) {
                   >
                     <strong>{label(r.state)}</strong> · {new Date(r.started).toLocaleString()}
                     <p>{r.id}</p>
+                    {r.receipt && (
+                      <p>
+                        {t('回复交付', 'Reply delivery')} · {label(r.receipt)}
+                      </p>
+                    )}
+                    {r.receipt && ['failed', 'expired', 'detached'].includes(r.receipt) && (
+                      <details>
+                        <summary>{t('处理未交付回复', 'Review undelivered reply')}</summary>
+                        <p>
+                          {t(
+                            '已停止回传。永久丢弃本机密文不会改变平台记录，不能撤销。',
+                            'Delivery stopped. Discarding the local ciphertext is irreversible and does not change platform records.',
+                          )}
+                        </p>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => act({ action: 'discardHeld', id: r.id, receipt: r.receipt })}
+                        >
+                          {t('核验身份并永久丢弃', 'Authenticate and discard permanently')}
+                        </button>
+                      </details>
+                    )}
                   </div>
                 ))}
             </section>
