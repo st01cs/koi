@@ -333,9 +333,16 @@ export async function save(input: Save): Promise<Manifest> {
   return manifest(load({ vault, digest }), digest)
 }
 
-function materialize(index: Index, dir: string, item: Artifact) {
-  const before = listing(index)
-  index.invoke(['apply', '--cached', '--whitespace=nowarn', '-'], Buffer.from(item.patch, 'base64'))
+function materialize(index: Index, dir: string, item: Artifact, onto?: string) {
+  let before = listing(index)
+  const patch = Buffer.from(item.patch, 'base64')
+  index.invoke(['apply', '--cached', '--whitespace=nowarn', '-'], patch)
+  if (onto && onto !== item.base) {
+    // Populate the private object store with the post-image before a three-way application.
+    index.invoke(['read-tree', onto])
+    before = listing(index)
+    index.invoke(['apply', '--cached', '--3way', '--whitespace=nowarn', '-'], patch)
+  }
   const files = listing(index)
   const changes = new Map<string, Entry>()
   const blobs = index.invoke(
@@ -370,7 +377,27 @@ function materialize(index: Index, dir: string, item: Artifact) {
   check(isDeepStrictEqual(changes, new Map(item.files.map((f) => [f.path, f]))), 'MANIFEST_MISMATCH')
 }
 
+export function head(repo: string, ref: string) {
+  if (!ref.startsWith('refs/heads/')) throw Error('BRANCH_REQUIRED')
+  const root = directory(repo)
+  check(git(root, ['rev-parse', '--show-toplevel']).toString().trimEnd() === root, 'WRONG_REPOSITORY')
+  git(root, ['check-ref-format', ref])
+  return commit.parse(
+    git(root, ['rev-parse', '--verify', ref + '^{commit}'])
+      .toString()
+      .trim(),
+  )
+}
+
+export function combine(input: Restore, onto: string) {
+  return recover(input, commit.parse(onto))
+}
+
 export async function restore(input: Restore): Promise<Manifest> {
+  return recover(input)
+}
+
+function recover(input: Restore, onto?: string) {
   const { base, digest } = input
   const vault = directory(input.vault),
     destination = target(input.destination)
@@ -383,7 +410,9 @@ export async function restore(input: Restore): Promise<Manifest> {
     check(index.repository === item.repository, 'WRONG_REPOSITORY')
     const stage = mkdtempSync(join(dirname(destination), '.vault-'))
     try {
-      materialize(index, stage, item)
+      if (onto)
+        check(index.invoke(['merge-base', item.base, onto]).toString().trim() === item.base, 'BASE_NOT_ANCESTOR')
+      materialize(index, stage, item, onto)
       sync(stage)
       check(missing(destination), 'DESTINATION_EXISTS')
       renameSync(stage, destination)
@@ -393,5 +422,26 @@ export async function restore(input: Restore): Promise<Manifest> {
       throw error
     }
     return manifest(item, digest)
+  })
+}
+
+// Read-only proof of a manual, single-parent integration. Compare the entire tree, not just changed paths.
+export function matchTarget(
+  input: Baseline & { vault: string; digest: string; ref: string; repository: string; source: string },
+) {
+  const item = load({ vault: directory(input.vault), digest: input.digest })
+  check(
+    item.base === input.base && item.source === input.source && item.repository === input.repository,
+    'WRONG_COMBINATION',
+  )
+  const result = head(input.repo, input.ref)
+  const [parents, tree] = git(input.repo, ['show', '-s', '--format=%P%n%T', result]).toString().trim().split('\n')
+  check(parents === item.base, 'UNEXPECTED_PARENT')
+  return withIndex(input, (index) => {
+    check(index.repository === item.repository, 'WRONG_REPOSITORY')
+    index.invoke(['apply', '--cached', '--whitespace=nowarn', '-'], Buffer.from(item.patch, 'base64'))
+    check(index.invoke(['write-tree']).toString().trim() === tree, 'UNEXPECTED_TREE')
+    check(head(input.repo, input.ref) === result, 'TARGET_CHANGED')
+    return { result, tree }
   })
 }

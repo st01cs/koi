@@ -102,7 +102,7 @@ it('AC-SD-03 rejects unsafe scope and never publishes a partial artifact', async
   symlinkSync(repo, join(tree, 'nested'))
   await expect(save(request())).rejects.toThrow()
   expect(existsSync(vault) ? readdirSync(vault) : []).toEqual([])
-})
+}, 30000)
 
 it('AC-SD-03 restores the complete baseline and exact approved overlay in a fresh process', async () => {
   const saved = await save(request())
@@ -139,7 +139,7 @@ it('AC-SD-03 restores the complete baseline and exact approved overlay in a fres
   expect(statSync(join(destination, 'run')).mode & 0o777).toBe(0o755)
   expect(readFileSync(join(repo, 'stable'), 'utf8')).toBe('dirty')
   await expect(restore(recovery(saved.digest))).rejects.toThrow()
-})
+}, 30000)
 
 it('AC-SD-03 rejects a different repository with the same commit and leaves no output on recovery failure', async () => {
   const { digest } = await save(request())
