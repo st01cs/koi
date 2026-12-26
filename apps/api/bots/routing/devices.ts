@@ -1,14 +1,20 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import { deviceRegistration, deviceChange, pair, report } from '../../../../packages/operations/routing.ts'
-import { fail, type Register, type Context } from '../../core.ts'
-
-import { bindingAllowed } from './scope.ts'
-import { human, pauseUntil } from './access.ts'
-import { devices, assignments } from './inventory.ts'
-import { finishDraining } from './lifecycle.ts'
+import {
+  browserPair,
+  browserRegistration,
+  deviceChange,
+  deviceRegistration,
+  pair,
+  report,
+} from '../../../../packages/operations/routing.ts'
+import { type Context, fail, type Register } from '../../core.ts'
 import { reportChat } from '../chat/queue/index.ts'
+import { human, pauseUntil } from './access.ts'
+import { assignments, devices } from './inventory.ts'
+import { finishDraining } from './lifecycle.ts'
+import { bindingAllowed } from './scope.ts'
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const secret = () => randomBytes(32).toString('base64url')
 
@@ -26,20 +32,63 @@ export async function device(
   z.uuid().parse(id)
   if (!(await db.query('select from spaces where id=tenant() and bot_model')).rowCount) fail(403, 'DEVICE_DENIED')
   if (action === 'pair') {
-    const { pairCode } = pair.parse(body)
+    const request = z
+      .union([browserPair, pair.extend({ purpose: z.enum(['personal', 'shared']).optional() })])
+      .parse(body)
+    // The Web sees only H(H(verifier)). Review and cancellation cannot mint credentials.
+    if ('reviewProof' in request) {
+      const args = [id, 'browser:' + digest(request.reviewProof)]
+      if (request.step === 'cancel') {
+        const result = await db.query(
+          `update routing_devices set revoked=true,pair_digest=null,pair_until=null
+          where id=$1 and pair_digest=$2 and not revoked`,
+          args,
+        )
+        if (!result.rowCount) fail(403, 'PAIR_DENIED')
+        return { runnerId: id, cancelled: true }
+      }
+      const row = (
+        await db.query(
+          `select d.name as alias,d.purpose,d.owner_id as "ownerId",m.name as "ownerName",
+        s.name as "workspaceName",d.pair_until as "pairUntil" from routing_devices d
+        join spaces s on s.id=d.workspace_id join members m on m.actor_id=d.owner_id and m.workspace_id=d.workspace_id
+        where d.id=$1 and d.pair_digest=$2 and d.pair_until>clock_timestamp() and not d.revoked
+        and m.status='active' and m.role in ('admin','member')`,
+          args,
+        )
+      ).rows[0]
+      if (!row) fail(403, 'PAIR_DENIED')
+      return { runnerId: id, ...row }
+    }
+    const browser = 'verifier' in request ? request : null
+    const hash = 'pairCode' in request ? digest(request.pairCode) : 'browser:' + digest(digest(request.verifier))
     const credential = secret()
     const row = (
       await db.query(
-        `update routing_devices set pair_digest=null,pair_until=null,credential_digest=$3,valid_until=now()+interval '30 days'
-      where id=$1 and pair_digest=$2 and pair_until>clock_timestamp() and not revoked returning valid_until as "validUntil"`,
-        [id, digest(pairCode), digest(credential)],
+        `update routing_devices d set pair_digest=null,pair_until=null,credential_digest=$3,valid_until=now()+interval '30 days'
+      where id=$1 and pair_digest=$2 and pair_until>clock_timestamp() and not revoked
+      and ($4::text is null or purpose::text=$4)
+      and ($5::uuid is null or (owner_id=$5 and name=$6 and exists(select from members m where m.actor_id=d.owner_id
+        and m.workspace_id=d.workspace_id and m.status='active' and m.role in ('admin','member'))))
+      returning valid_until as "validUntil", owner_id as "ownerId", purpose`,
+        [id, hash, digest(credential), request.purpose ?? null, browser?.ownerId ?? null, browser?.alias ?? null],
       )
     ).rows[0]
     if (!row) fail(403, 'PAIR_DENIED')
-    return { runnerId: id, credential, validUntil: row.validUntil }
+    return { runnerId: id, credential, ...row }
   }
   if (action === 'renew') {
     const proof = report.shape.credential
+    const disconnect = z.strictObject({ credential: proof, disconnect: z.literal(true) }).safeParse(body)
+    if (disconnect.success) {
+      const result = await db.query(
+        `update routing_devices set generation=generation+1,credential_digest=null,valid_until=null,report=null,last_seen=null
+         where id=$1 and credential_digest=$2 and valid_until>clock_timestamp() and not revoked`,
+        [id, digest(disconnect.data.credential)],
+      )
+      if (!result.rowCount) fail(403, 'DEVICE_DENIED')
+      return { runnerId: id, disconnected: true }
+    }
     const { credential, nextCredential } = z.strictObject({ credential: proof, nextCredential: proof }).parse(body)
     if (credential === nextCredential) fail(422, 'NEW_CREDENTIAL_REQUIRED')
     const row = (
@@ -76,6 +125,14 @@ export async function device(
   ).rows[0]
   if (!row) fail(403, 'DEVICE_DENIED')
   const chat = await reportChat(db, id, chatResult)
+  const chatReceipt = chatResult
+    ? (
+        await db.query<{ id: string; status: string }>(
+          `select id,status from chat_jobs where runner_id=$1 and id=$2 and status in ('passed','failed')`,
+          [id, chatResult.id],
+        )
+      ).rows[0]
+    : undefined
   await finishDraining(db, id)
   // Avoid polling one idle project per heartbeat. This hint never replaces lease authorization.
   const pendingBindings: string[] = []
@@ -91,6 +148,7 @@ export async function device(
     for (const binding of pending.rows) pendingBindings.push(binding.id)
   }
   return {
+    ...(chatReceipt && { chatReceipt }),
     pendingBindings,
     runnerId: id,
     ...row,
@@ -111,18 +169,20 @@ export function registerDevices(add: Register) {
   })
   add('POST', '/devices', async (c) => {
     human(c)
-    const { name, purpose, trust, slots } = deviceRegistration.parse(c.body)
+    const registration = z.union([browserRegistration, deviceRegistration]).parse(c.body)
+    const { name, purpose, trust, slots } = registration
     if (!c.admin && (purpose !== 'personal' || trust > 1 || slots > 1)) fail(403, 'DEVICE_POLICY_DENIED')
-    const pairCode = secret()
+    const pairCode = 'browserChallenge' in registration ? null : secret()
+    const hash = 'browserChallenge' in registration ? 'browser:' + registration.browserChallenge : digest(pairCode!)
     const row = (
       await c.db.query(
         `insert into routing_devices(name,purpose,trust,slots,pair_digest,pair_until)
       values($1,$2,$3,$4,$5,now()+interval '10 minutes') returning id,pair_until as "pairUntil"`,
-        [name, purpose, trust, slots, digest(pairCode)],
+        [name, purpose, trust, slots, hash],
       )
     ).rows[0]
-    await c.event('device.registered', null, { runnerId: row.id })
-    return { ...row, pairCode }
+    await c.event('device.registered', null, { runnerId: row.id, browser: !pairCode })
+    return pairCode ? { ...row, pairCode } : row
   })
   add('PATCH', '/devices/:id', async (c) => {
     human(c)
