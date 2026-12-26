@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { type Copy, references, sha256, verifyArtifact } from './check.ts'
 import { combine, head, matchTarget, save } from './vault.ts'
 
-const scope = z.strictObject({
+export const proposalScope = z.strictObject({
   workspace: z.uuid(),
   issue: z.uuid(),
   submissionId: z.uuid(),
@@ -14,11 +14,11 @@ const scope = z.strictObject({
   runId: z.uuid(),
   ref: z.string().regex(/^refs\/heads\/[a-zA-Z0-9][a-zA-Z0-9._/-]{0,180}$/),
 })
-type Scope = z.infer<typeof scope>
+type Scope = z.infer<typeof proposalScope>
 
 // Produce the exact recoverable combination for review, never a write to the target branch.
 export async function propose(copy: Copy, input: Scope, test: string) {
-  const identity = scope.parse(input)
+  const identity = proposalScope.parse(input)
   const { repo, vault, artifact } = copy
   const target = head(repo, identity.ref)
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'local-combination-'))

@@ -445,3 +445,7 @@ export function matchTarget(
     return { result, tree }
   })
 }
+
+export function manifestFor(vault: string, digest: string) {
+  return manifest(load({ vault: directory(vault), digest }), digest)
+}
