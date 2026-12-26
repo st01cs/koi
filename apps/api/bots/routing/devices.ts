@@ -14,7 +14,7 @@ import { jobStatusSql, reportChat } from '../chat/queue/index.ts'
 import { human, pauseUntil } from './access.ts'
 import { assignments, devices } from './inventory.ts'
 import { finishDraining } from './lifecycle.ts'
-import { bindingAllowed } from './scope.ts'
+import { dispatchAllowed } from './scope.ts'
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const secret = () => randomBytes(32).toString('base64url')
 
@@ -119,11 +119,22 @@ export async function device(
     await db.query(
       `update routing_devices set report=$3,last_seen=clock_timestamp(),
       scan_requested_at=case when scan_requested_at is not null and report->>'scannedAt' is not distinct from ($3::jsonb)->>'scannedAt' then scan_requested_at end
-    where id=$1 and credential_digest=$2 and valid_until>clock_timestamp() and not revoked returning last_seen as "lastSeen",coalesce(paused_until>now(),false) paused,scan_requested_at is not null as "scanRequested"`,
+    where id=$1 and credential_digest=$2 and valid_until>clock_timestamp() and not revoked returning old.report->'repositories' as aliases,old.report->'approved' as grants, last_seen as "lastSeen",coalesce(paused_until>now(),false) paused,scan_requested_at is not null as "scanRequested"`,
       [id, digest(credential), environment],
     )
   ).rows[0]
   if (!row) fail(403, 'DEVICE_DENIED')
+  const withdrawnAliases = row.aliases?.filter((alias: string) => !environment.repositories?.includes(alias)) ?? []
+  const approved = new Set(environment.approved)
+  const withdrawnApprovals = environment.paused
+    ? []
+    : (row.grants?.filter((binding: string) => !approved.has(binding)) ?? [])
+  if (withdrawnAliases.length || withdrawnApprovals.length)
+    await db.query(
+      `update routing_bindings set generation=generation+1 where runner_id=$1 and state<>'revoked'
+         and repository is not null and (repository=any($2) or id=any($3::uuid[]))`,
+      [id, withdrawnAliases, withdrawnApprovals],
+    )
   const chat = await reportChat(db, id, chatResult)
   const chatReceipt = chatResult
     ? (
@@ -140,7 +151,7 @@ export async function device(
     const pending = await db.query<{ id: string }>(
       `select distinct b.id from routing_bindings b join bot_dispatches j on j.binding_id=b.id
        join routing_devices d on d.id=b.runner_id join agent_placements p on p.agent_id=b.agent_id and p.bot_id=b.bot_id
-       where b.runner_id=$1 and ${bindingAllowed} and b.id=any($2::uuid[]) and b.state='active' and b.valid_until>now()
+       where b.runner_id=$1 and ${dispatchAllowed} and b.id=any($2::uuid[]) and b.state='active' and b.valid_until>now()
          and j.binding_generation=b.generation and j.expires_at>now()
          and (j.assignment_wake_id is null or exists(select from activity_wakes w where w.id=j.assignment_wake_id and w.state='ready'))`,
       [id, environment.approved],
@@ -151,7 +162,9 @@ export async function device(
     ...(chatReceipt && { chatReceipt }),
     pendingBindings,
     runnerId: id,
-    ...row,
+    lastSeen: row.lastSeen,
+    paused: row.paused,
+    scanRequested: row.scanRequested,
     accepting: environment.accepting && !row.paused,
     ...(await assignments(db, id)),
     chat,

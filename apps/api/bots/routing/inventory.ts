@@ -121,7 +121,11 @@ export function overview(r: Entry) {
   const ready = !block
   const approved = new Set(r.report?.approved)
   const bindings = r.bindings.map((b) => ({ ...b, approved: approved.has(b.bindingId) }))
-  const work = ready && bindings.some((b) => b.approved) && !!r.report?.modes.includes(r.mode)
+  const work =
+    ready &&
+    (!r.repository || !!r.report?.repositories?.includes(r.repository)) &&
+    bindings.some((b) => b.approved) &&
+    !!r.report?.modes.includes(r.mode)
   return {
     agentId: r.agentId,
     manual: r.manual,

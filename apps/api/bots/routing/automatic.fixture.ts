@@ -37,13 +37,20 @@ export async function fixture() {
       c.create({ projectId, title: 'Test', assigneeId: id, fields: { requiredCapabilities: ['sql'] } })
     const issue = await create()
     c.params = { ref: issue.id }
-    async function place(priority: number, manual = false) {
+    async function place(priority: number, manual = false, repository?: string) {
       const runnerId = randomUUID(),
         agentId = randomUUID(),
         bindingId = randomUUID(),
         connectionId = randomUUID(),
         credential = randomUUID()
-      const config = agent.parse({ name: 'Test', connectionId, model: 'local', priority, capabilities: ['sql'] })
+      const config = agent.parse({
+        mode: repository ? 'worktree' : 'scratch',
+        name: 'Test',
+        connectionId,
+        model: 'local',
+        priority,
+        capabilities: ['sql'],
+      })
       const report = {
         approved: [bindingId],
         approvedAgents: [agentId],
@@ -52,7 +59,7 @@ export async function fixture() {
         supportsRework: true,
         isolated: true,
         engines: ['codex'],
-        modes: ['scratch'],
+        modes: [config.mode],
         tools: [],
         slots: 1,
         profiles: [{ key: 'local', fingerprint: 'v1', status: 'ready' }],
@@ -77,11 +84,11 @@ export async function fixture() {
         [agentId, connectionId, config],
       )
       await db.query(
-        `insert into routing_bindings(id,bot_id,agent_id,runner_id,project_id,connection_id,model,mode,slots,valid_until)
-        values($1,principal(),$2,$3,$4,$5,'local','scratch',1,now()+interval '1 day')`,
-        [bindingId, agentId, runnerId, projectId, connectionId],
+        `insert into routing_bindings(id,bot_id,agent_id,runner_id,project_id,connection_id,model,mode,slots,valid_until,repository)
+        values($1,principal(),$2,$3,$4,$5,'local',$6,1,now()+interval '1 day',$7)`,
+        [bindingId, agentId, runnerId, projectId, connectionId, config.mode, repository],
       )
-      return { bindingId, agentId, credential, version: issue.version }
+      return { bindingId, agentId, runnerId, credential, version: issue.version }
     }
     return { c, db, issue, place, close, create }
   } catch (error) {

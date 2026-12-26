@@ -12,7 +12,7 @@ import { bot } from '../access.ts'
 import { assignmentBlock, pending } from '../activity/assignment/policy.ts'
 import { needsRework, reworkForLease } from '../activity/rework/index.ts'
 import { executionNotes } from '../memory/index.ts'
-import { bindingAllowed } from '../routing/index.ts'
+import { dispatchAllowed } from '../routing/index.ts'
 
 export async function enqueue(
   c: Context,
@@ -25,9 +25,9 @@ export async function enqueue(
   await c.db.query(
     `delete from bot_dispatches j using routing_bindings b, routing_devices d, routing_connections m
       where j.issue_id=$1 and b.id=j.binding_id and d.id=b.runner_id and m.id=b.connection_id
-      and (j.expires_at<=now() or j.issue_version<>$2 or j.bot_id<>$3 or
+      and (j.expires_at<=now() or j.issue_version<>$2 or j.bot_id<>$3 or j.binding_generation<>b.generation or
         (j.assignment_wake_id is not null and (j.assignment_wake_id is distinct from $4 or j.binding_id<>$5
-          or j.bot_version<>$6 or j.binding_generation<>b.generation or j.device_generation<>d.generation
+          or j.bot_version<>$6 or j.device_generation<>d.generation
           or j.connection_generation<>m.generation or j.config_version<>(select max(version) from agent_config_revisions where agent_id=b.agent_id))))`,
     [issue.id, version, owner.id, wakeId, bindingId, owner.version],
   )
@@ -36,7 +36,7 @@ export async function enqueue(
       `insert into bot_dispatches(issue_id,issue_version,bot_version,binding_id,binding_generation,device_generation,connection_generation,config_version,bot_id,requested_by,assignment_wake_id)
  select $1,$2,$3,b.id,b.generation,d.generation,m.generation,(select max(version) from agent_config_revisions where agent_id=b.agent_id),b.bot_id,$7,$8
  from routing_bindings b join agent_placements p on p.agent_id=b.agent_id and p.state='active' join routing_devices d on d.id=b.runner_id join routing_connections m on m.id=b.connection_id
- where b.bot_id=$6 and ($7::uuid is not null or p.background or p.manual) and ${bindingAllowed} and b.id=$4 and b.project_id=$5 and b.state='active' and not d.revoked and m.state='active'
+ where b.bot_id=$6 and ($7::uuid is not null or p.background or p.manual) and ${dispatchAllowed} and b.id=$4 and b.project_id=$5 and b.state='active' and not d.revoked and m.state='active'
  and b.valid_until>now() and not exists(select from runs where issue_id=$1 and status in ('running','suspended'))
  on conflict(workspace_id,issue_id) do nothing returning id,expires_at as "expiresAt"`,
       [issue.id, version, owner.version, bindingId, issue.projectId, owner.id, manual ? c.actor.id : null, wakeId],
@@ -136,7 +136,7 @@ export async function lease(db: PoolClient, workspace: unknown, deviceId: string
  d.report->'supportsRework'='true'::jsonb as supports_rework
  from routing_devices d join routing_bindings b on d.id=b.runner_id join routing_connections m on m.id=b.connection_id
  join agent_placements p on p.agent_id=b.agent_id and p.bot_id=b.bot_id
- where ${bindingAllowed} and d.id=$1 and d.credential_digest=$2 and d.valid_until>clock_timestamp() and not d.revoked and b.id=$3 and b.state='active' and b.valid_until>clock_timestamp()`,
+ where ${dispatchAllowed} and d.id=$1 and d.credential_digest=$2 and d.valid_until>clock_timestamp() and not d.revoked and b.id=$3 and b.state='active' and b.valid_until>clock_timestamp()`,
       [z.uuid().parse(deviceId), digest(credential), bindingId],
     )
   ).rows[0]

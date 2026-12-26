@@ -4,7 +4,7 @@ import { type agent, type connection, preference, type report } from '../../../.
 import { type Context, fail, project } from '../../core.ts'
 import { bot } from '../access.ts'
 import { digest } from './devices.ts'
-import { bindingAllowed } from './scope.ts'
+import { bindingAllowed, repositoryAllowed } from './scope.ts'
 
 type Choice = z.infer<typeof preference>
 type Selection = 'preview' | 'automatic' | 'rework'
@@ -27,6 +27,7 @@ type Candidate = Placement & {
   connectionGeneration: number
   bindingId: string | null
   runnerId: string | null
+  repositoryAllowed: boolean
   bindingActive: boolean
   bindingGeneration: number
   matches: boolean
@@ -59,7 +60,7 @@ async function candidates(
     coalesce(p.daily_runs<=usage.daily,false) as "dailyExceeded",
     not exists(select from agent_config_revisions later where later.agent_id=a.agent_id and later.version>=a.version and later.config->>'enabled'='false') enabled,
     m.spec-'secretRef' spec,m.state='active' as "connectionActive",m.generation as "connectionGeneration",
-    b.id as "bindingId",p.runner_id as "runnerId",b.state='active' and b.valid_until>clock_timestamp() as "bindingActive",b.generation as "bindingGeneration",
+    b.id as "bindingId",${repositoryAllowed} as "repositoryAllowed",p.runner_id as "runnerId",b.state='active' and b.valid_until>clock_timestamp() as "bindingActive",b.generation as "bindingGeneration",
     b.connection_id=a.connection_id and b.model=a.config->>'model' and b.mode=a.config->>'mode' as matches,
     d.generation as "deviceGeneration",
     least(case when usage.busy and not p.manual then 0 end,member.capacity-u.bot_load,limits.slots-u.bot_load,(a.config->>'slots')::int-u.agent_load,
@@ -96,6 +97,7 @@ function exclude(r: Candidate, issue?: Issue, existing = false) {
   const block = localBlock(r, existing)
   if (block) return block
   if (!r.report?.approved.includes(r.bindingId)) return 'DEVICE_REFUSED'
+  if (!r.repositoryAllowed) return 'REPOSITORY_DENIED'
   if (
     !r.report.engines.includes(r.spec.engine) ||
     !r.report.modes.includes(r.config.mode) ||

@@ -38,6 +38,9 @@ export const bindingAllowed = `b.scope_id is not distinct from p.scope_id
   and (p.workspace_scope_until is null or p.workspace_scope_until>clock_timestamp())
   and exists(select from projects j where j.id=b.project_id and ${projectAllowed})`
 
+export const repositoryAllowed = `(b.repository is null or coalesce(d.report->'repositories' ? b.repository,false))`
+export const dispatchAllowed = `${bindingAllowed} and ${repositoryAllowed}`
+
 // Only explicit grants pass a selection. Reports can fill workspace grants, never selected or legacy ones.
 export function materialize(
   db: PoolClient,

@@ -273,6 +273,63 @@ printf '{"summary":"Synthetic desktop review"}'
         assert.equal(feed.items.filter((item) => item.text === 'Synthetic desktop review').length, 1)
         assert.equal(store.history().length, 2)
         console.log('Desktop synthetic chat received once after repeated heartbeats')
+        phase = 'desktop repository withdrawal'
+        const [share] = shares.list(store.connections()[0]!)
+        assert(share)
+        const queued = await admin.post<Issue>('/issues', {
+          projectId: project.id,
+          title: 'Queued before local reapproval',
+          assigneeId: bot.id,
+        })
+        const dispatchQueued = () =>
+          admin.post(`/issues/${queued.id}/dispatch`, {
+            bindingId,
+            manual: true,
+            acceptPending: true,
+            version: queued.version,
+          })
+        await dispatchQueued()
+        await shares.handle({ action: 'unshare', generation: share.generation })
+        await shares.handle({
+          action: 'share',
+          connection: share.connection,
+          id: share.id,
+          base: share.base,
+          digest: share.digest,
+        })
+        const changed = await refresh()
+        const request = changed.requests[0]!
+        assert(request && request.id !== row.id)
+        await runtime.handle({ action: 'approve', id: request.id, minutes: 5, permissions: request.permissions })
+        await refresh()
+        await refresh()
+        assert.equal((await admin.get<Issue>(`/issues/${queued.id}`)).assignment, 'pending')
+        assert.equal((await admin.get<{ items: Run[] }>(`/runs?issueId=${queued.id}`)).items.length, 0)
+        await dispatchQueued()
+        const withdrawn = await admin.delete<{ withdrawn: boolean }>(`/issues/${queued.id}/dispatch`)
+        assert(withdrawn.withdrawn)
+        console.log('AC-SD-02 Desktop same-alias replacement: fresh approval did not revive the queued dispatch')
+        const [replacement] = shares.list(store.connections()[0]!)
+        assert(replacement && replacement.generation !== share.generation)
+        await shares.handle({ action: 'unshare', generation: replacement.generation })
+        await refresh()
+        const blocked = await admin.post<Issue>('/issues', {
+          projectId: project.id,
+          title: 'Withdrawn desktop share',
+          assigneeId: bot.id,
+        })
+        await assert.rejects(
+          admin.post(`/issues/${blocked.id}/dispatch`, {
+            bindingId,
+            manual: true,
+            acceptPending: true,
+            version: blocked.version,
+          }),
+          { code: 'DISPATCH_UNAVAILABLE' },
+        )
+        assert.equal((await admin.get<Issue>(`/issues/${blocked.id}`)).assignment, 'pending')
+        assert.equal(store.history().length, 2)
+        console.log('AC-SD-01 Desktop unshare: dispatch refused, assignment pending, no additional execution')
         await accounts.handle({ action: 'deleteAccount', id: accounts.list()[0]!.id })
         console.log('Desktop isolated synthetic work: one lease, one run, one submission, In Review')
       }
