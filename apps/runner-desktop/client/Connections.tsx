@@ -1,0 +1,407 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+type Target = { baseUrl: string; workspace: string; deviceId: string }
+type Entry = Target & { alias: string; purpose: string; ownerId: string; validUntil: string | null }
+type Request = Target &
+  ({ action: 'connect'; alias: string; purpose: string; pairCode: string } | { action: 'rotate' | 'disconnect' })
+type Props = { server?: string | undefined; zh: boolean; call: (input: unknown) => Promise<unknown> }
+export function Connections({ zh, call, server }: Props) {
+  const t = (cn: string, en: string) => (zh ? cn : en)
+  const [rows, setRows] = useState<Entry[]>([])
+  const [pending, setPending] = useState<Request[]>([])
+  const [count, setCount] = useState(1)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const api = useRef(call)
+  useEffect(() => {
+    api.current = call
+  }, [call])
+  const refresh = useCallback(async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const data = (await api.current({ action: 'connections' })) as { connections: Entry[] }
+      setRows(data.connections)
+    } catch {
+      setError(zh ? '无法读取连接' : 'Cannot load connections')
+    } finally {
+      setBusy(false)
+    }
+  }, [zh])
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+  const label = {
+    connect: t('配对', 'Pair'),
+    rotate: t('轮换凭证', 'Rotate credential'),
+    disconnect: t('断开', 'Disconnect'),
+  }
+  async function confirm() {
+    setBusy(true)
+    setError('')
+    setNotice('')
+    const failed: Request[] = []
+    for (const req of pending) {
+      try {
+        const result = (await call({ ...req, confirmed: true })) as {
+          connections: Entry[]
+          revocationConfirmed?: boolean
+        }
+        setRows(result.connections)
+        if (result.revocationConfirmed === false)
+          setNotice(
+            t(
+              '本机已断开。平台撤销未确认，请在平台手动撤销。',
+              'Disconnected locally. Revoke on the platform. Remote revocation was not confirmed.',
+            ),
+          )
+      } catch {
+        failed.push(req)
+      }
+    }
+    setPending(failed)
+    setBusy(false)
+    if (failed.length)
+      setError(
+        t(
+          '下列连接失败。检查服务、钥匙串和配对码，重试或取消后重新填写。',
+          'These requests failed. Check service, Keychain and code. Retry or cancel to edit.',
+        ),
+      )
+    else {
+      setCount(1)
+      setNotice((current) => current || t('连接已更新', 'Connections updated'))
+    }
+  }
+  const fields = {
+    workspace: t('空间 ID', 'Workspace ID'),
+    deviceId: t('设备 ID', 'Device ID'),
+    alias: t('本机别名', 'Local alias'),
+    pairCode: t('一次性配对码', 'One-time code'),
+  }
+  return (
+    <>
+      {notice && <p role="status">{notice}</p>}
+      {error && <p role="alert">{error}</p>}
+      {pending.length ? (
+        <section>
+          <h2>{t('确认操作', 'Review changes')}</h2>
+          {pending.map((r) => (
+            <p key={`${r.workspace}-${r.deviceId}`}>
+              <strong>
+                {label[r.action]} · {r.baseUrl}
+              </strong>
+              <br />
+              {fields.workspace} · {r.workspace}
+              <br />
+              {fields.deviceId} · {r.deviceId}
+              {r.action === 'connect' && (
+                <>
+                  <br />
+                  {r.alias} · {r.purpose}
+                </>
+              )}
+            </p>
+          ))}
+          <p>
+            {pending[0]?.action === 'disconnect'
+              ? t(
+                  '移除本机凭证并尝试注销平台凭证。保留仓库和成果。',
+                  'Remove local credentials and try to invalidate them remotely. Keep repositories and results.',
+                )
+              : t(
+                  '凭证保存在钥匙串。配对不授予账号、目录或后台执行权限。',
+                  'Credentials stay in Keychain. Pairing grants no account, directory or background access.',
+                )}
+          </p>
+          <div className="rd-actions">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setPending([])
+                setError('')
+              }}
+            >
+              {t('取消', 'Cancel')}
+            </button>
+            <button type="button" className="rd-primary" disabled={busy} onClick={confirm}>
+              {t('确认', 'Confirm')}
+            </button>
+          </div>
+        </section>
+      ) : (
+        <>
+          <BrowserPair server={server} zh={zh} call={call} connected={refresh} />
+          <section>
+            <div className="rd-line">
+              <h2>{t('服务与空间', 'Services and spaces')}</h2>
+              <button type="button" disabled={busy} onClick={refresh}>
+                {t('刷新', 'Refresh')}
+              </button>
+            </div>
+            {!rows.length && !busy && !error && <p>{t('尚未配对空间', 'No spaces paired')}</p>}
+            {rows.map((r, i) => (
+              <div key={`${r.baseUrl}/${r.workspace}`}>
+                {rows[i - 1]?.baseUrl !== r.baseUrl && <h3>{r.baseUrl}</h3>}
+                <strong>
+                  {r.alias} · {r.purpose}
+                </strong>
+                <p>
+                  {fields.workspace} · {r.workspace}
+                  <br />
+                  {fields.deviceId} · {r.deviceId}
+                  <br />
+                  {t('所有者', 'Owner')} · {r.ownerId}
+                  <br />
+                  {!r.validUntil
+                    ? t('凭证不可用', 'Credential unavailable')
+                    : Date.parse(r.validUntil) <= Date.now()
+                      ? t('已过期，请重新配对', 'Expired. Pair again.')
+                      : `${t('凭证到期', 'Credential expires')} · ${new Date(r.validUntil).toLocaleString()}`}
+                </p>
+                <div className="rd-actions">
+                  {(['rotate', 'disconnect'] as const).map((action) => (
+                    <button
+                      type="button"
+                      key={action}
+                      disabled={busy}
+                      onClick={() =>
+                        setPending([{ action, baseUrl: r.baseUrl, workspace: r.workspace, deviceId: r.deviceId }])
+                      }
+                    >
+                      {label[action]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </section>
+          <section>
+            <h2>{t('使用配对码', 'Pair with a code')}</h2>
+            <p>
+              {t(
+                '在平台为每个空间单独签发配对码。重配同一设备保留原别名。',
+                'Issue a code for each space on the platform. Pairing the same device again keeps its alias.',
+              )}
+            </p>
+            <form
+              autoComplete="off"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const data = new FormData(e.currentTarget)
+                const get = (name: string) => String(data.get(name)).trim()
+                setNotice('')
+                setError('')
+                const batch: Request[] = Array.from({ length: count }, (_, i) => ({
+                  action: 'connect',
+                  baseUrl: get('baseUrl'),
+                  workspace: get('workspace' + i),
+                  deviceId: get('deviceId' + i),
+                  alias: get('alias' + i),
+                  purpose: get('purpose' + i),
+                  pairCode: get('pairCode' + i),
+                }))
+                if (new Set(batch.map((row) => row.workspace.toLowerCase())).size !== batch.length) {
+                  setError(t('请勿重复添加同一空间', 'Enter each space only once'))
+                  return
+                }
+                setPending(batch)
+              }}
+            >
+              <label>
+                {t('服务地址', 'Service URL')}{' '}
+                <input required type="url" name="baseUrl" defaultValue={server} placeholder="https://koi.example.org" />
+              </label>
+              {Array.from({ length: count }, (_, i) => (
+                <fieldset key={String(i)} style={{ border: '1px solid var(--border)', marginBlock: 12, minWidth: 0 }}>
+                  <legend>
+                    {t('空间', 'Space')} {i + 1}
+                  </legend>
+                  {Object.entries(fields).map(([field, text]) => (
+                    <label key={field} className="rd-line" style={{ marginBlock: 6 }}>
+                      {text}
+                      <input
+                        required
+                        name={field + i}
+                        type={field === 'pairCode' ? 'password' : 'text'}
+                        autoComplete={field === 'pairCode' ? 'one-time-code' : 'off'}
+                        maxLength={128}
+                        style={{ width: 'min(100%, 22rem)', padding: 6 }}
+                      />
+                    </label>
+                  ))}
+                  <label className="rd-line">
+                    {t('用途', 'Purpose')}
+                    <select name={'purpose' + i}>
+                      <option value="personal">{t('个人', 'Personal')}</option>
+                      <option value="shared">{t('共享', 'Shared')}</option>
+                    </select>
+                  </label>
+                </fieldset>
+              ))}
+              <div className="rd-actions">
+                <button type="button" onClick={() => setCount(count + 1)}>
+                  {t('添加空间', 'Add space')}
+                </button>
+                {count > 1 && (
+                  <button type="button" onClick={() => setCount(count - 1)}>
+                    {t('移除末项', 'Remove last')}
+                  </button>
+                )}
+                <button disabled={busy} className="rd-primary" type="submit">
+                  {t('核对配对', 'Review pairing')}
+                </button>
+              </div>
+            </form>
+          </section>
+        </>
+      )}
+    </>
+  )
+}
+
+type Challenge = { id: string; baseUrl: string; challenge: string; expires: number }
+type Review = Target & {
+  ownerId: string
+  ownerName: string
+  workspaceName: string
+  alias: string
+  purpose: string
+  expires: number
+}
+function BrowserPair({ zh, call, connected, server }: Props & { connected: () => Promise<void> }) {
+  const t = (cn: string, en: string) => (zh ? cn : en)
+  const [session, setSession] = useState<Challenge & { review?: Review }>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!session) return
+    const timer = setTimeout(() => {
+      setSession(undefined)
+      setError(zh ? '配对已过期，请重新开始。' : 'Pairing expired. Start again.')
+    }, session.expires - Date.now())
+    return () => clearTimeout(timer)
+  }, [session, zh])
+  async function submit(data: FormData) {
+    setBusy(true)
+    setError('')
+    try {
+      if (!session) {
+        setSession((await call({ action: 'browserStart', baseUrl: data.get('url') })) as Challenge)
+      } else if (!session.review) {
+        const [workspace, deviceId] = String(data.get('reference')).trim().split('/')
+        const review = (await call({ action: 'browserReview', id: session.id, workspace, deviceId })) as Review
+        setSession({ ...session, expires: review.expires, review })
+      } else {
+        await call({ action: 'browserConfirm', id: session.id, confirmed: true })
+        setSession(undefined)
+        await connected()
+      }
+    } catch {
+      if (session?.review) setSession(undefined)
+      setError(
+        t(
+          '配对失败。检查服务地址、配对引用和有效期后重试。',
+          'Pairing failed. Check the service address, reference and expiry before retrying.',
+        ),
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+  const r = session?.review
+  return (
+    <section>
+      <h2>{t('浏览器配对', 'Browser pairing')}</h2>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!busy) void submit(new FormData(e.currentTarget))
+        }}
+      >
+        {!session ? (
+          <label className="rd-line">
+            {t('服务地址', 'Service URL')}
+            <input name="url" defaultValue={server} type="url" required placeholder="https://…" />
+          </label>
+        ) : (
+          <>
+            <p>
+              <strong>{session.baseUrl}</strong> · {t('有效期至', 'Expires')}{' '}
+              {new Date(session.expires).toLocaleTimeString()}
+            </p>
+            {r ? (
+              <>
+                <p>
+                  {r.workspaceName} · {r.workspace}
+                  <br />
+                  {r.ownerName} · {r.ownerId}
+                  <br />
+                  {r.alias} · {r.purpose} · {r.deviceId}
+                </p>
+                <p>
+                  {t(
+                    '核对服务、空间、所有者与设备。公开别名、系统架构、版本、在线状态和获准容量。不授予账号、目录或后台执行权。',
+                    'Check service, space, owner and device. Shares alias, architecture, version, presence and approved capacity. Grants no account, directory or background access.',
+                  )}
+                </p>
+              </>
+            ) : (
+              <>
+                <p>
+                  {t(
+                    '在浏览器登录上方服务，选择「连接新 Runner」→「通过浏览器配对桌面端」。复制此验证值，批准后粘贴配对引用。',
+                    'Sign in to the service above in your browser. Choose Connect a new Runner → Pair desktop through this browser. Copy this challenge, approve, then paste the reference below.',
+                  )}
+                </p>
+                <input
+                  readOnly
+                  aria-label={t('验证值', 'Challenge')}
+                  value={session.challenge}
+                  onFocus={(e) => e.target.select()}
+                  style={{ width: '100%' }}
+                />
+                <label className="rd-line">
+                  {t('配对引用', 'Pairing reference')}
+                  <input required name="reference" pattern="[0-9a-fA-F\-]{36}/[0-9a-fA-F\-]{36}" autoComplete="off" />
+                </label>
+              </>
+            )}
+          </>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <div className="rd-actions">
+          {session && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setSession(undefined)
+                setError('')
+                void call({ action: 'browserCancel', id: session.id }).catch(() =>
+                  setError(t('平台未确认取消，请在网页撤销。', 'Cancellation not acknowledged. Revoke on the web.')),
+                )
+              }}
+            >
+              {t('取消', 'Cancel')}
+            </button>
+          )}
+          <button
+            key={r ? 'confirm' : session ? 'review' : 'start'}
+            type="submit"
+            disabled={busy}
+            className="rd-primary"
+          >
+            {r
+              ? t('确认连接', 'Confirm connection')
+              : session
+                ? t('核对配对', 'Review pairing')
+                : t('开始浏览器配对', 'Start browser pairing')}
+          </button>
+        </div>
+      </form>
+    </section>
+  )
+}

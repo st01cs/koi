@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, type Page } from 'playwright'
 import { connect } from '../apps/mcp/client.ts'
+import { createAccounts } from '../apps/runner/desktop-accounts.ts'
+import { desktopCore } from '../apps/runner/desktop-core.ts'
+import { createPairing } from '../apps/runner/desktop-pair.ts'
+import { repositories } from '../apps/runner/desktop-repositories.ts'
+import { createRuntime } from '../apps/runner/desktop-runtime.ts'
+import { discover } from '../apps/runner/desktop-runtime-tools.ts'
+import { openStore } from '../apps/runner/desktop-store.ts'
+import { createWorkspaces } from '../apps/runner/desktop-workspaces.ts'
+import { git } from '../apps/runner/workspace-git.ts'
 import type { Profile, ProjectScope } from '../packages/operations/onboarding.ts'
 import { type Bot, Client, ClientError, type Issue, type Run } from '../packages/sdk/index.ts'
 import { setup } from './bot-flow.ts'
@@ -52,6 +62,230 @@ type Snapshot = {
 type Device = { id: string; online: boolean; scanRequested: boolean; paused: boolean; report: { profiles: Profile[] } }
 let phase = 'setup'
 async function verify() {
+  phase = 'desktop pairing'
+  const desktop = realpathSync(mkdtempSync('./desktop-pair-'))
+  const store = openStore(desktop)
+  try {
+    const { admin, workspace, project } = await setup()
+    const vault = new Map<string, unknown>()
+    const pairing = createPairing(store, async (op, key, value) => {
+      if (op === 'delete') return vault.delete(key)
+      if (op === 'get') return vault.get(key) ?? null
+      return vault.set(key, value)
+    })
+    const { id: deviceId, pairCode } = await admin.post<{ id: string; pairCode: string }>('/devices', {
+      name: 'Synthetic desktop',
+      purpose: 'personal',
+      trust: 1,
+      slots: 1,
+    })
+    const target = { deviceId, workspace: workspace.id, baseUrl, confirmed: true }
+    const input = { ...target, action: 'connect', pairCode, alias: 'Desktop', purpose: 'personal' }
+    await pairing.handle(input)
+    assert.equal(store.connections().length, 1)
+    await pairing.handle({ ...target, action: 'rotate' })
+    assert.deepEqual(
+      ((await pairing.handle({ ...target, action: 'disconnect' })) as { revocationConfirmed: boolean })
+        .revocationConfirmed,
+      true,
+    )
+    assert.equal(vault.size, 0)
+    await assert.rejects(pairing.handle(input))
+    assert.equal(store.connections().length, 0)
+    console.log('Desktop pair, rotate, revoke and replay refusal passed (memory vault)')
+    phase = 'desktop challenge'
+    const challenge = (await pairing.handle({ action: 'browserStart', baseUrl })) as { id: string; challenge: string }
+    const approved = await admin.post<{ id: string }>('/devices', {
+      name: 'Browser desktop',
+      purpose: 'personal',
+      trust: 1,
+      slots: 1,
+      browserChallenge: challenge.challenge,
+    })
+    assert(!('pairCode' in approved))
+    const review = (await pairing.handle({
+      action: 'browserReview',
+      id: challenge.id,
+      workspace: workspace.id,
+      deviceId: approved.id,
+    })) as { alias: string }
+    assert.equal(review.alias, 'Browser desktop')
+    assert.equal(store.connections().length, 0)
+    const confirm = { action: 'browserConfirm', id: challenge.id, confirmed: true }
+    await pairing.handle(confirm)
+    await assert.rejects(pairing.handle(confirm))
+    phase = 'desktop heartbeat'
+    const fixture = process.platform === 'darwin'
+    const accounts = createAccounts(
+      store,
+      async () => fixture,
+      async (op, key, value) => {
+        if (op === 'get') return vault.get(key)
+        if (op === 'delete') return vault.delete(key)
+        return vault.set(key, value)
+      },
+    )
+    const repo = realpathSync(mkdtempSync('./synthetic-repo-'))
+    const local = createWorkspaces(desktop)
+    const shares = await repositories(desktop, store, local, async () => fixture)
+    const sourceFile = `${repo}/note.txt`
+    let original = ''
+    if (fixture) {
+      phase = 'desktop pinned repository'
+      await git(repo, 'init')
+      writeFileSync(sourceFile, 'base\n')
+      await git(repo, 'add', 'note.txt')
+      await git(repo, '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-m', 'base')
+      writeFileSync(sourceFile, 'staged\n')
+      await git(repo, 'add', 'note.txt')
+      writeFileSync(sourceFile, 'working\n')
+      original = await git(repo, 'status', '--porcelain')
+      const registered = await local({ action: 'register', path: repo, name: 'demo' })
+      const id = registered.sources[0]!.id
+      const { review } = await local({ action: 'preview', id, selection: [], ref: 'HEAD' })
+      assert(review)
+      await shares.handle({
+        action: 'share',
+        connection: accounts.links()[0]!.id,
+        id,
+        base: review.base,
+        digest: review.digest,
+      })
+      writeFileSync(
+        `${desktop}/codex`,
+        `#!/bin/sh
+set -eu
+cat >/dev/null
+if [ -f note.txt ]; then
+  [ "$(cat note.txt)" = 'base' ]
+  printf 'isolated change' >note.txt
+fi
+printf '{"summary":"Synthetic desktop review"}'
+`,
+        { mode: 0o700 },
+      )
+      await accounts.handle({
+        action: 'addAccount',
+        engine: 'codex',
+        name: 'Desktop synthetic',
+        connection: accounts.links()[0]!.id,
+        token: crypto.randomUUID(),
+      })
+    }
+    const core = desktopCore(store, async (_, challenge) => (fixture ? challenge : null))
+    const runtime = createRuntime({
+      root: desktop,
+      shares: Promise.resolve(shares),
+      store,
+      core,
+      pairing,
+      accounts,
+      locations: [desktop],
+      enabled: () => true,
+      canStart: () => fixture,
+    })
+    try {
+      const view = await runtime.handle({ action: 'refresh' })
+      assert.equal(view.devices[0]?.state, 'online')
+      assert.equal(view.running, undefined)
+      assert.equal(view.requests.length, 0)
+      if (fixture) {
+        phase = 'desktop work onboarding'
+        const tool = (await discover(accounts, [desktop])).find((t) => t.account)!
+        assert.equal(tool.pin.path, `${desktop}/codex`)
+        const bot = await admin.post<Bot>('/bots', { name: 'Synthetic desktop', username: 'desktop', state: 'active' })
+        await admin.linkRunner(bot.id, approved.id, crypto.randomUUID())
+        const attached = await admin.attachAgent(
+          bot.id,
+          {
+            runnerId: approved.id,
+            profile: tool.profile.key,
+            fingerprint: tool.profile.fingerprint,
+            consent: true,
+            makeDefault: true,
+            projectScope: { type: 'selected', projectIds: [project.id] },
+            mode: 'worktree',
+            repository: 'demo',
+            background: false,
+          },
+          crypto.randomUUID(),
+        )
+        assert('agentId' in attached)
+        const refresh = () => runtime.handle({ action: 'refresh' })
+        const current = await refresh()
+        const row = current.requests[0]!
+        assert(row.permissions.includes('work') && !row.permissions.includes('background'))
+        await runtime.handle({ action: 'approve', id: row.id, minutes: 5, permissions: row.permissions })
+        await refresh()
+        const bindingId = current.agents[0]?.bindings[0]?.bindingId
+        assert(bindingId)
+        await refresh()
+        phase = 'desktop work dispatch'
+        const issue = await admin.post<Issue>('/issues', {
+          projectId: project.id,
+          title: 'Synthetic desktop task',
+          assigneeId: bot.id,
+        })
+        await admin.post(`/issues/${issue.id}/dispatch`, {
+          bindingId,
+          manual: true,
+          acceptPending: true,
+          version: issue.version,
+        })
+        phase = 'desktop work execution'
+        for (let i = 0; i < 20; i++) {
+          const state = await refresh()
+          if (state.history.length && !state.running) break
+          await delay(200)
+        }
+        assert.equal(store.history()[0]?.state, 'completed')
+        await refresh()
+        assert.equal((await admin.get<Issue>(`/issues/${issue.id}`)).status, 'In Review')
+        const runs = await admin.get<{ items: Run[] }>(`/runs?issueId=${issue.id}`)
+        assert.equal(runs.items.length, 1)
+        assert.equal(runs.items[0]?.status, 'succeeded')
+        assert.equal((await admin.get<{ total: number }>(`/records?kind=submission&issueId=${issue.id}`)).total, 1)
+        phase = 'desktop code readback'
+        const item = (await local({ action: 'list' })).items[0]!
+        assert.equal(item.name, runs.items[0]?.id)
+        const diff = (await local({ action: 'diff', id: item.id })).review!
+        assert(diff.patch.includes('isolated change'))
+        const received = await local({ action: 'handoff', id: item.id, digest: diff.digest })
+        assert.equal(received.items[0]?.delivery?.state, 'received')
+        assert.equal(await git(repo, 'status', '--porcelain'), original)
+        assert.equal(await git(repo, 'show', ':note.txt'), 'staged')
+        assert.equal(readFileSync(sourceFile, 'utf8'), 'working\n')
+        console.log(
+          'Desktop git: pinned baseline, isolated modification, verified Diff and local receipt, source and index unchanged',
+        )
+        phase = 'desktop chat'
+        const room = await admin.post<{ id: string }>('/conversations', { participantIds: [bot.id] })
+        const messages = `/conversations/${room.id}/messages`
+        await admin.post(messages, { text: 'Synthetic desktop chat', agentId: attached.agentId, run: true })
+        for (let i = 0; i < 25; i++) {
+          await refresh()
+          if (store.history().length === 2 && !store.pendingResults() && store.history()[0]?.state === 'completed')
+            break
+          await delay(200)
+        }
+        await refresh()
+        const feed = await admin.get<{ items: { text: string }[] }>(messages + '?after=0')
+        assert.equal(feed.items.filter((item) => item.text === 'Synthetic desktop review').length, 1)
+        assert.equal(store.history().length, 2)
+        console.log('Desktop synthetic chat received once after repeated heartbeats')
+        await accounts.handle({ action: 'deleteAccount', id: accounts.list()[0]!.id })
+        console.log('Desktop isolated synthetic work: one lease, one run, one submission, In Review')
+      }
+    } finally {
+      await runtime.close()
+    }
+    await pairing.handle({ ...target, deviceId: approved.id, action: 'disconnect' })
+    assert.equal(vault.size, 0)
+    console.log('Desktop browser challenge, review, confirmation, replay rejection and live API heartbeat passed')
+  } finally {
+    store.close()
+  }
+  phase = 'setup'
   const { admin, owner, workspace, project } = await setup()
   const second = await admin.post<{ id: string }>('/projects', { key: 'OPS', name: '运营协作' })
   const bot = await admin.post<Bot>('/bots', { name: 'Orion', username: 'orion', template: 'engineer' })

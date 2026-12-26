@@ -11,8 +11,10 @@ const {
   d0View: string
   __TAURI__: { core: { invoke: (name: string, args?: object) => Promise<unknown> } }
 }
-async function request(method: string) {
-  const result = snapshot.parse(await invoke('control', { method: command.parse(method), id: crypto.randomUUID() }))
+async function request(method: string, input?: unknown) {
+  const result = snapshot.parse(
+    await invoke('control', { method: command.parse(method), id: crypto.randomUUID(), input: input ?? null }),
+  )
   return { ...result, tools: result.tools ?? [] }
 }
 createRoot(document.getElementById('root')!).render(

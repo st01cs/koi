@@ -1,10 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { product } from '../../../packages/contracts/index.ts'
 import './desktop.css'
 
-import type { Command, Snapshot } from '../../../packages/runner-contracts/index.ts'
+import { type Command, navigation, type Snapshot } from '../../../packages/runner-contracts/index.ts'
+import { Connections } from './Connections.tsx'
+import { Distribution } from './Distribution.tsx'
+import { Resources } from './Resources.tsx'
+import { Runtime } from './Runtime.tsx'
+import { Setup } from './Setup.tsx'
+import { Workspaces } from './Workspaces.tsx'
 
-type Props = { panel: boolean; request: (command: string) => Promise<Snapshot>; openWindow: () => void }
+type Props = {
+  panel: boolean
+  request: (command: string, input?: unknown) => Promise<Snapshot>
+  openWindow: () => void
+}
 
 const pages = {
   overview: ['概览', 'Overview'],
@@ -79,8 +89,11 @@ function useService(request: Props['request']) {
   useEffect(() => {
     const check = () => void refresh.current('status')
     check()
-    window.addEventListener('focus', check)
-    return () => window.removeEventListener('focus', check)
+    const events = ['focus', 'runner-refresh', 'runner-wake']
+    for (const name of events) window.addEventListener(name, check)
+    return () => {
+      for (const name of events) window.removeEventListener(name, check)
+    }
   }, [])
   return { status, tools, failed, busy, run }
 }
@@ -91,17 +104,82 @@ export function Desktop({ panel, request, openWindow }: Props) {
     navigator.language.startsWith('zh') ? 'zh' : 'en',
   )
   const [theme, setTheme] = usePreference('runner.desktop.theme', 'system')
+  const [privacy, changePrivacy] = usePreference('runner.desktop.privacy', 'off')
+  const hidden = privacy === 'on'
   const zh = language === 'zh'
   const t = (cn: string, en: string) => (zh ? cn : en)
-  const [page, setPage] = useState<Page>('overview')
+  const [page, setPage] = useState<Page>(() => {
+    const target = (window as Window & { runnerPage?: Page }).runnerPage
+    return target && destinations.includes(target) ? target : 'overview'
+  })
+  const [hint, setHint] = useState<ReturnType<typeof navigation.parse>>()
+  const [activation, activate] = useState(0)
+  useEffect(() => {
+    setHint(undefined)
+    if (panel || (page !== 'spaces' && page !== 'history')) return
+    let live = true
+    request('navigate', { page, activation })
+      .then((result) => {
+        const target = navigation.safeParse(result.data)
+        if (live && target.success && target.data.page === page) setHint(target.data)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [request, page, panel, activation])
+  const api = useMemo(() => {
+    const call = (command: Command) => async (input: unknown) => {
+      const result = await request(command, input)
+      if (result.data === undefined) throw Error('Missing result')
+      return result.data
+    }
+    return {
+      runtime: call('runtime'),
+      workspace: call('workspace'),
+      distribution: call('distribution'),
+      resources: call('resources'),
+      pair: call('pair'),
+      lifecycle: call('lifecycle'),
+    }
+  }, [request])
   const [collapsed, collapse] = useState(false)
-  const heading = useRef<HTMLHeadingElement>(null)
+  const [filter, search] = useState('')
+  const [failedOnly, onlyFailures] = useState(false)
   const { status, tools, busy, failed, run } = useService(request)
+  const events = status?.events?.filter(
+    (e) =>
+      (!failedOnly || e.outcome === 'failed') &&
+      Object.values(e).join(' ').toLowerCase().includes(filter.toLowerCase()),
+  )
+  const bundle = JSON.stringify(
+    {
+      format: 1,
+      service: {
+        mode: status?.mode,
+        pending: status?.pending,
+        deliveries: status?.deliveries,
+      },
+      check: status?.diagnostics,
+      events: events?.map(({ id, at, source, action, outcome }) => ({ id, at, source, action, outcome })),
+    },
+    null,
+    2,
+  )
+  const heading = useRef<HTMLHeadingElement>(null)
   const go = useCallback((next: Page) => {
     setPage(next)
     heading.current?.focus()
   }, [])
   useEffect(() => {
+    function navigate(event: Event) {
+      const target = (event as CustomEvent<Page>).detail
+      if (!panel && destinations.includes(target)) {
+        activate((n) => n + 1)
+        go(target)
+      }
+    }
+    window.addEventListener('runner-page', navigate)
     function keyboard(e: KeyboardEvent) {
       if (e.key === 'Escape' && !panel && e.target instanceof HTMLElement && e.target.tagName !== 'SELECT')
         go('overview')
@@ -111,7 +189,10 @@ export function Desktop({ panel, request, openWindow }: Props) {
       }
     }
     window.addEventListener('keydown', keyboard)
-    return () => window.removeEventListener('keydown', keyboard)
+    return () => {
+      window.removeEventListener('keydown', keyboard)
+      window.removeEventListener('runner-page', navigate)
+    }
   }, [go, panel])
   const preferences = (
     <div className="rd-actions">
@@ -139,9 +220,15 @@ export function Desktop({ panel, request, openWindow }: Props) {
             : t('正在连接…', 'Connecting…')
           : status.mode === 'stopped'
             ? t('已急停，普通恢复无效', 'Emergency stopped. Resume blocked.')
-            : status.paused
-              ? t('已暂停接单', 'Intake paused')
-              : t('预览服务在线，未启用真实执行', 'Preview online, execution disabled')}
+            : status.lifecycle?.blocked
+              ? t('已阻止重复启动', 'Repeated starts blocked')
+              : status.lifecycle?.draining
+                ? t('等待运行任务结束', 'Draining active work')
+                : status.paused
+                  ? t('已暂停接单', 'Intake paused')
+                  : status.lifecycle?.accepting
+                    ? t('服务在线，按授权接单', 'Online · approved work only')
+                    : t('预览服务在线，未启用真实执行', 'Preview online, execution disabled')}
       </h2>
       <div className="rd-actions">
         {status && status.mode !== 'stopped' && (
@@ -202,9 +289,41 @@ export function Desktop({ panel, request, openWindow }: Props) {
         ))}
     </section>
   )
+  const setup = (
+    <Setup
+      zh={zh}
+      call={api.lifecycle}
+      pair={api.pair}
+      refresh={() => void run('status')}
+      settings={page === 'settings'}
+      discovery={discovery}
+    />
+  )
+  const active = status?.history?.filter((row) => row.state === 'active' || row.state === 'unknown') ?? []
   const home = (
     <>
       {service}
+      {status?.lifecycle && !panel && (status.lifecycle.step < 6 || status.lifecycle.blocked) && setup}
+      {status && (
+        <div className="rd-actions">
+          <button type="button" onClick={() => (panel ? openWindow() : go('pending'))}>
+            {t('待授权', 'Approvals')} · {status.pending ?? 0}
+          </button>
+          <button type="button" onClick={() => (panel ? openWindow() : go('running'))}>
+            {t('查看全部运行', 'All runs')} · {active.length}
+          </button>
+        </div>
+      )}
+      {!!status?.deliveries && (
+        <p role="status">
+          {t('待回传', 'Pending delivery')} · {status.deliveries}
+        </p>
+      )}
+      {active.slice(0, 3).map((row) => (
+        <p key={row.id}>
+          {row.id.slice(-8)} · {row.state === 'unknown' ? t('状态未知', 'Unknown') : t('正在执行', 'Running')}
+        </p>
+      ))}
       {discovery}
       <p>
         {t(
@@ -218,6 +337,9 @@ export function Desktop({ panel, request, openWindow }: Props) {
     <div className="rd" data-panel={panel} data-theme={theme} lang={language}>
       <header>
         <strong>{product.name} Runner</strong>
+        <button type="button" aria-pressed={hidden} onClick={() => changePrivacy(hidden ? 'off' : 'on')}>
+          {hidden ? t('退出隐私模式', 'Exit privacy mode') : t('隐私模式', 'Privacy mode')}
+        </button>
         {panel ? (
           <button type="button" onClick={openWindow}>
             {t('打开管理窗口', 'Open window')} ↗
@@ -229,7 +351,7 @@ export function Desktop({ panel, request, openWindow }: Props) {
         )}
       </header>
       <div className="rd-layout">
-        {!panel && !collapsed && (
+        {!hidden && !panel && !collapsed && (
           <nav aria-label={t('导航', 'Navigation')}>
             {destinations.map((id, i) => (
               <button
@@ -270,30 +392,45 @@ export function Desktop({ panel, request, openWindow }: Props) {
                     )}
             </p>
           )}
-          {panel || page === 'overview' ? (
+          {hidden ? (
+            <>
+              {service}
+              <p>
+                {t('已隐藏业务信息。正在执行', 'Business details hidden. Active')} · {active.length} ·{' '}
+                {t('待授权', 'Approvals')} · {status?.pending ?? 0} · {t('待回传', 'Pending delivery')} ·{' '}
+                {status?.deliveries ?? 0}
+              </p>
+            </>
+          ) : panel || page === 'overview' ? (
             home
-          ) : page === 'tools' ? (
-            discovery
+          ) : page === 'workspace' || page === 'storage' ? (
+            <Workspaces key={page} page={page} zh={zh} call={api.workspace} />
           ) : page === 'settings' ? (
-            preferences
+            <>
+              {preferences}
+              {setup}
+              <Distribution zh={zh} call={api.distribution} />
+            </>
           ) : page === 'spaces' ? (
             <>
               {service}
-              {status?.spaces?.length === 0 && <p>{t('尚未配对空间', 'No spaces paired')}</p>}
-              {status?.spaces?.map((space) => (
-                <p key={space.alias}>
-                  {space.alias} · {space.purpose}
-                </p>
-              ))}
+              <Connections
+                key={hint?.page === 'spaces' ? hint.server : ''}
+                server={hint?.page === 'spaces' ? hint.server : undefined}
+                zh={zh}
+                call={api.pair}
+              />
             </>
-          ) : page === 'logs' || page === 'resources' ? (
+          ) : page === 'resources' ? (
+            <Resources zh={zh} call={api.resources} />
+          ) : page === 'logs' ? (
             <section>
               <div className="rd-actions">
                 <button type="button" disabled={!!busy} onClick={() => run('doctor')}>
                   {t('读取诊断', 'Read diagnostics')}
                 </button>
                 <button type="button" disabled={!!busy} onClick={() => run('logs')}>
-                  {t('本次启动日志', 'Session log')}
+                  {t('最近 100 条审计记录', 'Last 100 audit events')}
                 </button>
               </div>
               {status?.diagnostics && (
@@ -306,38 +443,53 @@ export function Desktop({ panel, request, openWindow }: Props) {
                   ))}
                 </dl>
               )}
-              {status?.events?.map((event) => (
-                <p key={event.at}>
-                  {event.at} · {event.action}
+              {status?.events && (
+                <div className="rd-actions">
+                  <label>
+                    {t('查找记录', 'Search events')}
+                    <input type="search" value={filter} onChange={(e) => search(e.target.value)} />
+                  </label>
+                  <label>
+                    <input type="checkbox" checked={failedOnly} onChange={(e) => onlyFailures(e.target.checked)} />
+                    {t('仅失败', 'Failures only')}
+                  </label>
+                </div>
+              )}
+              {status && (events || status.diagnostics) && (
+                <details>
+                  <summary>{t('预览本地诊断包', 'Preview local diagnostics')}</summary>
+                  <p>
+                    {t(
+                      '仅包含当前检查或筛选后的审计记录，不上传。',
+                      'Only the current check or filtered audit events. No upload.',
+                    )}
+                  </p>
+                  <pre style={{ overflow: 'auto' }}>{bundle}</pre>
+                  <a
+                    download="koi-diagnostics.json"
+                    href={`data:application/json;charset=utf-8,${encodeURIComponent(bundle)}`}
+                  >
+                    {t('确认并导出', 'Confirm export')}
+                  </a>
+                </details>
+              )}
+              {events?.map((event) => (
+                <p key={event.id}>
+                  {event.at} · {event.source} · {event.action} · {event.outcome} · {event.id.slice(-8)}
                 </p>
               ))}
             </section>
-          ) : page === 'pending' || page === 'permissions' ? (
-            <section>
-              {service}
-              <p>
-                {t('待授权', 'Pending approvals')} · {status?.pending ?? '?'}
-              </p>
-            </section>
-          ) : page === 'history' || page === 'running' ? (
-            <section>
-              {service}
-              {status?.history && (
-                <p>
-                  {t('本机记录', 'Local records')} ·{' '}
-                  {status.history.filter((row) => page === 'history' || row.state === 'active').length}
-                </p>
-              )}
-              {status?.history
-                ?.filter((row) => page === 'history' || row.state === 'active')
-                .map((row) => (
-                  <p key={row.id}>
-                    {new Date(row.started).toLocaleString(language)} · {row.id.slice(-8)} · {row.state}
-                  </p>
-                ))}
-            </section>
           ) : (
-            <p>{t('桌面预览尚未接入此功能。', 'This feature is not connected in the desktop preview.')}</p>
+            <>
+              {page === 'tools' && discovery}
+              <Runtime
+                selected={hint?.page === 'history' ? hint.run : undefined}
+                key={page}
+                page={page}
+                zh={zh}
+                call={api.runtime}
+              />
+            </>
           )}
           {panel
             ? preferences

@@ -19,15 +19,15 @@ RUSTUP_TOOLCHAIN=1.96.0 pnpm runner:d0 --manual
 
 ## 运行桌面开发预览
 
-开发预览和 D0 使用不同入口。预览不接管已安装的 Runner，也不连接平台。请使用上面的工具链，并在仓库根目录执行：
+开发预览和 D0 使用不同入口。预览不接管已安装的 Runner。默认未配对；配对后服务会连接指定平台并可执行获准任务，仅限隔离环境。请使用上面的工具链，并在仓库根目录执行：
 
 ```sh
 RUSTUP_TOOLCHAIN=1.96.0 pnpm runner:preview
-node apps/runner-desktop/client/verify.mjs
+node --import tsx apps/runner-desktop/client/verify.mjs
 RUSTUP_TOOLCHAIN=1.96.0 pnpm runner:preview --manual
 ```
 
-第一条命令生成临时用户服务、开发签名的 `Runner.app` 和 ZIP。脚本启动应用并操作暂停按钮，检查 GUI 退出、服务重启、普通恢复和急停，最后注销测试服务。若脚本报错，请查看 `.audit/desktop/` 下本轮的产物。第二条命令默认使用 `/Applications/Chromium.app`，也可用 `CHROMIUM` 指定可执行文件。它使用合成服务，不代表原生窗口验收。
+第一条命令生成临时用户服务、开发签名的 `Runner.app` 和 ZIP。脚本启动应用并操作暂停按钮，检查 GUI 退出、服务重启、普通恢复和急停，最后注销测试服务。若脚本报错，请查看 `.audit/desktop/` 下本轮的产物。第二条命令默认使用 `/Applications/Chromium.app`，也可用 `CHROMIUM` 指定可执行文件。它覆盖合成故障和临时服务 IPC，不代表原生窗口验收。
 
 第三条命令进入交互预览。右键菜单选择“退出界面”结束此轮，脚本随后停止临时服务并移除本轮临时数据。不要录入真实凭证或使用真实工作材料。
 
@@ -40,7 +40,7 @@ hdiutil verify "$d/Runner-Development.dmg"
 node tooling/runner-release.ts digest "$d/Runner-Development.dmg"
 ```
 
-开发包不具备正式签名或公证。直接双击应用不会安装服务。将开发包复制到可写的稳定目录后，可以在同一终端使用独立测试目录启动：
+开发包不具备正式签名或公证。请不要把启动开发服务当成正式安装。将开发包复制到可写的稳定目录后，可以在同一终端使用独立测试目录启动：
 
 ```sh
 export KOI_PREVIEW_HOME=$(mktemp -d /tmp/koi-preview-XXXXXXXX)
@@ -52,4 +52,6 @@ cli="$d/Runner.app/Contents/Resources/koi-runner"
 "$cli" stop
 ```
 
-`stop` 只注销当前开发目录对应的服务。退出 GUI 不会自动注销手动启动的服务。`emergency-stop` 会阻止普通 `resume`，GUI 解除需要系统身份核验。开发版没有配对和真实执行入口。参见[验证范围](../../docs/verification/runner-desktop-preview.md)。
+`stop` 只注销当前开发目录对应的服务。退出 GUI 不会自动注销手动启动的服务。`emergency-stop` 会阻止普通 `resume`，GUI 解除需要系统身份核验。配对、工具账号、工作环境和授权请使用完整窗口。日志页可先筛选审计记录，再预览并确认导出本地 JSON。参见[集成验证范围](../../docs/verification/runner-desktop-integration.md)与[早期预览](../../docs/verification/runner-desktop-preview.md)。
+
+合成子进程检查：`node --import tsx tooling/runner-desktop-process.ts`。独立服务短测：`python3 apps/runner-desktop/soak.py "$d/Runner.app" --seconds 12 --interval 2`，会在临时目录模拟服务崩溃，不要指向生产包。

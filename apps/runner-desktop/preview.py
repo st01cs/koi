@@ -5,6 +5,8 @@ import json
 import os
 import plistlib
 import shutil
+import socket
+import uuid
 import subprocess as sp
 import sys
 import tempfile
@@ -29,23 +31,28 @@ export KOI_PREVIEW_HOME="${KOI_PREVIEW_HOME:-$HOME/.koi-development}"
 exec "$base/../MacOS/node" "$base/service.mjs" "$@"
 """)
 launcher.chmod(0o755)
-helper = mac / "recover"
-sp.run(
-    [
-        "xcrun",
-        "clang",
-        "-fobjc-arc",
-        "-framework",
-        "Foundation",
-        "-framework",
-        "LocalAuthentication",
-        "apps/runner-desktop/recover.m",
-        "-o",
-        helper,
-    ],
-    check=True,
-)
-sp.run(["codesign", "--force", "--sign", "-", helper], check=True)
+for name in ["recover", "keychain", "peer"]:
+    helper = mac / name
+    command = ["xcrun", "clang"]
+    if name != "peer":
+        command.extend(
+            [
+                "-fobjc-arc",
+                "-framework",
+                "Foundation",
+                "-framework",
+                "LocalAuthentication" if name == "recover" else "Security",
+            ]
+        )
+    command.extend(
+        [
+            f"apps/runner-desktop/{name}." + ("c" if name == "peer" else "m"),
+            "-o",
+            helper,
+        ]
+    )
+    sp.run(command, check=True)
+    sp.run(["codesign", "--force", "--sign", "-", helper], check=True)
 identifier = "io.koi.runner.development"
 (app / "Contents/Info.plist").write_bytes(
     plistlib.dumps(
@@ -56,6 +63,8 @@ identifier = "io.koi.runner.development"
             CFBundlePackageType="APPL",
             CFBundleShortVersionString="0.0.1",
             CFBundleVersion="1",
+            KoiStoreSchema=7,
+            KoiProtocol=1,
             LSUIElement=True,
             LSMinimumSystemVersion="14.0",
         )
@@ -90,6 +99,50 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
     try:
         cli("start")
         pid = wait(False)
+        for args, code in [
+            (["version", "--json"], 0),
+            (["help"], 0),
+            (
+                [
+                    "connect",
+                    "--server",
+                    "https://synthetic.invalid",
+                    "--non-interactive",
+                ],
+                6,
+            ),
+            (["connect", "--server", "file:///tmp", "--non-interactive"], 2),
+            (["open", "--page", "unknown"], 2),
+            (["open", "--run", str(uuid.uuid4())], 4),
+            (["disconnect", "--connection", "missing", "--non-interactive"], 4),
+            (["pause", "--connection", "missing"], 4),
+            (["stop", "--now", "--non-interactive"], 6),
+            (["approve", "--non-interactive"], 6),
+            (["unknown"], 2),
+        ]:
+            probe = sp.run(
+                [launcher, *args],
+                env=env,
+                stdin=sp.DEVNULL,
+                capture_output=True,
+                timeout=10,
+            )
+            assert probe.returncode == code, (args[0], code, probe.returncode)
+            if code:
+                assert not probe.stdout
+        print("CLI noninteractive refusals, destination and exit codes: PASS")
+        with socket.socket(socket.AF_UNIX) as outsider:
+            outsider.settimeout(4)
+            outsider.connect(str(Path(home) / "control.sock"))
+            outsider.sendall(
+                json.dumps(
+                    dict(id=str(uuid.uuid4()), version=1, command="pause")
+                ).encode()
+                + b"\n"
+            )
+            assert json.loads(outsider.makefile().readline())["error"] == "DENIED"
+            assert cli("status")["paused"] is False
+            print("Unbundled client rejected: PASS")
         manual = "--manual" in sys.argv
         with (out / "gui.log").open("w") as log:
             proc = sp.Popen(
@@ -108,7 +161,11 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
                     proc.wait(timeout=6)
         if not manual:
             assert wait(True) == pid
-            assert [e["action"] for e in cli("logs")["events"]] == ["started", "pause"]
+            assert [
+                (e["action"], e["source"], e["outcome"])
+                for e in cli("logs")["events"]
+                if e["action"] in ("started", "pause")
+            ] == [("started", "service", "ok"), ("pause", "cli", "failed"), ("pause", "gui", "ok")]
             print("doctor", cli("doctor"))
             cli("restart")
             assert wait(True) != pid

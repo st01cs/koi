@@ -1,4 +1,7 @@
-// Run from the repository root with node apps/runner-desktop/client/verify.mjs
+// Run from the repository root with node --import tsx apps/runner-desktop/client/verify.mjs
+import { readFileSync, mkdtempSync, rmSync, mkdirSync, realpathSync } from 'node:fs'
+import { startDesktop } from '../../runner/desktop-service.ts'
+import { request } from '../../../packages/runner-client/index.ts'
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
@@ -12,7 +15,8 @@ import {createRoot} from 'react-dom/client'
 import {Desktop} from './Desktop.tsx'
 let paused=false,stopped=false
 window.calls=[]
-async function request(command){
+async function request(command,input){
+ if(location.pathname==='/service')return window.bridge(command,input)
  window.calls.push(command)
  if(window.rejectNext){window.rejectNext=false;throw Error('private error')}
  if(command==='pause')paused=true
@@ -28,8 +32,15 @@ createRoot(document.body).render(<Desktop panel={location.pathname==='/panel'} r
   write: false,
   outfile: 'desktop.js',
 })
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM ?? (process.platform === 'darwin' ? '/Applications/Chromium.app/Contents/MacOS/Chromium' : undefined) })
+const browser = await chromium.launch({
+  executablePath:
+    process.env.CHROMIUM ??
+    (process.platform === 'darwin' ? '/Applications/Chromium.app/Contents/MacOS/Chromium' : undefined),
+})
+const root = realpathSync(mkdtempSync('/tmp/koi-ui-'))
+const stop = await startDesktop(root, async () => 'gui')
 try {
+  mkdirSync('.audit/desktop', { recursive: true })
   const page = await browser.newPage({ locale: 'en-US' })
   page.setDefaultTimeout(3000)
   await page.route('**/*', (route) =>
@@ -55,11 +66,11 @@ try {
   await click('Scan tools')
   await page.getByText('Example').waitFor()
   assert.deepEqual(await page.evaluate(() => window.calls), ['status', 'pause', 'resume', 'pause', 'status', 'tools'])
-  await page.screenshot({path:'.audit/desktop/panel-en.png'})
+  await page.screenshot({ path: '.audit/desktop/panel-en.png' })
   await click('Emergency stop')
   await click('Authenticate to recover')
   await page.getByText('Recovery not confirmed. Refresh status.').waitFor()
-  assert.equal(await page.getByRole('button',{name:'Resume intake'}).count(),0)
+  assert.equal(await page.getByRole('button', { name: 'Resume intake' }).count(), 0)
   await click('Open window')
   assert(await page.evaluate(() => window.opened))
   await page.getByLabel('Theme').selectOption('dark')
@@ -67,7 +78,7 @@ try {
   await render('window', 880)
   await page.getByText('预览服务在线，未启用真实执行').waitFor()
   assert.equal(await page.locator('.rd').evaluate((el) => getComputedStyle(el).colorScheme), 'dark')
-  await page.screenshot({path:'.audit/desktop/overview-zh.png'})
+  await page.screenshot({ path: '.audit/desktop/overview-zh.png' })
   const buttons = page.locator('nav button')
   assert.equal(await buttons.count(), 13)
   for (const language of ['zh', 'en']) {
@@ -92,7 +103,53 @@ try {
   await click('Hide navigation')
   await page.keyboard.press('Control+,')
   await page.getByLabel('Theme').waitFor()
-  console.log('Desktop synthetic panel and window passed')
+  const errors = []
+  const seen = new Set()
+  page.on('pageerror', (error) => errors.push(error.name))
+  await page.exposeFunction('bridge', async (command, input) => {
+    try {
+      const response = await request(`${root}/control.sock`, command, input)
+      seen.add(command)
+      return response
+    } catch (error) {
+      errors.push(command)
+      throw error
+    }
+  })
+  await render('service', 1040)
+  for (let i = 0; i < 5; i++) await click(i === 3 ? 'Continue or skip pairing' : 'Next')
+  await click('Save settings')
+  await page.getByText('Save settings').waitFor({ state: 'hidden' })
+  assert.equal((await request(`${root}/control.sock`, 'status')).lifecycle.step, 6)
+  for (const button of await buttons.all()) {
+    await button.click()
+    await page.locator('[aria-busy="true"]').first().waitFor({ state: 'hidden' })
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await page.getByRole('alert').count(), 0, await button.innerText())
+  }
+  await page.screenshot({ path: '.audit/desktop/service-settings.png' })
+  await click('Privacy mode')
+  assert.equal(await buttons.count(), 0)
+  await page.getByText('Emergency stop', { exact: true }).waitFor()
+  await click('Exit privacy mode')
+  await click('Logs and diagnostics')
+  await click('Last 100 audit events')
+  await page.getByLabel('Search events').fill('configure')
+  await page.getByText(/gui · configure · ok/).waitFor()
+  await page.getByText('Preview local diagnostics').click()
+  const preview = await page.locator('details pre').innerText()
+  const downloaded = page.waitForEvent('download')
+  await page.getByRole('link',{name:'Confirm export'}).click()
+  assert.equal(readFileSync(await (await downloaded).path(), 'utf8'), preview)
+  const records = JSON.parse(preview).events
+  assert(records.length && records.every((e) => e.action === 'configure'))
+  assert(!preview.includes(root))
+  for (const method of ['runtime', 'lifecycle', 'workspace', 'pair', 'distribution', 'resources'])
+    assert(seen.has(method), method)
+  assert.deepEqual(errors, [])
+  console.log('Desktop panel, bilingual navigation, setup and local service IPC passed')
 } finally {
+  await stop()
+  rmSync(root, { recursive: true })
   await browser.close()
 }

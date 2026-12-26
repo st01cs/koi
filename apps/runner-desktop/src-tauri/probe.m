@@ -3,6 +3,7 @@
 #import <UserNotifications/UserNotifications.h>
 #import <Security/Security.h>
 
+#ifndef KOI_PREVIEW
 // Probe only a new temporary keychain, never the user's login items.
 void native_probe(void) {
     LAContext *context = [LAContext new];
@@ -103,3 +104,91 @@ void auth_test(void) {
     [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:@"Runner D0: test only, no permissions granted"
         reply:^(BOOL ok,NSError *error){fprintf(stderr,"ownerAuthResult=%d\n",ok);}];
 }
+#else
+// Preview never requests authorization. Keep the delegate alive while the UI is hidden.
+typedef void (*RunnerCallback)(void);
+@interface RunnerNotifications : NSObject <UNUserNotificationCenterDelegate>
+@property(nonatomic) RunnerCallback openWindow;
+@property(nonatomic, copy) NSString *identifier;
+@end
+@implementation RunnerNotifications
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
+    done(UNNotificationPresentationOptionBanner);
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+ didReceiveNotificationResponse:(UNNotificationResponse *)response
+          withCompletionHandler:(void (^)(void))done {
+    if ([response.notification.request.identifier isEqualToString:self.identifier] &&
+        [response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ self.openWindow(); });
+    }
+    done();
+}
+@end
+static RunnerNotifications *runner;
+void runner_install(RunnerCallback openWindow, RunnerCallback wake, RunnerCallback quit, uint64_t instance) {
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
+        if ((event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask) == NSEventModifierFlagCommand &&
+            [event.charactersIgnoringModifiers isEqualToString:@"q"]) {
+            if (!event.isARepeat && !NSApp.modalWindow) quit();
+            return nil;
+        }
+        return event;
+    }];
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidWakeNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){ wake(); }];
+    if (!NSBundle.mainBundle.bundleIdentifier) return;
+    runner = [RunnerNotifications new];
+    runner.identifier = [NSString stringWithFormat:@"runner-%llu", instance];
+    runner.openWindow = openWindow;
+    UNUserNotificationCenter.currentNotificationCenter.delegate = runner;
+}
+void runner_alert(const char *text) {
+    if (!runner) return;
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    if (!text) {
+        [center removeDeliveredNotificationsWithIdentifiers:@[runner.identifier]];
+        return;
+    }
+    NSString *body = [NSString stringWithUTF8String:text];
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings){
+        if (settings.authorizationStatus != UNAuthorizationStatusAuthorized) return;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = @"koi Runner";
+        content.body = body;
+        [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:runner.identifier
+            content:content trigger:nil] withCompletionHandler:nil];
+    }];
+}
+void runner_position(void *ptr, void *tray) {
+    NSWindow *window = (__bridge NSWindow *)ptr;
+    NSStatusItem *item = (__bridge NSStatusItem *)tray;
+    NSWindow *anchor = item.button.window;
+    NSScreen *screen = anchor.screen ?: window.screen ?: NSScreen.mainScreen;
+    if (!screen || window.styleMask & NSWindowStyleMaskFullScreen) return;
+    NSRect bounds = screen.visibleFrame;
+    NSRect frame = window.frame;
+    frame.size.width = MIN(frame.size.width, bounds.size.width);
+    frame.size.height = MIN(frame.size.height, bounds.size.height);
+    if (anchor) {
+        frame.origin.x = NSMidX(anchor.frame) - NSWidth(frame)/2;
+        frame.origin.y = NSMinY(anchor.frame) - NSHeight(frame);
+    }
+    frame.origin.x = MAX(NSMinX(bounds), MIN(frame.origin.x, NSMaxX(bounds)-NSWidth(frame)));
+    frame.origin.y = MAX(NSMinY(bounds), MIN(frame.origin.y, NSMaxY(bounds)-NSHeight(frame)));
+    [window setFrame:frame display:YES];
+    [NSApp activate];
+}
+int runner_quit(int active) {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"退出 koi Runner？ / Quit koi Runner?";
+    NSString *count = active < 0 ? @"未知 / Unknown" : @(active).stringValue;
+    alert.informativeText = [NSString stringWithFormat:@"正在执行 / Active: %@\n仅退出界面不会停止后台接单。\nQuitting the UI leaves the service running and able to accept work.", count];
+    [alert addButtonWithTitle:@"取消 / Cancel"];
+    [alert addButtonWithTitle:@"仅退出界面 / Quit UI"];
+    if (active >= 0) [alert addButtonWithTitle:active ? @"等待并完全退出 / Drain and Quit All" : @"完全退出 / Quit All"];
+    return (int)([alert runModal] - NSAlertFirstButtonReturn);
+}
+#endif
