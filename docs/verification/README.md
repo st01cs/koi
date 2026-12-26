@@ -2,6 +2,8 @@
 
 ## Runner 桌面集成
 
+[verify-koi-runner](../../.agents/skills/verify-koi-runner/SKILL.md) · [桌面功能地图](../../.agents/skills/verify-koi-runner/features/README.md)。2026-12-26 技能自验：`.audit/verify-koi-runner/` 下 `build-HfPtV6ZB` 原生开发预览，`run-my06ze0t` 就绪检查、`run-oxq0kgpx` 急停重启拒绝恢复、`run-4mg7vir1` 停服后离线读数均 PASS CLEAN；`ui-daXgAZWM` Chromium 交互和下载核对通过。覆盖 AC-DESK-05、20、38、43–45 子项；浏览器桥接不证明原生认证或正式发行。
+
 [恢复、更新及最新回归证据](runner-desktop-recovery.md)（开发包，未放行）。
 
 [D1–D14 实现、隔离证据和剩余验收](runner-desktop-integration.md)：开发包，未放行。
