@@ -55,3 +55,11 @@ cli="$d/Runner.app/Contents/Resources/koi-runner"
 `stop` 只注销当前开发目录对应的服务。退出 GUI 不会自动注销手动启动的服务。`emergency-stop` 会阻止普通 `resume`，GUI 解除需要系统身份核验。配对、工具账号、工作环境和授权请使用完整窗口。日志页可先筛选审计记录，再预览并确认导出本地 JSON。参见[集成验证范围](../../docs/verification/runner-desktop-integration.md)与[早期预览](../../docs/verification/runner-desktop-preview.md)。
 
 合成子进程检查：`node --import tsx tooling/runner-desktop-process.ts`。独立服务短测：`python3 apps/runner-desktop/soak.py "$d/Runner.app" --seconds 12 --interval 2`，会在临时目录模拟服务崩溃，不要指向生产包。
+
+## 运行模式、恢复及独立维护工具
+
+仅应用运行期间模式和登录启动互斥。GUI 失联 10 秒后停止新准入，15 秒后无活跃或未知工作才自动退出；CLI 查询不续期。服务不可用时可从诊断页或包内 CLI `doctor --offline --json` 查看只读统计，不启动服务、不升级库、不解除保护。
+
+[手动更新包获取](download.md)只产生已验摘要的 DMG，不安装。仓库工具 `node tooling/runner-installer.ts --help` 列出独立操作。`repair` 要求当前包和独立来源均可验证且构建号相同，不用于跳过签名损坏。`restore` 只接受卸载返回的备份 ID 且目标不存在。两者都要求明确版本确认、空闲、GUI 退出和服务注销，探测失败尝试撤回交换。保留用户数据和原备份，不恢复旧授权。开发预览的临时签名不能用于正式安装验证。
+
+长测将 `soak.py` 的标准输出单独保存为 JSONL，使用 `python3 apps/runner-desktop/soak_report.py "$d/Runner.app" "$log"` 核对构建及采样。退出 0 仅表示服务观察满足要求，1 表示未达标或未结束，2 表示证据错误。见[本轮记录](../../docs/verification/runner-desktop-recovery.md)。

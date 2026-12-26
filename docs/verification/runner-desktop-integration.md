@@ -1,5 +1,7 @@
 # Runner 桌面集成记录 · 2026-12-26
 
+[恢复、更新及最新回归证据](runner-desktop-recovery.md)（开发包，未放行）。
+
 [实施切片](../runner-desktop/implementation-plan.md) · [AC-DESK](../runner-desktop/acceptance.md) · [安装矩阵](../runner-desktop/distribution.md) · [运行方法](../../apps/runner-desktop/README.md)
 
 **开发预览，未通过内部版或发行门槛。** 本记录补充而不覆盖[此前预览](runner-desktop-preview.md)。以下编号表示关联范围，不表示整项通过。现场为 Apple Silicon macOS，真实本机服务、合成业务材料；平台专项和包内测试独立，不能拼作正式包端到端验收。

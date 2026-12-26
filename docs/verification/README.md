@@ -2,6 +2,8 @@
 
 ## Runner 桌面集成
 
+[恢复、更新及最新回归证据](runner-desktop-recovery.md)（开发包，未放行）。
+
 [D1–D14 实现、隔离证据和剩余验收](runner-desktop-integration.md)：开发包，未放行。
 
 ## Thread 可视化
