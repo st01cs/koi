@@ -16,6 +16,17 @@ type Props = {
   openWindow: () => void
 }
 
+type AuditAction = NonNullable<Snapshot['events']>[number]['action']
+function auditModule(action: AuditAction) {
+  if (['pair', 'connect', 'disconnect', 'rotate'].includes(action)) return 'connections'
+  if (['workspace', 'handoff', 'cleanup', 'export', 'clone', 'register'].includes(action)) return 'workspace'
+  if (['resources', 'limit', 'schedule', 'focus'].includes(action)) return 'resources'
+  if (['runtime', 'approve', 'deny', 'revoke', 'cancel', 'addAccount', 'deleteAccount', 'tools'].includes(action))
+    return 'runtime'
+  if (action === 'distribution') return 'distribution'
+  return 'service'
+}
+
 const pages = {
   overview: ['概览', 'Overview'],
   pending: ['待处理事项', 'Needs attention'],
@@ -145,10 +156,17 @@ export function Desktop({ panel, request, openWindow }: Props) {
   }, [request])
   const [collapsed, collapse] = useState(false)
   const [filter, search] = useState('')
+  const [from, setFrom] = useState('')
+  const [through, setThrough] = useState('')
+  const [moduleFilter, setModuleFilter] = useState('')
+  const invalidRange = from && through && from > through
   const [failedOnly, onlyFailures] = useState(false)
   const { status, tools, busy, failed, run } = useService(request)
   const events = status?.events?.filter(
     (e) =>
+      (!from || e.at.slice(0, 10) >= from) &&
+      (!through || e.at.slice(0, 10) <= through) &&
+      (!moduleFilter || auditModule(e.action) === moduleFilter) &&
       (!failedOnly || e.outcome === 'failed') &&
       Object.values(e).join(' ').toLowerCase().includes(filter.toLowerCase()),
   )
@@ -450,12 +468,35 @@ export function Desktop({ panel, request, openWindow }: Props) {
                     <input type="search" value={filter} onChange={(e) => search(e.target.value)} />
                   </label>
                   <label>
+                    {t('开始日期 (UTC)', 'From (UTC)')}
+                    <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+                  </label>
+                  <label>
+                    {t('截止日期 (UTC)', 'Through (UTC)')}
+                    <input type="date" value={through} onChange={(e) => setThrough(e.target.value)} />
+                  </label>
+                  <label>
+                    {t('模块', 'Module')}
+                    <select value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)}>
+                      <option value="">{t('全部模块', 'All modules')}</option>
+                      <option value="service">{t('服务', 'Service')}</option>
+                      <option value="connections">{t('连接', 'Connections')}</option>
+                      <option value="runtime">{t('运行与工具', 'Runtime and tools')}</option>
+                      <option value="workspace">{t('工作环境', 'Workspace')}</option>
+                      <option value="resources">{t('资源', 'Resources')}</option>
+                      <option value="distribution">{t('分发', 'Distribution')}</option>
+                    </select>
+                  </label>
+                  {invalidRange && (
+                    <span role="alert">{t('截止日期不能早于开始日期', 'End date precedes start date')}</span>
+                  )}
+                  <label>
                     <input type="checkbox" checked={failedOnly} onChange={(e) => onlyFailures(e.target.checked)} />
                     {t('仅失败', 'Failures only')}
                   </label>
                 </div>
               )}
-              {status && (events || status.diagnostics) && (
+              {status && (events || status.diagnostics) && !(events && invalidRange) && (
                 <details>
                   <summary>{t('预览本地诊断包', 'Preview local diagnostics')}</summary>
                   <p>

@@ -17,9 +17,22 @@ export function audit(root: string) {
   db.exec(
     `PRAGMA trusted_schema=OFF; CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,at TEXT NOT NULL,action TEXT NOT NULL,source TEXT NOT NULL,outcome TEXT NOT NULL) STRICT`,
   )
+  // There is no resolution marker. Never infer closure from the age of a security or work event.
+  const routine = `outcome='ok' AND ((action='started' AND source='service') OR action='tools')`
+  db.exec(`CREATE INDEX IF NOT EXISTS routine_events_at ON events(at) WHERE ${routine}`)
+  const rotate = db.prepare(`DELETE FROM events WHERE rowid IN (
+    SELECT rowid FROM events WHERE ${routine} AND at < ? ORDER BY at LIMIT 256
+  )`)
+  const day = 86_400_000
+  let nextRotation = 0
   const insert = db.prepare('INSERT INTO events VALUES(?,?,?,?,?)')
   function write(action: string, source: string, outcome: string) {
     const event = auditEvent.parse({ id: randomUUID(), at: new Date().toISOString(), action, source, outcome })
+    const now = Date.parse(event.at)
+    if (now >= nextRotation) {
+      const { changes } = rotate.run(new Date(now - 180 * day).toISOString())
+      nextRotation = changes === 256 ? now : now + day
+    }
     insert.run(event.id, event.at, event.action, event.source, event.outcome)
   }
   write('started', 'service', 'ok')
