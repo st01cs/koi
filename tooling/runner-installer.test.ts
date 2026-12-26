@@ -141,3 +141,33 @@ test('isolated IPC failure after update reverses the exchange', mac, (t) => {
   assert.equal(probed, 2)
   assert.equal(f.build(f.app), 1)
 })
+test('same-build repair and reinstall from uninstall archive preserve data and undo failed probes', mac, (t) => {
+  const f = fixture(t)
+  f.install()
+  const marker = join(f.app, 'original')
+  writeFileSync(marker, 'old')
+  const data = join(f.root, 'resources.json')
+  writeFileSync(data, 'retained')
+  assert.throws(() => f.run('repair', f.two, '1:2'), /direction/)
+  assert.throws(() => f.run('repair', f.app, '1:1'), /independent/)
+  f.platform.probeInstalled = () => {
+    throw new Error('unhealthy')
+  }
+  assert.throws(() => f.run('repair', f.one, '1:1'), /reversed/)
+  assert.equal(readFileSync(marker, 'utf8'), 'old')
+  f.platform.probeInstalled = () => {}
+  const repaired = f.run('repair', f.one, '1:1')
+  assert.ok(repaired.backup)
+  assert.equal(existsSync(marker), false)
+  const removed = f.run('uninstall', '', '1:0')
+  assert.ok(removed.backup)
+  assert.throws(() => f.run('restore', String(repaired.backup), '0:1'), /invalid backup/)
+  assert.throws(() => f.run('restore', String(removed.backup), '0:2'), /confirmation/)
+  f.run('restore', removed.backup, '0:1')
+  assert.equal(f.build(f.app), 1)
+  assert.equal(readFileSync(data, 'utf8'), 'retained')
+  assert.equal(
+    f.build(join(f.home, 'Applications/.koi-runner-backups', removed.backup, 'koi Runner Development.app')),
+    1,
+  )
+})

@@ -7,7 +7,8 @@ import { product } from '../packages/contracts/index.ts'
 
 const id = `io.${product.name}.runner.development`
 const name = `${product.name} Runner Development.app`
-const usage = `runner-installer.ts install|update SOURCE.app TEAMID --confirm ACTION:FROM:TO
+const usage = `runner-installer.ts install|update|repair SOURCE.app TEAMID --confirm ACTION:FROM:TO
+runner-installer.ts restore BACKUP_ID TEAMID --confirm restore:0:TO
 runner-installer.ts rollback BACKUP_ID TEAMID --confirm rollback:FROM:TO
 runner-installer.ts uninstall TEAMID --confirm uninstall:FROM:0
 Use 0 for absent. Obtain the Developer ID team independently. Quit GUI and unregister services first. Uninstall archives the app only.`
@@ -187,7 +188,15 @@ export function runInstaller(
   platform = { verify, stopped, probeInstalled },
 ) {
   const [action, ...rest] = args
-  check(action === 'install' || action === 'update' || action === 'rollback' || action === 'uninstall', 'usage')
+  check(
+    action === 'install' ||
+      action === 'repair' ||
+      action === 'restore' ||
+      action === 'update' ||
+      action === 'rollback' ||
+      action === 'uninstall',
+    'usage',
+  )
   const input = action === 'uninstall' ? '' : rest.shift()
   const [team, flag, confirmation] = rest
   check(team && /^[A-Z0-9]{10}$/.test(team) && input !== undefined && rest.length <= 3, 'usage')
@@ -198,8 +207,10 @@ export function runInstaller(
     root = join(home, `.${product.name}-development`)
   const app = join(apps, name)
   const archive = join(apps, `.${product.name}-runner-backups`)
-  const swap = action === 'update' || action === 'rollback'
+  const fresh = action === 'install' || action === 'restore'
+  const swap = action === 'repair' || action === 'update' || action === 'rollback'
   if (action === 'rollback') check(/^update-[1-9]\d*-[a-zA-Z0-9]{6}$/.test(input), 'invalid backup')
+  if (action === 'restore') check(/^uninstall-0-[a-zA-Z0-9]{6}$/.test(input), 'invalid backup')
   platform.stopped(home)
   if (!stat(root)) mkdirSync(root, { mode: 0o700 })
   directory(root)
@@ -227,22 +238,26 @@ export function runInstaller(
     check(claim.status === 0, 'GUI busy or lock unavailable')
     if (!stat(apps)) mkdirSync(apps, { mode: 0o700 })
     directory(apps)
-    check(Boolean(stat(app)) === (action !== 'install'), 'unexpected installation')
-    const from = action === 'install' ? 0 : platform.verify(app, team)
+    check(Boolean(stat(app)) === !fresh, 'unexpected installation')
+    const from = fresh ? 0 : platform.verify(app, team)
     if (!stat(archive)) mkdirSync(archive, { mode: 0o700 })
     directory(archive)
     let source = ''
-    if (action === 'rollback') {
-      check(input.startsWith(`update-${from}-`), 'wrong rollback origin')
+    if (action === 'rollback' || action === 'restore') {
+      if (action === 'rollback') check(input.startsWith(`update-${from}-`), 'wrong rollback origin')
       directory(join(archive, input))
       source = join(archive, input, name)
     } else if (action !== 'uninstall') {
       source = resolve(input)
+      check(source !== app, 'use an independent source')
       check(source.endsWith('.app') && !archive.startsWith(source + '/'), 'invalid source')
     }
     const to = source ? platform.verify(source, team) : 0
     check(confirmation === `${action}:${from}:${to}`, 'confirmation mismatch')
-    check(action === 'uninstall' || (action === 'rollback' ? to < from : to > from), 'invalid direction')
+    check(
+      action === 'uninstall' || (action === 'repair' ? to === from : action === 'rollback' ? to < from : to > from),
+      'invalid direction',
+    )
     const stage = mkdtempSync(join(archive, `${action}-${to}-`))
     const candidate = join(stage, name)
     if (source) {
