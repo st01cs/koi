@@ -72,6 +72,22 @@ export const deviceRegistration = z.strictObject({
   trust: z.int().min(0).max(4).default(0),
   slots: slots.default(1),
 })
+const browserHash = z.string().regex(/^[a-f0-9]{64}$/)
+export const browserRegistration = deviceRegistration.extend({
+  purpose: z.enum(['personal', 'shared']),
+  browserChallenge: browserHash,
+})
+export const browserPair = z.discriminatedUnion('step', [
+  z.strictObject({ step: z.literal('review'), reviewProof: browserHash }),
+  z.strictObject({ step: z.literal('cancel'), reviewProof: browserHash }),
+  z.strictObject({
+    step: z.literal('confirm'),
+    verifier: browserHash,
+    ownerId: id,
+    alias: name,
+    purpose: browserRegistration.shape.purpose,
+  }),
+])
 export const pair = z.strictObject({ pairCode: secret })
 export const report = z.strictObject({
   credential: secret,

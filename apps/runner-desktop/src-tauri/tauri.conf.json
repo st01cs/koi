@@ -1,0 +1,12 @@
+{
+  "productName": "koi Runner D0",
+  "version": "0.0.1",
+  "identifier": "io.koi.prototype.runnerd0",
+  "build": {"frontendDist": "../dist"},
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"}
+  },
+  "bundle": {"active":false, "macOS":{"minimumSystemVersion":"14.0"}}
+}

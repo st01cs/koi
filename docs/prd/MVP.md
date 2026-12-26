@@ -10,9 +10,11 @@
 
 ## Runner 接入交付边界
 
+[桌面版 1.0](../runner-desktop/product.md) 将 macOS 菜单栏纳入范围，桌面接入优先 GUI，原 CLI 交互按[迁移规则](../runner-desktop/cli.md)过渡。既有 Linux 与平台验收不取消。
+
 **Q441**：首版完整交付 [R0–R9](../roadmap/implementation-plan.md#runner-接入重构切片)，不以单一引擎演示替代。包含独立安装与本机服务、配对、[单 Runner Agent](../bot-runtime.md#接入关系约束)、四引擎发现和真实执行、账号模型及额度、Bot Home 与代码目录保护、无仓库聊天、路由、生命周期、三步向导与独立设备管理页、四入口、审计诊断、异常恢复及[专项证据](runner-acceptance.md)。
 
-不纳入：旧接入配置兼容迁移、Windows 原生及 WSL2 正式支持、macOS 菜单栏应用、自动安装第三方引擎、自动登录第三方账号、扫描未配对的局域网设备、公共 Runner 市场和跨组织租赁。Mac 与 Linux 的交付要求见下文「设备交付边界」。
+不纳入：旧接入配置兼容迁移、Windows 原生及 WSL2 正式支持、自动安装第三方引擎、自动登录第三方账号、扫描未配对的局域网设备、公共 Runner 市场和跨组织租赁。Mac 与 Linux 的交付要求见下文「设备交付边界」。
 
 ## 发布目标（Q184–Q185）
 

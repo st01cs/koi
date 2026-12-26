@@ -1,0 +1,746 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { z } from 'zod'
+import { product } from '../../packages/contracts/index.ts'
+import { type ChatResult, chatResultSchema } from '../../packages/operations/chat.ts'
+import { report } from '../../packages/operations/routing.ts'
+import { type Assignment, assignment, requestedProjects, selection } from './approval.ts'
+import { type Accounts, accountAction, linkId } from './desktop-accounts.ts'
+import type { desktopCore } from './desktop-core.ts'
+import { deliveryKey, openDelivery, sealDelivery } from './desktop-delivery.ts'
+import type { Repositories, Share } from './desktop-repositories.ts'
+import { answer, discover, type Installation, identity, selectedModel, validate } from './desktop-runtime-tools.ts'
+import type { DesktopConnection, DesktopStore } from './desktop-store.ts'
+import { publication } from './desktop-workspace-home.ts'
+import { isolationAvailable } from './engine-sandbox.ts'
+import { executeLease, lease } from './lease.ts'
+import type { LocalPermission, LocalScope } from './local-policy.ts'
+import { syncHome } from './workspace.ts'
+
+const permission = z.enum(['device', 'tool', 'account', 'model', 'read', 'isolatedWrite', 'command', 'network'])
+const permissions = permission.options
+const command = z.union([
+  z.strictObject({
+    action: z.literal('discardHeld'),
+    id: z.uuid(),
+    receipt: z.enum(['failed', 'expired', 'detached']),
+  }),
+  z.strictObject({ action: z.enum(['status', 'scan', 'refresh']) }),
+  z.strictObject({ action: z.enum(['deny', 'revoke', 'request', 'cancel']), id: z.uuid() }),
+  z.strictObject({
+    action: z.literal('approve'),
+    id: z.uuid(),
+    minutes: z.int().min(1).max(1440),
+    permissions: z.array(z.enum([...permissions, 'work', 'background'])).nonempty(),
+  }),
+])
+const home = z.object({
+  agentId: z.uuid(),
+  botId: z.uuid(),
+  revision: z.int().nonnegative(),
+  directives: lease.shape.job.unwrap().shape.directives,
+})
+const chat = selection.extend({
+  id: z.uuid(),
+  prompt: z.string().min(1).max(65536),
+  test: z.boolean(),
+  expiresAt: z.iso.datetime(),
+})
+const response = z.object({
+  chatReceipt: z.object({ id: z.uuid(), status: z.enum(['passed', 'failed', 'expired']) }).optional(),
+  pendingBindings: z.array(z.uuid()).max(10000).default([]),
+  runnerId: z.uuid(),
+  paused: z.boolean(),
+  scanRequested: z.boolean(),
+  lastSeen: z.iso.datetime(),
+  assignments: z.array(assignment).max(500),
+  homes: z.array(home).max(200).default([]),
+  chat: chat.nullish(),
+})
+type Options = {
+  root: string
+  shares?: Promise<Repositories | null>
+  locations?: readonly string[]
+  accounts?: Accounts
+  store: DesktopStore
+  core: ReturnType<typeof desktopCore>
+  enabled: (connection?: DesktopConnection) => boolean
+  authenticate?: (action: string) => Promise<boolean>
+  canStart?: () => boolean
+  pairing: { withCredential: <T>(connection: DesktopConnection, use: (credential: string) => Promise<T>) => Promise<T> }
+}
+type Target = {
+  share?: Share | undefined
+  assignment: Assignment
+  scope: LocalScope
+  approval: string
+  tool: Installation
+  home?: z.infer<typeof home>
+}
+type Device = {
+  connection: DesktopConnection
+  verifiedAt?: number
+  targets: Target[]
+  state: 'offline' | 'online' | 'paused'
+  pending?: { result: ChatResult; epoch: string; approval: string; expires: number }
+}
+const history = z.array(z.object({ id: z.uuid(), started: z.int(), state: z.string(), receipt: z.string().nullish() }))
+
+export function createRuntime({
+  root,
+  locations,
+  shares,
+  accounts,
+  store,
+  core,
+  pairing,
+  enabled,
+  authenticate,
+  canStart = () => true,
+}: Options) {
+  let repositories: Repositories | null | undefined
+  const { policy } = core
+  const stop = new AbortController()
+  const devices = new Map<string, Device>()
+  let tools: Installation[] = [],
+    scanned = 0,
+    isolated = false
+  let scanRequested = false
+  let lastIntake: string | undefined
+  let polling: Promise<void> | undefined
+  type Activity = { at: number; stream: 'prepare' | 'spawn' | 'stdout' | 'stderr' | 'exit'; bytes: number }
+  let running:
+    | { id: string; device: Device; approval: string; activity: Activity[]; started: number; done: Promise<void> }
+    | undefined
+  const available = () => !stop.signal.aborted && enabled()
+  const connected = (c: DesktopConnection) =>
+    available() && enabled(c) && store.connections().some((row) => JSON.stringify(row) === JSON.stringify(c))
+  const workRoot = (c: DesktopConnection) => join(root, 'desktop-chat', identity(c.baseUrl, c.workspace, c.deviceId))
+  const visible = (c: DesktopConnection) => tools.filter((t) => !t.account || t.account.connection === linkId(c))
+  function projects(a: Assignment, workspace: string) {
+    if (
+      a.projectScope?.type !== 'selected' ||
+      !((a.mode === 'scratch' && !a.repository) || (a.mode === 'worktree' && a.repository && a.engine === 'codex'))
+    )
+      return []
+    return requestedProjects(a, workspace) ?? []
+  }
+  function wanted(a: Assignment, workspace: string): LocalPermission[] {
+    const list: LocalPermission[] = [...permissions]
+    if (projects(a, workspace).length) {
+      list.push('work')
+      if (a.background) list.push('background')
+    }
+    return list
+  }
+  function targetFor(d: Device, a: Assignment): Target | undefined {
+    const c = d.connection
+    const tool = visible(c).find(
+      ({ profile: p }) =>
+        p.key === a.profile && p.engine === a.engine && p.fingerprint === a.fingerprint && p.status === 'ready',
+    )
+    if (!tool || !selectedModel(tool, a.model)) return
+    const share = a.mode === 'worktree' ? repositories?.list(c).find((s) => s.alias === a.repository) : undefined
+    if (a.mode === 'worktree' && !share) return
+    const scope: LocalScope = {
+      serviceId: c.deviceId,
+      spaceId: c.workspace,
+      botId: a.botId,
+      agentId: a.agentId,
+      profileId: identity(a.profile),
+      accountId: tool.accountId,
+      projectId: null,
+      directoryId: share?.id ?? null,
+      basisId: identity(
+        'chat-v1',
+        c.baseUrl,
+        c.deviceId,
+        c.workspace,
+        c.ownerId,
+        c.purpose,
+        c.secretRef,
+        a,
+        share?.generation,
+      ),
+    }
+    const old = d.targets.find((t) => t.scope.basisId === scope.basisId)
+    if (old) return old
+    const previous = policy.inspect().requests.findLast((r) => r.scope.basisId === scope.basisId)
+    return {
+      assignment: a,
+      share,
+      tool,
+      scope,
+      approval: previous?.id ?? policy.submit(scope, wanted(a, c.workspace), scope.basisId),
+    }
+  }
+  function allowed(t: Target, epoch: string, id: string, phase: 'start' | 'continue') {
+    return (
+      (!t.share ||
+        store.connections().some((c) => repositories?.list(c).some((s) => s.generation === t.share?.generation))) &&
+      isolated &&
+      tools.some((tool) => tool.profile.fingerprint === t.assignment.fingerprint) &&
+      policy.allows(t.approval, t.scope, permissions, id, epoch, phase)
+    )
+  }
+  function cancel(d: Device) {
+    if (running?.device === d) core.cancel(running.id)
+  }
+  function launch(d: Device, t: Target, job: z.infer<typeof chat>, epoch: string, expires: number, key: Buffer) {
+    const { id } = job
+    const deadline = Math.min(expires - 30000, Date.now() + (job.test ? 60000 : 3600000))
+    const started = Date.now()
+    const activity: Activity[] = [{ at: started, stream: 'prepare', bytes: 0 }]
+    const done = core
+      .execute(
+        { id, scope: t.scope, approval: t.approval, permissions, deadline },
+        async (signal) => {
+          if (!canStart() || !connected(d.connection)) throw Error('DISABLED')
+          const text = await answer(
+            t.tool,
+            {
+              ...selection.parse(job),
+              root: workRoot(d.connection),
+              runId: id,
+              mode: 'scratch',
+              chat: job.prompt,
+              test: job.test,
+              ...(!job.test && t.home && { directives: t.home.directives }),
+            },
+            signal,
+            () =>
+              canStart() &&
+              connected(d.connection) &&
+              d.state === 'online' &&
+              d.targets.includes(t) &&
+              deadline > Date.now() &&
+              allowed(t, epoch, id, 'start'),
+            (stream, bytes) => {
+              const at = Date.now(),
+                last = activity.at(-1)
+              if (last && last.stream === stream && at - last.at < 500) {
+                last.bytes += bytes
+                last.at = at
+              } else activity.push({ at, stream, bytes })
+              if (activity.length > 100) activity.shift()
+            },
+            undefined,
+            (pid) => store.trackGroup(id, pid),
+          )
+          if (!connected(d.connection)) throw Error('DISABLED')
+          return chatResultSchema.parse({ id, text })
+        },
+        (result) => ({
+          destination: d.connection.secretRef,
+          body: sealDelivery(key, { result, epoch, expires, approval: t.approval }),
+        }),
+      )
+      .catch((): ChatResult => ({ id, error: Date.now() >= deadline ? 'timeout' : 'failed' }))
+      .then((result) => {
+        d.pending = { result, epoch, expires, approval: t.approval }
+        running = undefined
+      })
+    running = { id, device: d, approval: t.approval, done, activity, started }
+  }
+  async function heartbeat(d: Device, intake: boolean) {
+    const c = d.connection
+    if (!connected(c)) return
+    await pairing.withCredential(c, async (credential) => {
+      if (!connected(c)) return
+      const saved = store.waiting(c.secretRef)
+      if (saved && !saved.held && !d.pending && d.state === 'online')
+        d.pending = openDelivery(deliveryKey(credential, c.secretRef), saved)
+      const pending = d.pending
+      if (pending && 'text' in pending.result) {
+        const target = d.targets.find((t) => t.approval === pending.approval)
+        if (target)
+          try {
+            await validate(target.tool)
+          } catch {
+            scanRequested = true
+            pending.result = { id: pending.result.id, error: 'denied' }
+          }
+        if (!connected(c)) return
+      }
+      const { epoch, mode } = policy.inspect()
+      const admitted = d.targets
+        .filter((t) => allowed(t, epoch, t.scope.basisId, 'start') && core.eligible(t.scope, false))
+        .slice(0, 200)
+      const bindings = admitted.flatMap((t) =>
+        policy.allows(t.approval, t.scope, ['work'], t.scope.basisId, epoch, 'start')
+          ? projects(t.assignment, c.workspace).map((b) => ({ ...b, t }))
+          : [],
+      )
+      const background = admitted.filter(
+        (t) =>
+          t.assignment.background &&
+          core.eligible(t.scope, true) &&
+          policy.allows(t.approval, t.scope, ['work', 'background'], t.scope.basisId, epoch, 'start'),
+      )
+      const accepting = intake && !saved && canStart() && !running && !pending && admitted.length > 0
+      let result = pending?.result
+      if (pending && 'text' in pending.result) {
+        const t = d.targets.find((t) => t.approval === pending.approval)
+        if (
+          !t ||
+          pending.expires <= Date.now() ||
+          pending.result.text.includes(credential) ||
+          !allowed(t, pending.epoch, pending.result.id, 'continue')
+        )
+          result = { id: pending.result.id, error: 'denied' }
+      }
+      const input = report.parse({
+        credential,
+        accepting,
+        paused: mode !== 'ready',
+        isolated,
+        approvedAgents: admitted.map((t) => t.assignment.agentId),
+        backgroundAgents: background.map((t) => t.assignment.agentId),
+        approved: bindings.map((b) => b.bindingId),
+        slots: 1,
+        tools: [],
+        os: process.platform,
+        arch: process.arch,
+        engines: [...new Set(visible(c).map((t) => t.profile.engine))],
+        modes: repositories?.list(c).length ? ['scratch', 'worktree'] : ['scratch'],
+        repositories: repositories?.list(c).map((s) => s.alias) ?? [],
+        profiles: visible(c).map((t) => t.profile),
+        scannedAt: new Date(scanned).toISOString(),
+        homeSync: admitted.flatMap((t) =>
+          t.home ? [{ agentId: t.assignment.agentId, revision: t.home.revision, state: 'synced' }] : [],
+        ),
+        ...(result && { chatResult: result }),
+      })
+      const start = Date.now()
+      const res = await fetch(`${c.baseUrl}${product.apiV2}/devices/${c.deviceId}/report`, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Koi-Api-Version': 'v2',
+          'X-Koi-Identity-Model': 'bot',
+          'X-Workspace-Id': c.workspace,
+        },
+        body: JSON.stringify(input),
+      })
+      if (!res.ok) throw Error('REPORT_FAILED')
+      const reply = response.parse(await res.json())
+      if (
+        !connected(c) ||
+        reply.runnerId !== c.deviceId ||
+        new Set(reply.assignments.map((a) => a.agentId)).size !== reply.assignments.length
+      )
+        throw Error('DEVICE_CHANGED')
+      if (pending && !saved) delete d.pending
+      else if (pending && reply.chatReceipt?.id === pending.result.id) {
+        store.settle(c.secretRef, pending.result.id, reply.chatReceipt.status)
+        delete d.pending
+      }
+      if (reply.scanRequested) scanRequested = true
+      d.verifiedAt = start
+      d.state = reply.paused ? 'paused' : 'online'
+      const next = reply.assignments.flatMap((a) => targetFor(d, a) ?? [])
+      for (const old of d.targets)
+        if (!next.includes(old)) {
+          if (!policy.close(old.approval, 'withdrawn')) policy.close(old.approval, 'revoked')
+        }
+      d.targets = next
+      if (running?.device === d && (reply.paused || !d.targets.some((t) => t.approval === running?.approval))) cancel(d)
+      for (const h of reply.homes) {
+        const t = d.targets.find((t) => t.assignment.agentId === h.agentId && t.assignment.botId === h.botId)
+        if (t) delete t.home
+        if (
+          !t ||
+          !admitted.includes(t) ||
+          !accepting ||
+          !canStart() ||
+          reply.paused ||
+          !connected(c) ||
+          !allowed(t, epoch, t.scope.basisId, 'start')
+        )
+          continue
+        await syncHome(workRoot(c), { ...t.assignment, directives: h.directives })
+        t.home = h
+      }
+      const job = reply.chat
+      if (!job) {
+        if (!accepting || reply.paused || !canStart() || !connected(c) || !reply.pendingBindings.length) return
+        const binding = bindings.find(
+          (b) => reply.pendingBindings.includes(b.bindingId) && d.targets.includes(b.t) && b.t.home,
+        )
+        if (!binding) return
+        const { t, bindingId, projectId } = binding
+        const a = t.assignment
+        const valid = (id: string, phase: 'start' | 'continue', required: LocalPermission[]) =>
+          connected(c) &&
+          d.state === 'online' &&
+          d.targets.includes(t) &&
+          allowed(t, epoch, id, phase) &&
+          policy.allows(t.approval, t.scope, required, id, epoch, phase)
+        await validate(t.tool)
+        if (!canStart() || !valid(t.scope.basisId, 'start', ['work']) || !core.eligible(t.scope, false)) return
+        const leased = await fetch(`${c.baseUrl}${product.apiV2}/devices/${c.deviceId}/lease`, {
+          method: 'POST',
+          redirect: 'error',
+          headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': c.workspace },
+          signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]),
+          body: JSON.stringify({ bindingId, credential }),
+        })
+        if (!leased.ok) throw Error('LEASE_DENIED')
+        const { job: work } = lease.parse(await leased.json())
+        if (!work) return
+        const { run, issue } = work
+        const { id, data } = run
+        const required: LocalPermission[] = [...permissions, 'work']
+        if (data.background) required.push('background')
+        if (
+          running ||
+          !canStart() ||
+          !valid(id, 'start', required) ||
+          run.actorId !== a.botId ||
+          data.agentId !== a.agentId ||
+          issue.projectId !== projectId ||
+          data.connectionAuth !== 'apiKey' ||
+          data.background === undefined ||
+          (data.background && !background.includes(t)) ||
+          data.mode !== a.mode
+        )
+          throw Error('WORK_REFUSED')
+        const started = Date.now()
+        const activity: Activity[] = [{ at: started, stream: 'prepare', bytes: 0 }]
+        const done = core
+          .execute(
+            { id, scope: t.scope, permissions: required, approval: t.approval, deadline: started + 3600000 },
+            async (signal) => {
+              const check = async () => {
+                if (!valid(id, 'continue', required)) throw Error('REVOKED')
+              }
+              const success = await executeLease(
+                { deviceId: c.deviceId, baseUrl: c.baseUrl, workspace: c.workspace, tools: [] },
+                { ...a, bindingId, timeoutSeconds: 3600 },
+                work,
+                credential,
+                check,
+                signal,
+                async (signal, checkpoint) => {
+                  await check()
+                  const artifacts = [`runner:${id}`]
+                  await checkpoint('Local execution authorized.', artifacts)
+                  await check()
+                  const tree = t.share ? await repositories!.prepare(c, t.share, id) : undefined
+                  await check()
+                  const summary = await answer(
+                    t.tool,
+                    {
+                      ...selection.parse(a),
+                      root: workRoot(c),
+                      runId: id,
+                      mode: 'scratch',
+                      issue,
+                      directives: work.directives,
+                      memories: work.memories,
+                      rework: work.rework,
+                    },
+                    signal,
+                    () => canStart() && valid(id, 'start', required),
+                    (stream, bytes) => {
+                      activity.push({ at: Date.now(), stream, bytes })
+                      if (activity.length > 100) activity.shift()
+                    },
+                    tree?.cwd,
+                    (pid) => store.trackGroup(id, pid),
+                  )
+                  await check()
+                  if (tree) {
+                    const diff = await tree.finish(true)
+                    artifacts.push(`workspace:${tree.id}`, `diff:${diff.digest}`)
+                  }
+                  await check()
+                  return { summary, artifacts }
+                },
+              )
+              if (!success) throw Error('WORK_INCOMPLETE')
+            },
+          )
+          .catch(() => {})
+          .finally(() => {
+            running = undefined
+          })
+        running = { id, device: d, approval: t.approval, activity, started, done }
+        return
+      }
+      const expires = start + Date.parse(job.expiresAt) - Date.parse(reply.lastSeen)
+      const t = d.targets.find(
+        (t) => JSON.stringify(selection.parse(t.assignment)) === JSON.stringify(selection.parse(job)),
+      )
+      if (
+        !accepting ||
+        !canStart() ||
+        running ||
+        reply.paused ||
+        !t ||
+        !admitted.includes(t) ||
+        (!job.test && !t.home) ||
+        !allowed(t, epoch, job.id, 'start') ||
+        !connected(c)
+      ) {
+        d.pending = { result: { id: job.id, error: 'denied' }, epoch, expires, approval: '' }
+        return
+      }
+      try {
+        await validate(t.tool)
+      } catch {
+        scanRequested = true
+        d.pending = { result: { id: job.id, error: 'denied' }, epoch, expires, approval: '' }
+        return
+      }
+      if (running || !canStart() || !connected(c) || !allowed(t, epoch, job.id, 'start')) {
+        d.pending = { result: { id: job.id, error: 'denied' }, epoch, expires, approval: '' }
+        return
+      }
+      launch(d, t, job, epoch, expires, deliveryKey(credential, c.secretRef))
+    })
+  }
+  async function tick(force: boolean) {
+    if (!available()) return
+    repositories = await shares
+    const saved = store.connections()
+    const connections = saved.filter((c) => enabled(c))
+    for (const [key, d] of devices)
+      if (!connected(d.connection)) {
+        cancel(d)
+        if (!saved.some((row) => row.secretRef === key)) {
+          for (const t of d.targets) {
+            if (!policy.close(t.approval, 'withdrawn')) policy.close(t.approval, 'revoked')
+          }
+        }
+        devices.delete(key)
+      }
+    store.inspectGroups()
+    if (!connections.length && !force) return
+    if (force || scanRequested || Date.now() - scanned > 600000) {
+      const inventory = await discover(accounts, locations)
+      if (!available()) return
+      isolated = await isolationAvailable()
+      scanRequested = false
+      tools = inventory
+      scanned = Date.now()
+    }
+    // A report can lease a paid job. Reserve the sole slot for one connection before any I/O.
+    let intake: string | undefined
+    if (!running && canStart() && !store.history().some((row) => row.state === 'unknown')) {
+      const { epoch } = policy.inspect()
+      const start = connections.findIndex((c) => c.secretRef === lastIntake) + 1
+      for (let offset = 0; offset < connections.length; offset++) {
+        const c = connections[(start + offset) % connections.length]!
+        const d = devices.get(c.secretRef)
+        if (
+          !d ||
+          d.pending ||
+          d.state === 'paused' ||
+          !d.targets.some((t) => allowed(t, epoch, t.scope.basisId, 'start'))
+        )
+          continue
+        intake = c.secretRef
+        lastIntake = intake
+        break
+      }
+    }
+    await Promise.all(
+      connections.map(async (c) => {
+        if (!connected(c)) return
+        const d: Device = devices.get(c.secretRef) ?? { connection: c, state: 'offline', targets: [] }
+        devices.set(c.secretRef, d)
+        try {
+          await heartbeat(d, c.secretRef === intake)
+        } catch {
+          d.state = 'offline'
+          cancel(d)
+        }
+      }),
+    )
+  }
+  function poll(force = false) {
+    polling ??= tick(force).finally(() => {
+      polling = undefined
+    })
+    return polling
+  }
+  const timer = setInterval(() => {
+    try {
+      if (available())
+        void poll().catch(() => {
+          if (running) core.cancel(running.id)
+        })
+      else if (running) core.cancel(running.id)
+    } catch {
+      if (running) core.cancel(running.id)
+    }
+  }, 4000)
+  timer.unref()
+  function view() {
+    const { requests } = policy.inspect()
+    const agents = [...devices.values()]
+      .filter((d) => connected(d.connection))
+      .flatMap((d) =>
+        d.targets.map(({ assignment: a, approval, scope, share, tool }) => ({
+          id: approval,
+          alias: d.connection.alias,
+          state: d.state,
+          agentId: a.agentId,
+          name: a.name ?? a.agentId,
+          bot: a.botName ?? a.botId,
+          model: a.model,
+          selectedModel: selectedModel(tool, a.model),
+          engine: a.engine,
+          profile: a.profile,
+          account: scope.accountId,
+          repository: share && { alias: share.alias, base: share.base },
+          projects: projects(a, d.connection.workspace).map((b) => b.projectKey),
+          bindings: projects(a, d.connection.workspace),
+        })),
+      )
+    return {
+      enabled: available(),
+      accounts: accounts?.list().map(({ accountId: _, ...a }) => a) ?? [],
+      links: accounts?.links() ?? [],
+      isolated,
+      agents,
+      profiles: available()
+        ? tools.map(({ profile, keyEnv }) => ({ key: profile.key, name: profile.name, status: profile.status, keyEnv }))
+        : [],
+      devices: [...devices.values()]
+        .filter((d) => connected(d.connection))
+        .map((d) => ({
+          id: identity(d.connection.baseUrl, d.connection.workspace),
+          alias: d.connection.alias,
+          state: d.state,
+        })),
+      requests: requests
+        .slice()
+        .reverse()
+        .map(({ id, scope, decision, permissions }) => ({
+          id,
+          agentId: scope.agentId,
+          status: decision.status,
+          permissions: decision.status === 'approved' ? decision.grant.permissions : permissions,
+          expires: decision.status === 'approved' ? decision.grant.expiresAt : null,
+        })),
+      history: history.parse(store.history()),
+      running: running && {
+        id: running.id,
+        approval: running.approval,
+        started: running.started,
+        activity: structuredClone(running.activity),
+      },
+    }
+  }
+  async function handle(input: unknown) {
+    if (accounts && accountAction.safeParse(input).success) {
+      if (stop.signal.aborted || running) throw Error('BUSY')
+      await accounts.handle(input)
+      tools = []
+      scanRequested = true
+      return view()
+    }
+    const cmd = command.parse(input)
+    if (stop.signal.aborted) throw Error('CLOSED')
+    if (cmd.action === 'status') return view()
+    if (cmd.action === 'discardHeld') {
+      if (
+        !store.history().some((row) => row.id === cmd.id && row.receipt === cmd.receipt) ||
+        !(await authenticate?.(`discard:${cmd.id}`)) ||
+        stop.signal.aborted
+      )
+        throw Error('DENIED')
+      store.discardHeld(cmd.id, cmd.receipt)
+    } else if (cmd.action === 'cancel') core.cancel(cmd.id)
+    else if (cmd.action === 'deny' || cmd.action === 'revoke') {
+      if (!policy.close(cmd.id, cmd.action === 'deny' ? 'denied' : 'revoked')) throw Error('DENIED')
+    } else {
+      if (!available()) throw Error('DISABLED')
+      if (cmd.action === 'refresh' || cmd.action === 'scan') {
+        if (cmd.action === 'scan' && polling) await polling
+        await poll(cmd.action === 'scan')
+      } else if (cmd.action === 'approve' || cmd.action === 'request') {
+        const d = [...devices.values()].find((d) => d.targets.some((t) => t.approval === cmd.id))
+        const t = d?.targets.find((t) => t.approval === cmd.id)
+        if (!d || !t || d.state !== 'online' || !connected(d.connection)) throw Error('STALE')
+        await validate(t.tool)
+        if (!connected(d.connection) || !d.targets.includes(t) || t.approval !== cmd.id) throw Error('STALE')
+        if (cmd.action === 'request') {
+          const row = policy.inspect().requests.find((r) => r.id === cmd.id)
+          if (!row || ['approved', 'pending'].includes(row.decision.status)) throw Error('DENIED')
+          t.approval = policy.submit(t.scope, wanted(t.assignment, d.connection.workspace), randomUUID())
+        } else if (cmd.action === 'approve') {
+          const approved = await policy.approve(cmd.id, {
+            permissions: cmd.permissions,
+            expiresAt: Date.now() + cmd.minutes * 60000,
+            runId: null,
+          })
+          if (!approved) throw Error('DENIED')
+          if (!connected(d.connection) || d.state !== 'online' || !d.targets.includes(t)) {
+            policy.close(cmd.id, 'revoked')
+            throw Error('STALE')
+          }
+        }
+      }
+    }
+    return view()
+  }
+  return {
+    handle,
+    reconcile() {
+      if (!running) return
+      const d = running.device
+      const target = d.targets.find((t) => t.approval === running?.approval)
+      if (
+        !connected(d.connection) ||
+        !target ||
+        (target.share && !repositories?.list(d.connection).some((s) => s.generation === target.share?.generation))
+      )
+        cancel(d)
+    },
+    publications() {
+      const { epoch } = policy.inspect()
+      const result: z.infer<typeof publication>[] = []
+      for (const d of devices.values()) {
+        const c = d.connection
+        const expires = (d.verifiedAt ?? 0) + 15000
+        if (expires <= Date.now() || d.state !== 'online' || !connected(c)) continue
+        for (const t of d.targets) {
+          if (!t.home || !allowed(t, epoch, t.scope.basisId, 'start')) continue
+          for (const file of t.home.directives) {
+            const parsed = publication.safeParse({
+              space: c.workspace,
+              bot: t.home.botId,
+              agent: t.home.agentId,
+              id: identity(c.baseUrl, c.ownerId, c.deviceId, file.path),
+              name: file.path,
+              version: file.version,
+              content: file.content,
+              expires,
+              allowExport: false,
+            })
+            if (parsed.success) result.push(parsed.data)
+            if (result.length === 32) return result
+          }
+        }
+      }
+      return result
+    },
+    connected(c: DesktopConnection) {
+      const device = devices.get(c.secretRef)
+      return enabled(c) && device ? device.state !== 'offline' : undefined
+    },
+    async close() {
+      clearInterval(timer)
+      stop.abort()
+      if (running) core.cancel(running.id)
+      await polling?.catch(() => {})
+      await running?.done
+    },
+  }
+}
+export type RuntimeView = Awaited<ReturnType<ReturnType<typeof createRuntime>['handle']>>

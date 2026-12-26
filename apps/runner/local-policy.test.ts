@@ -1,0 +1,133 @@
+import { randomUUID as uuid } from 'node:crypto'
+import { expect, it } from 'vitest'
+import { createLocalPolicy, type LocalPolicyState } from './local-policy.ts'
+
+const scope = {
+  serviceId: uuid(),
+  spaceId: uuid(),
+  botId: uuid(),
+  agentId: uuid(),
+  profileId: uuid(),
+  accountId: uuid(),
+  projectId: null,
+  directoryId: null,
+  basisId: uuid(),
+}
+const run = uuid()
+const grant = { permissions: ['read' as const], expiresAt: null, runId: run }
+function fixture() {
+  let saved: LocalPolicyState | null = null
+  const env = { at: 1, fail: false, confirm: async (nonce: string): Promise<string | null> => nonce }
+  function open() {
+    return createLocalPolicy(
+      {
+        load: () => saved,
+        save(next) {
+          if (env.fail) throw Error('offline')
+          saved = JSON.parse(JSON.stringify(next))
+        },
+      },
+      (_, nonce) => env.confirm(nonce),
+      () => env.at,
+    )
+  }
+  const policy = open()
+  const task = uuid(),
+    id = policy.submit(scope, ['read', 'originalWrite'], task)
+  const epoch = policy.inspect().epoch
+  return { env, policy, open, id, task, epoch }
+}
+it('merges pending requests and enforces the approved subset, basis and run', async () => {
+  const { policy: p, id, task, epoch, open } = fixture()
+  expect(p.submit(scope, ['originalWrite', 'read'], uuid())).toBe(id)
+  expect(p.inspect().requests[0]?.tasks).toHaveLength(2)
+  expect(await p.approve(id, { ...grant, permissions: ['network'] })).toBe(false)
+  expect(await p.approve(id, grant)).toBe(true)
+  const q = open()
+  expect(q.submit(scope, ['read', 'originalWrite'], task)).toBe(id)
+  expect(q.allows(id, scope, ['read'], run, epoch, 'start')).toBe(true)
+  expect(q.allows(id, scope, ['read', 'originalWrite'], run, epoch, 'start')).toBe(false)
+  expect(q.allows(id, scope, ['read'], uuid(), epoch, 'start')).toBe(false)
+  expect(q.allows(id, { ...scope, basisId: uuid() }, ['read'], run, epoch, 'start')).toBe(false)
+})
+it.each(['denied', 'withdrawn', 'revoked'] as const)('keeps %s requests closed across retries', async (status) => {
+  const { policy, id, task, open } = fixture()
+  expect(policy.close(id, status)).toBe(true)
+  const p = open()
+  expect(p.submit(scope, ['read', 'originalWrite'], task)).toBe(id)
+  expect(await p.approve(id, grant)).toBe(false)
+})
+it('expires pending at seven days even during confirmation', async () => {
+  const { env, policy, id, open } = fixture()
+  env.confirm = async (nonce) => {
+    env.at += 604800000
+    return nonce
+  }
+  expect(await policy.approve(id, grant)).toBe(false)
+  expect(open().inspect().requests[0]?.decision.status).toBe('expired')
+})
+it.each(['expiry', 'revocation'])('blocks active use on %s without affecting another agent', async (reason) => {
+  const { env, policy: p, id, epoch, open } = fixture()
+  const other = { ...scope, agentId: uuid() },
+    second = p.submit(other, ['read'], uuid())
+  await p.approve(id, { ...grant, expiresAt: 10 })
+  await p.approve(second, grant)
+  expect(p.allows(id, scope, ['read'], run, epoch, 'start')).toBe(true)
+  p.pause()
+  expect(p.allows(id, scope, ['read'], run, epoch, 'start')).toBe(false)
+  expect(p.allows(id, scope, ['read'], run, epoch, 'continue')).toBe(true)
+  if (reason === 'expiry') env.at = 10
+  else p.close(id, 'revoked')
+  const q = open()
+  expect(q.allows(id, scope, ['read'], run, epoch, 'continue')).toBe(false)
+  expect(q.allows(second, other, ['read'], run, epoch, 'continue')).toBe(true)
+})
+it('rejects cancelled and replayed identity checks and fences pre-stop runs after offline restart', async () => {
+  const { env, policy: p, id, epoch, open } = fixture()
+  let stale = ''
+  env.confirm = async (nonce) => {
+    stale = nonce
+    return null
+  }
+  const sensitive = { ...grant, permissions: ['originalWrite' as const] }
+  expect(await p.approve(id, sensitive)).toBe(false)
+  env.confirm = async () => stale
+  expect(await p.approve(id, sensitive)).toBe(false)
+  env.confirm = async (nonce) => nonce
+  expect(await p.approve(id, sensitive)).toBe(true)
+  p.emergencyStop()
+  const q = open()
+  q.resume()
+  expect(q.inspect().mode).toBe('stopped')
+  env.confirm = async () => stale
+  expect(await q.recover()).toBe(false)
+  env.confirm = async (nonce) => {
+    q.emergencyStop()
+    return nonce
+  }
+  expect(await q.recover()).toBe(false)
+  env.confirm = async (nonce) => nonce
+  expect(await q.recover()).toBe(true)
+  expect(q.allows(id, scope, ['originalWrite'], run, epoch, 'continue')).toBe(false)
+  expect(q.allows(id, scope, ['originalWrite'], run, q.inspect().epoch, 'start')).toBe(true)
+})
+it('rejects unexpected persisted data and never enables access on failed writes', async () => {
+  const { policy: p, id, epoch, env, open } = fixture()
+  expect(() =>
+    createLocalPolicy(
+      { load: () => ({ ...p.inspect(), secret: 'synthetic' }), save: () => undefined },
+      async () => null,
+    ),
+  ).toThrow()
+  env.fail = true
+  await expect(p.approve(id, grant)).rejects.toThrow()
+  expect(p.allows(id, scope, ['read'], run, epoch, 'start')).toBe(false)
+  env.fail = false
+  await p.approve(id, grant)
+  env.fail = true
+  expect(() => p.emergencyStop()).toThrow()
+  expect(p.allows(id, scope, ['read'], run, epoch, 'continue')).toBe(false)
+  env.fail = false
+  p.emergencyStop()
+  expect(open().inspect().mode).toBe('stopped')
+})

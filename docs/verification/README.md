@@ -1,5 +1,13 @@
 # 本地交付与验收记录
 
+## Runner 桌面集成
+
+[verify-koi-runner](../../.agents/skills/verify-koi-runner/SKILL.md) · [桌面功能地图](../../.agents/skills/verify-koi-runner/features/README.md)。2026-12-26 技能自验：`.audit/verify-koi-runner/` 下 `build-HfPtV6ZB` 原生开发预览，`run-my06ze0t` 就绪检查、`run-oxq0kgpx` 急停重启拒绝恢复、`run-4mg7vir1` 停服后离线读数均 PASS CLEAN；`ui-daXgAZWM` Chromium 交互和下载核对通过。覆盖 AC-DESK-05、20、38、43–45 子项；浏览器桥接不证明原生认证或正式发行。
+
+[恢复、更新及最新回归证据](runner-desktop-recovery.md)（开发包，未放行）。
+
+[D1–D14 实现、隔离证据和剩余验收](runner-desktop-integration.md)：开发包，未放行。
+
 ## Thread 可视化
 
 [AC-VIS-01–36 跟踪表](visual.md)：双 Thread 已通过合成浏览器测试，真实 Agent 未授权，未整体放行。
@@ -277,3 +285,9 @@ Apple M2、24 GiB、macOS arm64、Node 26.15.1、PostgreSQL 18.7、本机回环�
 | AC-45，AC-BOT-21、24 部分 | Web、CLI、SDK 和 REST 的计划一致。拒绝不兼容版本、身份模型与越权空间。合成身份从 4 个增加到 5 个后旧计划返回 409，CLI 退出 4，刷新后核验通过。单独验证只改角色、租约到期时间或 Webhook 开关的失效路径。冻结实例拒绝旧写入与 Runner，Worker 不启动调度。 |
 
 证据留在每轮 `.audit/verify-koi/run-…/` 的 `run.jsonl`、`upgrade-legacy.stdout`、`upgrade-verified.png`、`upgrade-stale.png` 与 `upgrade-refreshed.png`，不提交。此处未验证 Docker 运行、正式身份切换、授权撤销、备份恢复、真实 Jira 或外部模型，不改变 M8 放行结论。
+
+## 桌面 Runner
+
+[D0 验证记录](runner-d0.md)与原接入专项分列。
+
+[开发预览验证](runner-desktop-preview.md)记录 D1–D14 的部分实现、复核方法和未通过项。

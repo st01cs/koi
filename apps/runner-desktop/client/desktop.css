@@ -1,0 +1,58 @@
+.rd {
+  color-scheme: light dark;
+  --ink: light-dark(#192933, #ecf2f6);
+  --muted: light-dark(#526470, #b0bfca);
+  --border: light-dark(#d6dfe4, #394750);
+  --surface: light-dark(#fff, #202a32);
+  --accent: light-dark(#006859, #7be3ca);
+  --wash: light-dark(#d8f3ec, #16433e);
+  background: light-dark(#f4f7f8, #151d23);
+  color: var(--ink);
+  min-height: 100vh;
+  font: 14px/1.5 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.rd[data-theme=light] {color-scheme: light}
+.rd[data-theme=dark] {color-scheme: dark}
+.rd :focus-visible {outline: 3px solid var(--accent); outline-offset: 2px}
+.rd button, .rd select, .rd summary {cursor:pointer; color:inherit; font:inherit}
+.rd button, .rd select {
+  background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:6px 11px;
+}
+.rd button:disabled {opacity:.65; cursor:wait}
+.rd button:hover:not(:disabled), .rd button[aria-current] {background:var(--wash); color:var(--accent)}
+.rd button.rd-primary {background:var(--accent); color:var(--surface); border-color:var(--accent)}
+.rd header, .rd-line, .rd-actions {display:flex; align-items:center; flex-wrap:wrap; gap:8px; justify-content:space-between}
+.rd header {padding:12px 18px; border-bottom:1px solid var(--border); background:var(--surface); font-weight:600}
+.rd header strong {color:var(--accent); font-size:17px; letter-spacing:-.4px}
+.rd-actions {justify-content:flex-start; margin-block:12px}
+.rd-layout {display:flex}
+.rd nav {width:190px; padding:12px; border-right:1px solid var(--border); max-height:calc(100vh - 88px); overflow:auto; flex:none}
+.rd nav button {display:block; text-align:left; width:100%; background:transparent; border-color:transparent}
+.rd nav button[aria-current] {font-weight:650}
+.rd main {flex:1; min-width:0; max-width:760px; padding:clamp(16px,4vw,48px); margin:auto; margin-block:0}
+.rd h1 {font-size:24px; margin:0 0 18px}
+.rd section {background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:18px; margin-bottom:14px}
+.rd section > :last-child {margin-bottom:0}
+.rd h2 {font-size:20px; margin:12px 0; color:var(--accent)}
+.rd h2::before {content:''; display:inline-block; width:10px; height:10px; border-radius:50%; background:currentColor; margin-right:9px}
+.rd [data-state=paused] {color:light-dark(#8a5200,#ffc167)}
+.rd p, .rd code, .rd kbd, .rd [data-state=unknown] {color:var(--muted); font-size:13px}
+.rd [role=alert] {color:light-dark(#a02326,#ffafaa)}
+.rd details {border-top:1px solid var(--border); margin-top:12px; padding-top:12px}
+.rd[data-panel=true] main, .rd[data-panel=true] section {padding:12px}
+@media (max-width:560px) {
+  .rd-layout {display:block}
+  .rd nav {display:flex; width:auto; border:0; gap:4px}
+  .rd nav button {white-space:nowrap; width:auto}
+}
+.rd fieldset {border:1px solid var(--border);border-radius:9px;padding:12px;min-width:0;margin:12px 0}
+.rd label {display:block;margin:10px 0;color:var(--ink)}
+.rd input:not([type=checkbox],[type=radio]),.rd textarea {display:block;box-sizing:border-box;max-width:100%;width:100%;padding:8px;margin-top:5px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:inherit;font:inherit}
+.rd input[type=checkbox],.rd input[type=radio] {accent-color:var(--accent);margin-right:8px}
+.rd section+section,.rd section .rd-actions,.rd details+button {margin-top:12px}
+.rd pre {overflow:auto;max-height:360px;background:var(--wash);padding:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.rd select {max-width:100%}
+.rd dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px}
+.rd dd {margin:0;font-variant-numeric:tabular-nums}
+.rd dt {color:var(--muted);font-size:12px}

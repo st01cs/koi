@@ -100,6 +100,8 @@ export function Connect({ client, reload, devices, admin }: { admin: boolean; de
     action = useAction()
   const [open, setOpen] = useState(false)
   const [pair, setPair] = useState<Pairing>()
+  const [browser, setBrowser] = useState(false)
+  const [session, setSession] = useState<{ id: string; pairUntil: string }>()
   const waiting = pair && !devices.some((d) => d.id === pair.id && (d.paired || d.revoked))
   return (
     <div className="w-stack">
@@ -118,8 +120,26 @@ export function Connect({ client, reload, devices, admin }: { admin: boolean; de
           className="r-card w-stack"
           onSubmit={(e) => {
             e.preventDefault()
+            if (session || action.busy || waiting) return
             const f = new FormData(e.currentTarget)
             void action.run(async () => {
+              if (browser) {
+                const result = await client.v2<{ id: string; pairUntil: string }>(
+                  'POST',
+                  '/devices',
+                  {
+                    name: f.get('name'),
+                    purpose: f.get('purpose'),
+                    trust: 1,
+                    slots: 1,
+                    browserChallenge: f.get('challenge'),
+                  },
+                  idempotencyKey(),
+                )
+                setSession(result)
+                reload()
+                return
+              }
               const result = await client.v2<Pairing>(
                 'POST',
                 '/devices',
@@ -144,13 +164,13 @@ export function Connect({ client, reload, devices, admin }: { admin: boolean; de
             </label>
             <label>
               {t('用途', 'Purpose')}
-              <select name="purpose">
+              <select key={String(browser)} name="purpose">
                 <option value="personal">{t('个人', 'Personal')}</option>
                 {admin && (
                   <>
                     <option value="shared">{t('共享，逐项审批', 'Shared, subject to approval')}</option>
-                    <option value="dedicated">{t('专用', 'Dedicated')}</option>
-                    <option value="temporary">{t('临时', 'Temporary')}</option>
+                    {!browser && <option value="dedicated">{t('专用', 'Dedicated')}</option>}
+                    {!browser && <option value="temporary">{t('临时', 'Temporary')}</option>}
                   </>
                 )}
               </select>
@@ -162,14 +182,66 @@ export function Connect({ client, reload, devices, admin }: { admin: boolean; de
               'Isolated environments only. One slot. Pairing grants no execution rights.',
             )}
           </p>
-          <button
-            type="submit"
-            className="w-btn primary"
-            disabled={action.busy || !!waiting}
-            data-testid="runner-register"
-          >
-            {t('创建连接命令', 'Generate command')}
-          </button>
+          <label>
+            <input
+              type="checkbox"
+              checked={browser}
+              disabled={action.busy || !!waiting || !!session}
+              onChange={(e) => setBrowser(e.target.checked)}
+            />
+            {t('通过浏览器配对桌面端', 'Pair desktop through this browser')}
+          </label>
+          {browser && !session && (
+            <label>
+              {t(
+                '仅粘贴自己桌面端为此服务生成的验证值，切勿使用他人发来的值。',
+                'Paste only the challenge from your own desktop for this service. Never use one sent by someone else.',
+              )}
+              <input required name="challenge" pattern="[0-9a-f]{64}" autoComplete="off" />
+            </label>
+          )}
+          {session && (
+            <div role="status" className="r-note w-stack">
+              {t(
+                '将此引用粘贴到桌面端，核对并确认。有效期至',
+                'Paste this reference into the desktop app to review and confirm. Expires',
+              )}{' '}
+              {time(session.pairUntil)}
+              <input
+                readOnly
+                aria-label={t('配对引用', 'Pairing reference')}
+                value={`${client.workspace}/${session.id}`}
+                onFocus={(e) => e.target.select()}
+              />
+              <button
+                type="button"
+                className="w-btn"
+                disabled={action.busy}
+                onClick={() =>
+                  void action.run(async () => {
+                    await client.v2('PATCH', `/devices/${session.id}`, { action: 'revoke' }, idempotencyKey())
+                    setSession(undefined)
+                    reload()
+                  })
+                }
+              >
+                {t('撤销此设备', 'Revoke this device')}
+              </button>
+              <button type="button" className="w-btn" onClick={() => setSession(undefined)}>
+                {t('完成', 'Done')}
+              </button>
+            </div>
+          )}
+          {!session && (
+            <button
+              type="submit"
+              className="w-btn primary"
+              disabled={action.busy || !!waiting}
+              data-testid="runner-register"
+            >
+              {browser ? t('批准桌面配对', 'Approve desktop pairing') : t('创建连接命令', 'Generate command')}
+            </button>
+          )}
           {waiting && <PairCommand client={client} pair={pair} />}
           {pair && !waiting && (
             <span>{t('已处理，请检查列表中的设备状态。', 'Check the device status in the list.')}</span>
