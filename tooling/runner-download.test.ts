@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { generateKeyPairSync, hash, sign } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, test } from 'vitest'
 
 const payload = Buffer.alloc(200001, 42)
@@ -35,7 +36,7 @@ test('I11 resumes across processes, verifies again on cache hit and rejects subs
   writeFileSync(f.source, payload.subarray(0, 77777))
   expect(f.run().status).toBe(1)
   expect(readFileSync(`${f.ready}.part`)).toEqual(payload.subarray(0, 77777))
-  expect(readdirSync(f.cache)).toEqual([`${sha256}.dmg.part`])
+  expect(readdirSync(f.cache).filter((name) => name !== '.download.sqlite')).toEqual([`${sha256}.dmg.part`])
   writeFileSync(f.source, payload)
   expect(JSON.parse(f.run().stdout)).toEqual({ ready: f.ready, resumedAt: 77777 })
   expect(readFileSync(f.ready).equals(payload)).toBe(true)
@@ -49,7 +50,7 @@ test('I12 discards damaged partial data and retries from scratch', () => {
   f = fixture()
   writeFileSync(`${f.ready}.part`, 'bad')
   expect(f.run().status).toBe(1)
-  expect(readdirSync(f.cache)).toEqual([])
+  expect(readdirSync(f.cache).filter((name) => name !== '.download.sqlite')).toEqual([])
   expect(JSON.parse(f.run().stdout).resumedAt).toBe(0)
 })
 
@@ -62,5 +63,21 @@ test.each(['publisher', 'manifest', 'oversize', 'digest', 'link'])('I12 rejects 
   if (reason === 'digest') writeFileSync(f.source, Buffer.alloc(payload.length))
   if (reason === 'link') symlinkSync(f.source, `${f.ready}.part`)
   expect(f.run().status).toBe(1)
-  expect(readdirSync(f.cache)).toEqual(reason === 'link' ? [`${sha256}.dmg.part`] : [])
+  expect(readdirSync(f.cache).filter((name) => name !== '.download.sqlite')).toEqual(
+    reason === 'link' ? [`${sha256}.dmg.part`] : [],
+  )
+})
+
+test('parallel acquisition cannot touch another writer’s partial package', () => {
+  f = fixture()
+  const db = new DatabaseSync(join(f.cache, '.download.sqlite'))
+  try {
+    db.exec('BEGIN EXCLUSIVE')
+    writeFileSync(`${f.ready}.part`, payload.subarray(0, 777))
+    expect(f.run().stderr).toContain('Cache busy')
+    expect(readFileSync(`${f.ready}.part`)).toEqual(payload.subarray(0, 777))
+  } finally {
+    db.close()
+  }
+  expect(JSON.parse(f.run().stdout).resumedAt).toBe(777)
 })

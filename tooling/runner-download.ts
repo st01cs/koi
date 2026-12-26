@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { createReadStream, createWriteStream, lstatSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { pipeline } from 'node:stream/promises'
 import { z } from 'zod'
 
@@ -40,7 +41,22 @@ export async function acquire(source: string, review: string, signature: string,
   const { bytes, sha256 } = manifest.parse(JSON.parse(raw.toString()))
   const dir = lstatSync(cache)
   if (!dir.isDirectory() || dir.uid !== process.getuid?.() || dir.mode & 0o077) throw new Refusal('Unsafe cache')
-  const ready = join(cache, `${sha256}.dmg`)
+  const lock = join(cache, '.download.sqlite')
+  fileSize(lock)
+  const db = new DatabaseSync(lock)
+  try {
+    try {
+      db.exec('PRAGMA trusted_schema=OFF; BEGIN EXCLUSIVE')
+    } catch {
+      throw new Refusal('Cache busy or unavailable')
+    }
+    return await copyPackage(source, join(cache, `${sha256}.dmg`), bytes, sha256)
+  } finally {
+    db.close()
+  }
+}
+
+async function copyPackage(source: string, ready: string, bytes: number, sha256: string) {
   const part = `${ready}.part`
   const existing = fileSize(ready)
   if (existing !== undefined) {
