@@ -32,11 +32,14 @@ test('restart keeps pause and independent service identities; stale retries cann
   store.setPaused(true)
   store.saveConnection(row)
   store.saveConnection(other)
+  store.pauseConnection(row, true)
+  expect(store.connectionPaused(other)).toBe(false)
   expect(() => store.saveConnection({ ...row, workspace: randomUUID() })).toThrow()
   store.close()
   const next = openStore(root)
   expect(next.paused()).toBe(true)
   expect(next.connections()).toEqual([row, other])
+  expect(next.connectionPaused(row)).toBe(true)
   const fresh = newSecretRef()
   next.rotateSecret(row.secretRef, fresh)
   next.removeConnection(row.secretRef)
@@ -82,7 +85,7 @@ test('recovers interrupted upgrade, backs up the old identity and refuses downgr
     `
     import {DatabaseSync} from 'node:sqlite'
     const db=new DatabaseSync(process.argv[1])
-    db.exec('DROP TABLE runs; ALTER TABLE settings DROP COLUMN policy; DROP TRIGGER disconnect; DROP TRIGGER rotate; DROP TABLE revoked; PRAGMA user_version=1; BEGIN IMMEDIATE; DELETE FROM connections; CREATE TABLE revoked(bad INTEGER); PRAGMA user_version=2;')
+    db.exec('DROP TABLE engineAccounts; DROP TABLE pausedConnections; DROP TABLE runs; ALTER TABLE settings DROP COLUMN policy; DROP TRIGGER disconnect; DROP TRIGGER rotate; DROP TABLE revoked; PRAGMA user_version=1; BEGIN IMMEDIATE; DELETE FROM connections; CREATE TABLE revoked(bad INTEGER); PRAGMA user_version=2;')
     process.kill(process.pid,'SIGKILL')`,
     file,
   ])

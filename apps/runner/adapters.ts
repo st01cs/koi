@@ -162,6 +162,7 @@ export function runProcess(
   secrets: (string | undefined)[],
   expected?: 'OK',
   onContent?: (content: unknown) => void,
+  onActivity?: (stream: 'spawn' | 'stdout' | 'stderr' | 'exit', bytes: number) => void,
 ) {
   signal.throwIfAborted()
   return new Promise<string>((resolve, reject) => {
@@ -172,6 +173,11 @@ export function runProcess(
       shell: false,
       stdio: 'pipe',
     })
+    if (onActivity) {
+      child.once('spawn', () => onActivity('spawn', 0))
+      child.stderr.on('data', (chunk) => onActivity('stderr', Buffer.byteLength(chunk)))
+      child.once('close', () => onActivity('exit', 0))
+    }
     // Only classify the live probe. Never forward provider stderr (it may contain credentials).
     let waitingForNetwork = false
     if (expected) {
@@ -203,6 +209,7 @@ export function runProcess(
     child.stdin.end(prompt)
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (s: string) => {
+      onActivity?.('stdout', Buffer.byteLength(s))
       if (output.length + s.length > (onContent ? 1056768 : 16384)) stop()
       else output += s
     })

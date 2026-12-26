@@ -10,6 +10,7 @@ const permission = z.enum([
   'model',
   'read',
   'isolatedWrite',
+  'work',
   'originalWrite',
   'command',
   'network',

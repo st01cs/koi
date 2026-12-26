@@ -52,6 +52,10 @@ const migrations = [
   `ALTER TABLE settings ADD COLUMN policy TEXT;
    CREATE TABLE runs (id TEXT PRIMARY KEY, started INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','unknown','completed','failed','cancelled'))) STRICT;`,
   `ALTER TABLE runs ADD COLUMN backgroundAccount TEXT; CREATE INDEX usage ON runs(backgroundAccount,started);`,
+  `CREATE TABLE pausedConnections(baseUrl TEXT NOT NULL,workspace TEXT NOT NULL,PRIMARY KEY(baseUrl,workspace),FOREIGN KEY(baseUrl,workspace) REFERENCES connections(baseUrl,workspace) ON DELETE CASCADE) STRICT;`,
+  `ALTER TABLE runs ADD COLUMN destination TEXT; ALTER TABLE runs ADD COLUMN delivery BLOB;
+   CREATE UNIQUE INDEX waiting ON runs(destination) WHERE delivery IS NOT NULL;`,
+  `CREATE TABLE engineAccounts(id TEXT PRIMARY KEY, metadata TEXT NOT NULL) STRICT;`,
 ]
 
 function migrate(db: DatabaseSync, file: string) {
@@ -111,6 +115,13 @@ export function openStore(root: string) {
         )
       },
     },
+    usage(account: string) {
+      return Number(
+        db
+          .prepare('SELECT count(*) AS n FROM runs WHERE backgroundAccount=? AND started>=?')
+          .get(account, new Date().setHours(0, 0, 0, 0))?.n,
+      )
+    },
     beginRun(id: string, background?: { account: string; limit: number }) {
       const key = z.uuid().parse(id)
       if (db.prepare('SELECT 1 FROM runs WHERE id=?').get(key)) return false
@@ -127,9 +138,43 @@ export function openStore(root: string) {
       db.prepare("INSERT INTO runs(id,started,state,backgroundAccount) VALUES (?,?,'active',?)").run(key, now, account)
       return true
     },
-    finishRun(id: string, state: 'completed' | 'failed' | 'cancelled') {
-      if (!db.prepare("UPDATE runs SET state=? WHERE id=? AND state='active'").run(state, id).changes)
+    finishRun(
+      id: string,
+      state: 'completed' | 'failed' | 'cancelled',
+      delivery?: { destination: string; body: Uint8Array },
+    ) {
+      if (
+        !db
+          .prepare("UPDATE runs SET state=?, destination=?, delivery=? WHERE id=? AND state='active'")
+          .run(state, delivery?.destination ?? null, delivery?.body ?? null, id).changes
+      )
         throw Error('STALE_RUN')
+    },
+    accounts(): unknown[] {
+      return db
+        .prepare('SELECT metadata FROM engineAccounts')
+        .all()
+        .map((row) => JSON.parse(String(row.metadata)))
+    },
+    addAccount(id: string, metadata: object) {
+      db.prepare('INSERT INTO engineAccounts VALUES(?,?)').run(id, JSON.stringify(metadata))
+    },
+    deleteAccount(id: string) {
+      db.prepare('DELETE FROM engineAccounts WHERE id=?').run(id)
+    },
+    waiting(destination: string) {
+      const row = db
+        .prepare('SELECT id,delivery FROM runs WHERE destination=? AND delivery IS NOT NULL')
+        .get(destination)
+      if (!row) return
+      if (!(row.delivery instanceof Uint8Array)) throw Error('INVALID_DELIVERY')
+      return { id: String(row.id), body: row.delivery }
+    },
+    pendingResults() {
+      return Number(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE delivery IS NOT NULL').get()?.n)
+    },
+    acknowledge(destination: string, id: string) {
+      db.prepare('UPDATE runs SET delivery=NULL,destination=NULL WHERE id=? AND destination=?').run(id, destination)
     },
     recoverRuns() {
       db.exec("UPDATE runs SET state='unknown' WHERE state='active'")
@@ -142,6 +187,16 @@ export function openStore(root: string) {
     },
     setPaused(value: boolean) {
       db.prepare('UPDATE settings SET paused=? WHERE id=1 AND policy IS NULL').run(Number(value))
+    },
+    connectionPaused(c: DesktopConnection) {
+      return !!db.prepare('SELECT 1 FROM pausedConnections WHERE baseUrl=? AND workspace=?').get(c.baseUrl, c.workspace)
+    },
+    pauseConnection(c: DesktopConnection, paused: boolean) {
+      db.prepare(
+        paused
+          ? 'INSERT OR IGNORE INTO pausedConnections VALUES (?,?)'
+          : 'DELETE FROM pausedConnections WHERE baseUrl=? AND workspace=?',
+      ).run(c.baseUrl, c.workspace)
     },
     connections(): DesktopConnection[] {
       return db
