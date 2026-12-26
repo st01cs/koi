@@ -31,7 +31,7 @@ function fixture(t: TestContext) {
   const one = create(1),
     two = create(2)
   const build = (dir: string) => Number(readFileSync(join(dir, 'build'), 'utf8'))
-  const platform = { verify: build, stopped: () => {} }
+  const platform = { verify: build, stopped: () => {}, probeInstalled: (_app: string) => {} }
   const run = (action: string, source: string, versions: string) =>
     runInstaller([action, ...(source ? [source] : []), team, '--confirm', `${action}:${versions}`], home, platform)
   return { home, root, app, one, two, build, platform, run, install: () => run('install', one, '0:1') }
@@ -126,5 +126,18 @@ test('late service check refuses switch and keeps the previous installation', ma
     if (++checks === 2) throw Error('service restarted')
   }
   assert.throws(() => f.run('update', f.two, '1:2'), /restarted/)
+  assert.equal(f.build(f.app), 1)
+})
+
+test('isolated IPC failure after update reverses the exchange', mac, (t) => {
+  const f = fixture(t)
+  f.install()
+  let probed = 0
+  f.platform.probeInstalled = (app) => {
+    probed = f.build(app)
+    throw Error('IPC failed')
+  }
+  assert.throws(() => f.run('update', f.two, '1:2'), /reversed/)
+  assert.equal(probed, 2)
   assert.equal(f.build(f.app), 1)
 })

@@ -150,7 +150,42 @@ if lib.renamex_np(os.fsencode(sys.argv[1]),os.fsencode(sys.argv[2]),int(sys.argv
     swap ? '2' : '4',
   )
 }
-export function runInstaller(args: string[], home = userInfo().homedir, platform = { verify, stopped }) {
+// Never start the replacement against the user's store just to test its IPC.
+export function probeInstalled(app: string) {
+  command(
+    '/usr/bin/python3',
+    '-I',
+    '-S',
+    '-c',
+    `import json, os, subprocess, sys, tempfile, time
+cli = sys.argv[1]
+with tempfile.TemporaryDirectory(dir='/tmp',prefix='koi-probe-') as home:
+    env = dict(PATH='/usr/bin:/bin', HOME=home, KOI_PREVIEW_HOME=home)
+    service = subprocess.Popen([cli,'serve'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            if service.poll() is not None: sys.exit(1)
+            if os.path.exists(os.path.join(home,'control.sock')): break
+            time.sleep(.1)
+        state = json.loads(subprocess.check_output([cli,'doctor','--json'],env=env,timeout=10))
+        if (state['schemaVersion'] != 1 or state['pid'] != service.pid or state['mode'] != 'ready'
+            or state['accepting'] or state['connections'] or state['active'] or not state['diagnostics']): sys.exit(1)
+    finally:
+        if service.poll() is None: service.terminate()
+        try: service.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            service.kill()
+            service.wait()
+            sys.exit(1)
+    if service.returncode != 0: sys.exit(1)`,
+    join(app, 'Contents/Resources', `${product.name}-runner`),
+  )
+}
+export function runInstaller(
+  args: string[],
+  home = userInfo().homedir,
+  platform = { verify, stopped, probeInstalled },
+) {
   const [action, ...rest] = args
   check(action === 'install' || action === 'update' || action === 'rollback' || action === 'uninstall', 'usage')
   const input = action === 'uninstall' ? '' : rest.shift()
@@ -222,6 +257,7 @@ export function runInstaller(args: string[], home = userInfo().homedir, platform
     try {
       if (to) check(platform.verify(app, team) === to, 'installed build mismatch')
       if (from) check(platform.verify(candidate, team) === from, 'backup mismatch')
+      if (to) platform.probeInstalled(app)
     } catch {
       try {
         move(b, a, swap)
