@@ -152,6 +152,7 @@ export function Runtime({ page, zh, call, selected }: Props) {
                     event.preventDefault()
                     const form = event.currentTarget
                     const fields = Object.fromEntries(new FormData(form))
+                    if (!fields.fixedModel) delete fields.fixedModel
                     form.reset()
                     void act({ action: 'addAccount', ...fields })
                   }}
@@ -184,6 +185,13 @@ export function Runtime({ page, zh, call, selected }: Props) {
                       <input name="name" required maxLength={100} />
                     </label>
                     <label>
+                      {t(
+                        '固定模型（选填，保存后仅允许该模型）',
+                        'Pin model (optional, restricts this profile to one model)',
+                      )}
+                      <input name="fixedModel" maxLength={150} placeholder="OpenCode: openai/model" />
+                    </label>
+                    <label>
                       API key
                       <input
                         type="password"
@@ -202,7 +210,7 @@ export function Runtime({ page, zh, call, selected }: Props) {
               )}
               {view.accounts.map((a) => (
                 <div key={a.id}>
-                  <strong>{a.name}</strong> · {a.engine} ·{' '}
+                  <strong>{a.name}</strong> · {a.engine} · {a.fixedModel ?? t('跟随本机', 'Local default')} ·{' '}
                   {view.links.find((l) => l.id === a.connection)?.alias ?? t('已断开', 'Disconnected')}{' '}
                   <button
                     type="button"
@@ -251,7 +259,8 @@ export function Runtime({ page, zh, call, selected }: Props) {
                     {a && (
                       <>
                         <p>
-                          {a.alias} · {a.bot} · {a.engine} · {a.model} · {t('账号', 'Account')} {a.account}
+                          {a.alias} · {a.bot} · {a.engine} · {a.model}
+                          {a.selectedModel !== a.model && ` → ${a.selectedModel}`} · {t('账号', 'Account')} {a.account}
                         </p>
                         {a.repository && (
                           <p>

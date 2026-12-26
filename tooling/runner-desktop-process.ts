@@ -36,13 +36,15 @@ try {
     const token = randomUUID()
     const spec = engines[name]
     delete process.env[spec.endpoint]
-    await accounts.handle({ action: 'addAccount', engine: name, connection: linkId(c), name, token })
+    const fixedModel = name === 'opencode' ? 'openai/synthetic' : 'synthetic'
+    await accounts.handle({ action: 'addAccount', engine: name, connection: linkId(c), name, token, fixedModel })
     writeFileSync(
       join(root, name),
       `#!/bin/sh
 set -eu
 [ "$${spec.key}" = "${token}" ]
 [ -z "\${KOI_PRIVATE_CANARY:-}" ]
+case " $* " in *" --model ${fixedModel} "*) ;; *) exit 5 ;; esac
 cat >/dev/null
 printf 'sensitive stderr' >&2
 printf '{"summary":"synthetic-only"}'
@@ -68,6 +70,16 @@ printf '{"summary":"synthetic-only"}'
       mode: 'scratch' as const,
       model: 'local',
     }
+    await assert.rejects(
+      answer(
+        tool,
+        { ...task, model: 'other' },
+        AbortSignal.timeout(8000),
+        () => true,
+        () => {},
+      ),
+      /MODEL_DENIED/,
+    )
     const result = await answer(
       tool,
       task,
@@ -82,7 +94,11 @@ printf '{"summary":"synthetic-only"}'
         events.includes('stderr:16') &&
         events.some((e) => e.startsWith('stdout:')),
     )
-    console.log(name, 'synthetic process, pinned path, isolated account, activity:', events.join(' '))
+    console.log(
+      name,
+      'synthetic process, pinned path and model, rejected override, isolated account, activity:',
+      events.join(' '),
+    )
   }
 } finally {
   store.close()

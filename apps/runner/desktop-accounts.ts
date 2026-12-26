@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { engine } from '../../packages/operations/onboarding.ts'
+import { engine, modelName } from '../../packages/operations/onboarding.ts'
 import { keychain } from './desktop-pair.ts'
 import { identity } from './desktop-runtime-tools.ts'
 import type { DesktopConnection, DesktopStore } from './desktop-store.ts'
 import { localSource } from './discovery.ts'
 
+const fixedModel = modelName
+  .refine((m) => !['auto', 'local'].includes(m) && !m.includes('..') && !m.includes('://'))
+  .optional()
 const token = z.string().regex(/^[!-~]{12,2048}$/)
 export const accountAction = z.discriminatedUnion('action', [
   z.strictObject({
@@ -13,6 +16,7 @@ export const accountAction = z.discriminatedUnion('action', [
     engine,
     name: localSource.shape.name,
     token,
+    fixedModel,
     connection: z.uuid(),
   }),
   z.strictObject({ action: z.literal('deleteAccount'), id: z.uuid() }),
@@ -23,6 +27,7 @@ export const accountSchema = z.strictObject({
   engine,
   connection: z.uuid(),
   accountId: z.uuid(),
+  fixedModel,
 })
 export type Account = z.infer<typeof accountSchema>
 export const linkId = (c: DesktopConnection) =>
@@ -59,12 +64,20 @@ export function createAccounts(store: DesktopStore, verify: (reason: string) => 
           store.deleteAccount(a.id)
           return
         }
+        if (
+          cmd.fixedModel &&
+          (cmd.fixedModel.includes(cmd.token) ||
+            (cmd.engine === 'opencode' && !/^openai\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(cmd.fixedModel)))
+        )
+          throw Error('DENIED')
         if (cmd.name.includes(cmd.token)) throw Error('DENIED')
         const link = links().find((l) => l.id === cmd.connection)
         if (
           !link ||
           list().length >= 32 ||
-          !(await verify(`approve:Save API key / 保存本机密钥 · ${cmd.engine} · ${link.baseUrl} · ${link.workspace}`))
+          !(await verify(
+            `approve:Save API key / 保存本机密钥 · ${cmd.engine} · ${cmd.fixedModel ?? 'local'} · ${link.baseUrl} · ${link.workspace}`,
+          ))
         )
           throw Error('DENIED')
         const a = accountSchema.parse({
@@ -73,6 +86,7 @@ export function createAccounts(store: DesktopStore, verify: (reason: string) => 
           engine: cmd.engine,
           connection: cmd.connection,
           accountId: identity('account', cmd.token),
+          ...(cmd.fixedModel && { fixedModel: cmd.fixedModel }),
         })
         await vault('add', address(a), { token: cmd.token })
         try {

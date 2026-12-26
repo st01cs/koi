@@ -26,7 +26,10 @@ function describe(pin: ToolPin, account?: Account, accounts?: Accounts) {
     engine: name,
     auth: 'apiKey',
     status: process.env[spec.endpoint] ? 'unsupported' : account || key ? 'ready' : 'login',
-    fingerprint: identity('desktop-chat-v1', pin.fingerprint, keyEnv, accountId),
+    ...(account?.fixedModel && { model: account.fixedModel }),
+    fingerprint: account?.fixedModel
+      ? identity('desktop-fixed-v1', pin.fingerprint, keyEnv, accountId, account.fixedModel)
+      : identity('desktop-chat-v1', pin.fingerprint, keyEnv, accountId),
   }
   return { pin, profile, accountId, keyEnv: account ? 'Keychain' : keyEnv, account, accounts }
 }
@@ -40,6 +43,11 @@ export async function discover(accounts?: Accounts, locations?: readonly string[
       ...saved.filter((a) => a.engine === pin.name).map((a) => describe(pin, a, accounts)),
     ])
     .slice(0, 100)
+}
+export function selectedModel(tool: Installation, requested: string) {
+  const fixed = tool.account?.fixedModel
+  if (fixed && requested !== 'local' && requested !== fixed) return null
+  return fixed ?? requested
 }
 export async function validate(tool: Installation) {
   const binary = await revalidateTool(tool.pin)
@@ -60,7 +68,9 @@ export async function answer(
   trackGroup?: (pid: number) => void,
 ) {
   const name = tool.profile.engine
-  const model = task.model === 'local' ? [] : ['--model', task.model]
+  const selected = selectedModel(tool, task.model)
+  if (!selected) throw Error('MODEL_DENIED')
+  const model = selected === 'local' ? [] : ['--model', selected]
   const args = {
     codex: [
       'exec',
@@ -88,8 +98,7 @@ export async function answer(
     gemini: ['--prompt', 'Respond to the task on stdin.', '--output-format', 'text', ...model],
     opencode: ['run', ...model],
   }[name]
-  if (name === 'opencode' && task.model.includes('/') && !task.model.startsWith('openai/'))
-    throw Error('PROVIDER_CHANGED')
+  if (name === 'opencode' && selected.includes('/') && !selected.startsWith('openai/')) throw Error('PROVIDER_CHANGED')
   signal.throwIfAborted()
   const release = await acquire(tool.accountId)
   try {

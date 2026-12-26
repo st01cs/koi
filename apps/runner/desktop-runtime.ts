@@ -9,7 +9,7 @@ import { type Accounts, accountAction, linkId } from './desktop-accounts.ts'
 import type { desktopCore } from './desktop-core.ts'
 import { deliveryKey, openDelivery, sealDelivery } from './desktop-delivery.ts'
 import type { Repositories, Share } from './desktop-repositories.ts'
-import { answer, discover, type Installation, identity, validate } from './desktop-runtime-tools.ts'
+import { answer, discover, type Installation, identity, selectedModel, validate } from './desktop-runtime-tools.ts'
 import type { DesktopConnection, DesktopStore } from './desktop-store.ts'
 import { publication } from './desktop-workspace-home.ts'
 import { isolationAvailable } from './engine-sandbox.ts'
@@ -139,7 +139,7 @@ export function createRuntime({
       ({ profile: p }) =>
         p.key === a.profile && p.engine === a.engine && p.fingerprint === a.fingerprint && p.status === 'ready',
     )
-    if (!tool) return
+    if (!tool || !selectedModel(tool, a.model)) return
     const share = a.mode === 'worktree' ? repositories?.list(c).find((s) => s.alias === a.repository) : undefined
     if (a.mode === 'worktree' && !share) return
     const scope: LocalScope = {
@@ -584,7 +584,7 @@ export function createRuntime({
     const agents = [...devices.values()]
       .filter((d) => connected(d.connection))
       .flatMap((d) =>
-        d.targets.map(({ assignment: a, approval, scope, share }) => ({
+        d.targets.map(({ assignment: a, approval, scope, share, tool }) => ({
           id: approval,
           alias: d.connection.alias,
           state: d.state,
@@ -592,6 +592,7 @@ export function createRuntime({
           name: a.name ?? a.agentId,
           bot: a.botName ?? a.botId,
           model: a.model,
+          selectedModel: selectedModel(tool, a.model),
           engine: a.engine,
           profile: a.profile,
           account: scope.accountId,

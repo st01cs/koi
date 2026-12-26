@@ -52,6 +52,7 @@ const components = [
   'MacOS/runner',
   'MacOS/node',
   'MacOS/peer',
+  'MacOS/guard',
   'MacOS/keychain',
   'MacOS/recover',
   'Resources/service.mjs',
