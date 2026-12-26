@@ -107,6 +107,7 @@ export const report = z.strictObject({
   repositories: z.array(repositoryAlias).max(100).optional(),
   runnerVersion: name.optional(),
   supportsRework: z.boolean().optional(),
+  supportsExactRestore: z.boolean().optional(),
   tools: list,
   modes: z.array(mode).max(3),
   approved: z.array(id).max(10000),

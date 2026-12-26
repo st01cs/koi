@@ -23,6 +23,7 @@ export const reworkContext = z.strictObject({
   submissionId: id,
   reviewId: id,
   version,
+  source: z.strictObject({ runId: id, digest: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
   comment: feedbackText(16000),
   summary: feedbackText(16000),
   artifacts: feedbackRefs,

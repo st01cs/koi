@@ -6,6 +6,7 @@ import type { Context } from '../../../core.ts'
 import { tenant } from '../../../session.ts'
 import { lease, register } from '../../dispatch/index.ts'
 import { fixture, scenario } from '../../routing/automatic.fixture.ts'
+import { device } from '../../routing/index.ts'
 import { tick } from '../index.ts'
 import { assignmentStatus, savePolicy } from './policy.ts'
 
@@ -17,8 +18,8 @@ async function setup() {
       projectId = seed.projectId
     const serviceId = randomUUID(),
       adminId = randomUUID()
-    const { bindingId, credential } = await place(1)
-    const runner = (await db.query('select id from routing_devices')).rows[0].id
+    const route = await place(1)
+    const { bindingId, credential, runnerId: runner } = route
     await db.query(
       `insert into members(actor_id,name,type,role) values($1,'Service','bot','member'),($2,'Owner','human','admin')`,
       [serviceId, adminId],
@@ -52,7 +53,7 @@ async function setup() {
       actor.body = { manual: true, acceptPending: issue.assignment === 'pending', bindingId, version: issue.version }
       return handlers.get(verb)!(actor)
     }
-    return { db, close, botId, admin, assign, policy, step, status, pickup, dispatch, credential, space }
+    return { db, close, botId, admin, assign, policy, step, status, pickup, dispatch, credential, space, route, place }
   } catch (error) {
     await close()
     throw error
@@ -214,10 +215,10 @@ async function delivery() {
     actor.body = { credential, ...body }
     return actions.get(`POST /runs/:id/${action}`)!(actor)
   }
-  async function changes(summary = 'Draft', comment = 'Add a test') {
+  async function changes(summary = 'Draft', comment = 'Add a test', artifacts = ['patch']) {
     const submission = (await post(job!.run.id, 'submit', {
       summary,
-      artifacts: ['patch'],
+      artifacts,
       evidence: ['test log'],
       limitations: 'Local only',
     })) as RecordItem
@@ -227,8 +228,137 @@ async function delivery() {
     const review = (await actions.get('POST /submissions/:id/review')!(reviewer)) as RecordItem
     return { submissionId: submission.id, reviewId: review.id }
   }
-  return { ...task, id, changes, finish: (runId = job!.run.id) => post(runId, 'finish') }
+  return { ...task, id, runId: job!.run.id, changes, finish: (runId = job!.run.id) => post(runId, 'finish') }
 }
+
+const digest = 'a'.repeat(64)
+const diff = `diff:${'b'.repeat(64)}`
+const codeArtifacts = [diff, `protected:${digest}`]
+
+async function returnedDelivery() {
+  const task = await delivery()
+  const { db, space, route, changes, finish } = task
+  const { runnerId, credential, agentId, bindingId } = route
+  const ids = await changes('Code', 'Keep the previous change', codeArtifacts)
+  await finish()
+  async function report(capabilities: { supportsRework?: boolean; supportsExactRestore?: boolean }) {
+    await device(db, space, runnerId, 'report', {
+      credential,
+      accepting: true,
+      isolated: true,
+      engines: ['codex'],
+      modes: ['scratch'],
+      profiles: [{ key: 'local', fingerprint: 'v1', status: 'ready', name: 'Test', engine: 'codex', auth: 'local' }],
+      approved: [bindingId],
+      approvedAgents: [agentId],
+      backgroundAgents: [agentId],
+      tools: [],
+      slots: 1,
+      os: 'darwin',
+      arch: 'arm64',
+      ...capabilities,
+    })
+  }
+  return { ...task, ids, report }
+}
+
+scenario('AC-SD-05 protected rework waits for explicit exact restore and pins the reviewed run', async () => {
+  const { id, db, botId, space, runId, ids, step, status, pickup, report, dispatch, place } = await returnedDelivery()
+  await report({ supportsExactRestore: true })
+  await step()
+  expect((await status(id)).reason).toBe('REWORK_UNSUPPORTED')
+  await report({ supportsRework: true })
+  await step()
+  expect((await status(id)).reason).toBe('EXACT_RESTORE_UNSUPPORTED')
+  await expect(dispatch(id, 'POST')).rejects.toMatchObject({ code: 'EXACT_RESTORE_UNSUPPORTED' })
+  expect(await pickup()).toBeNull()
+  await report({ supportsRework: true, supportsExactRestore: false })
+  await step()
+  expect((await status(id)).reason).toBe('EXACT_RESTORE_UNSUPPORTED')
+  // A higher-priority Runner can restore its own copies but has no grant to this one.
+  await tenant(db, { id: botId, name: '' }, space)
+  const other = await place(10)
+  await db.query(`update routing_devices set report=report||'{"supportsExactRestore":true}' where id=$1`, [
+    other.runnerId,
+  ])
+  await report({ supportsRework: true, supportsExactRestore: true })
+  await step()
+  expect((await status(id)).status).toBe('queued')
+  expect((await pickup())?.rework).toMatchObject({
+    ...ids,
+    version: 1,
+    artifacts: codeArtifacts,
+    source: { runId, digest },
+  })
+  expect(await pickup()).toBeNull()
+})
+
+scenario('AC-SD-06 a capability downgrade skips protected jobs without starving ordinary work', async () => {
+  const { id, dispatch, report, pickup, assign, finish } = await returnedDelivery()
+  await report({ supportsRework: true, supportsExactRestore: true })
+  await dispatch(id, 'POST')
+  await report({ supportsRework: true })
+  expect(await pickup()).toBeNull()
+  await report({})
+  const next = await assign()
+  await dispatch(next.id, 'POST')
+  const ordinary = await pickup()
+  expect(ordinary?.issue.id).toBe(next.id)
+  await finish(ordinary!.run.id)
+  expect(await pickup()).toBeNull()
+  await report({ supportsRework: true, supportsExactRestore: true })
+  expect((await pickup())?.rework?.source).toMatchObject({ digest })
+  expect(await pickup()).toBeNull()
+})
+
+scenario.each([
+  ['removed protected reference', []],
+  ['substituted patch digest', [`protected:${'b'.repeat(64)}`]],
+  ['missing digest', ['protected:']],
+  ['malformed digest', ['protected:abc']],
+  ['two sources', [`protected:${digest}`, `protected:${'b'.repeat(64)}`]],
+  ['duplicate source', [`protected:${digest}`, `protected:${digest}`]],
+] as const)('AC-SD-06 blocks protected rework with %s', async (_, artifacts) => {
+  const { id, db, ids, step, status, dispatch, report, pickup } = await returnedDelivery()
+  await report({ supportsRework: true, supportsExactRestore: true })
+  await step()
+  expect((await status(id)).status).toBe('queued')
+  // Simulate damage after review, including the case where the evidence digest is still valid.
+  await db.query(`update records set data=jsonb_set(data,'{artifacts}',$2) where id=$1`, [
+    ids.submissionId,
+    JSON.stringify([diff, ...artifacts]),
+  ])
+  expect(await pickup()).toBeNull()
+  await step()
+  expect((await status(id)).reason).toBe('REWORK_SOURCE_INVALID')
+  await expect(dispatch(id, 'POST')).rejects.toMatchObject({ code: 'REWORK_SOURCE_INVALID' })
+  expect(await pickup()).toBeNull()
+})
+
+scenario('AC-SD-05 feedback with a diff alone stays compatible with context-only devices', async () => {
+  const { id, step, changes, finish, pickup, status } = await delivery()
+  const legacy = [diff, 'workspace:previous', 'runner:previous']
+  await changes('Draft', 'Add a test', legacy)
+  await finish()
+  await step()
+  expect((await status(id)).status).toBe('queued')
+  const job = await pickup()
+  expect(job?.rework?.artifacts).toEqual(legacy)
+  expect(job?.rework).not.toHaveProperty('source')
+})
+
+scenario('AC-SD-06 a replaced grant cannot claim the original local source', async () => {
+  const { id, db, step, status, dispatch, report, pickup, route } = await returnedDelivery()
+  await report({ supportsRework: true, supportsExactRestore: true })
+  await step()
+  expect((await status(id)).status).toBe('queued')
+  await db.query('update routing_bindings set generation=generation+1 where id=$1', [route.bindingId])
+  expect(await pickup()).toBeNull()
+  await step()
+  expect((await status(id)).reason).toBe('REWORK_SOURCE_UNAVAILABLE')
+  await expect(dispatch(id, 'POST')).rejects.toMatchObject({ code: 'REWORK_SOURCE_UNAVAILABLE' })
+  expect(await pickup()).toBeNull()
+})
 
 scenario(
   'changes wait for the old run, then dispatch once with accepted ownership and versioned feedback',

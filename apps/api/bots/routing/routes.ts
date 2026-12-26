@@ -3,6 +3,7 @@ import type { Bot, Issue, Run } from '../../../../packages/contracts/index.ts'
 import { type agent, type connection, preference, type report } from '../../../../packages/operations/routing.ts'
 import { type Context, fail, project } from '../../core.ts'
 import { bot } from '../access.ts'
+import { reworkBlock } from '../activity/rework/index.ts'
 import { digest } from './devices.ts'
 import { bindingAllowed, repositoryAllowed } from './scope.ts'
 
@@ -28,6 +29,7 @@ type Candidate = Placement & {
   bindingId: string | null
   runnerId: string | null
   repositoryAllowed: boolean
+  reworkBlock: string | null
   bindingActive: boolean
   bindingGeneration: number
   matches: boolean
@@ -45,6 +47,7 @@ async function candidates(
   botId: string,
   projectId: string | undefined,
   target: Selection | { bindingId: string; version: number | undefined },
+  reworkIssueId?: string,
 ) {
   const { bindingId, version } = typeof target === 'string' ? {} : target
   return (
@@ -53,6 +56,7 @@ async function candidates(
     select distinct on (agent_id) * from agent_config_revisions where bot_id=$1 and ($4::int is null or version=$4)
       order by agent_id,version desc
   ) select a.agent_id as "agentId",a.version,a.config,${placementFields},
+    (select ${reworkBlock} from issues i where i.id=$6 and i.assignee_id=a.bot_id) as "reworkBlock",
     case when $5::boolean then member.capabilities end as "botCapabilities",
     $5::boolean and exists(select from delivery_stops where stopped and (scope,target_id) in
       (('workspace',tenant()),('project',$2::uuid),('bot',a.bot_id),('agent',a.agent_id),('binding',b.id),('device',p.runner_id))) as stopped,
@@ -77,7 +81,7 @@ async function candidates(
     cross join lateral profile_load(p.runner_id,p.fingerprint) usage
     cross join lateral routing_load(a.bot_id,a.agent_id,b.runner_id,b.id,a.connection_id) u
     where ($3::uuid is null or b.id=$3) and (not $5 or not p.manual)`,
-      [botId, projectId, bindingId, version, target === 'automatic' || target === 'rework'],
+      [botId, projectId, bindingId, version, target === 'automatic' || target === 'rework', reworkIssueId],
     )
   ).rows
 }
@@ -154,13 +158,19 @@ function rank(r: Candidate, choice: Choice, active: boolean, issue?: Issue) {
   }
 }
 async function ranked(c: Context, b: Bot, choice: Choice, issue: Issue | undefined, selection: Selection) {
-  const rows = await candidates(c, b.id, issue?.projectId ?? choice.projectId, selection)
+  const rows = await candidates(
+    c,
+    b.id,
+    issue?.projectId ?? choice.projectId,
+    selection,
+    selection === 'rework' ? issue?.id : undefined,
+  )
   const items = rows
     .map((r) => {
       const item = rank(r, choice, b.state === 'active', issue)
       if (selection === 'preview' || item.reason) return item
-      const missingContext = selection === 'rework' && !r.report?.supportsRework
-      return { ...item, reason: backgroundBlock(r) ?? (missingContext ? 'REWORK_UNSUPPORTED' : null) }
+      const missingContext = selection === 'rework' && r.report?.supportsRework !== true
+      return { ...item, reason: backgroundBlock(r) ?? r.reworkBlock ?? (missingContext ? 'REWORK_UNSUPPORTED' : null) }
     })
     .sort(
       (a, b) =>
@@ -215,7 +225,13 @@ async function authorized(c: Context, issue: Issue, agentId: string, bindingId: 
     ).rowCount
   )
     fail(403, 'DEVICE_DENIED')
-  const [route] = await candidates(c, c.actor.id, issue.projectId, { bindingId, version })
+  const [route] = await candidates(
+    c,
+    c.actor.id,
+    issue.projectId,
+    { bindingId, version },
+    version === undefined ? issue.id : undefined,
+  )
   if (!route) fail(403, 'BINDING_UNAVAILABLE')
   const reason = exclude(route, issue, version !== undefined)
   if (reason) fail(409, reason)
@@ -228,6 +244,8 @@ export async function reserve(c: Context, issue: Issue): Promise<Record<string, 
     fail(409, 'NO_CONFIGURATION')
   const { agentId, bindingId } = z.object({ agentId: z.uuid(), bindingId: z.uuid() }).parse(c.body)
   const r = await authorized(c, issue, agentId, bindingId)
+  // authorized holds the device lock. A heartbeat may have removed support since queue selection.
+  if (r.reworkBlock) fail(409, r.reworkBlock)
   const background = c.automaticDispatch || (!c.manualDispatch && !r.manual)
   if (background) {
     const reason = backgroundBlock(r)
