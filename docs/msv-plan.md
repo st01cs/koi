@@ -2,6 +2,8 @@
 
 Studio 的 T01 记录来自 `643580c`。T02–T06 以本地 Runner Desktop 与 master 的共同提交 `194e358` 重新评估。本轮已复验 T01 隔离启动，完成 T02 平台侧仓库撤权与停止状态回读。[T02 实测记录](verification/self-development-t02.md)显示同机网络仍可达，暂不放行。参见[自举标准](self-development.md)、[差距与源码依据](self-development-gaps.md)和[能力契约与验收](self-development-runner.md)。
 
+[两版代码返工演练](verification/self-development-loop.md)补充 T02–T06 的平台与本机证据。T07 仅跑合成案例，不替代真实自举。
+
 | 任务 | 前置条件 | Runner 交接内容 | Studio 放行条件 |
 |---|---|---|---|
 | T01 隔离启动 | 完整项目 | 专用设备状态目录与合成数据隔离 | 本轮候选已从隔离实例启动并清理。联合验收仍需核对实例、专用库、凭证与独立恢复路径 |
