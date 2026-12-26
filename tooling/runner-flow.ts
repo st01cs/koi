@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, type Page } from 'playwright'
 import { connect } from '../apps/mcp/client.ts'
@@ -155,7 +155,16 @@ async function verify() {
         `${desktop}/codex`,
         `#!/bin/sh
 set -eu
-cat >/dev/null
+if grep -q 'Synthetic active writer'; then
+  echo "$$" > writer.pid
+  i=0
+  while [ "$i" -lt 150 ]; do
+    i=$((i+1))
+    printf x >> ticks
+    sleep 0.1
+  done
+  exit 1
+fi
 if [ -f note.txt ]; then
   [ "$(cat note.txt)" = 'base' ]
   printf 'isolated change' >note.txt
@@ -290,17 +299,20 @@ printf '{"summary":"Synthetic desktop review"}'
           })
         await dispatchQueued()
         await shares.handle({ action: 'unshare', generation: share.generation })
-        await shares.handle({
-          action: 'share',
-          connection: share.connection,
-          id: share.id,
-          base: share.base,
-          digest: share.digest,
-        })
-        const changed = await refresh()
-        const request = changed.requests[0]!
-        assert(request && request.id !== row.id)
-        await runtime.handle({ action: 'approve', id: request.id, minutes: 5, permissions: request.permissions })
+        const reapprove = async () => {
+          await shares.handle({
+            action: 'share',
+            connection: share.connection,
+            id: share.id,
+            base: share.base,
+            digest: share.digest,
+          })
+          const changed = await refresh()
+          const request = changed.requests[0]!
+          assert(request && request.id !== row.id)
+          await runtime.handle({ action: 'approve', id: request.id, minutes: 5, permissions: request.permissions })
+        }
+        await reapprove()
         await refresh()
         await refresh()
         assert.equal((await admin.get<Issue>(`/issues/${queued.id}`)).assignment, 'pending')
@@ -330,6 +342,83 @@ printf '{"summary":"Synthetic desktop review"}'
         assert.equal((await admin.get<Issue>(`/issues/${blocked.id}`)).assignment, 'pending')
         assert.equal(store.history().length, 2)
         console.log('AC-SD-01 Desktop unshare: dispatch refused, assignment pending, no additional execution')
+
+        for (const stop of ['unshare', 'emergency'] as const) {
+          phase = 'desktop active writer ' + stop
+          await reapprove()
+          await refresh()
+          const activeIssue = await admin.post<Issue>('/issues', {
+            projectId: project.id,
+            title: 'Synthetic active writer ' + stop,
+            assigneeId: bot.id,
+          })
+          await admin.post(`/issues/${activeIssue.id}/dispatch`, {
+            bindingId,
+            manual: true,
+            acceptPending: true,
+            version: activeIssue.version,
+          })
+
+          let { running } = await refresh()
+          for (let i = 0; i < 50 && !running?.activity.some((a) => a.stream === 'spawn'); i++) {
+            await delay(100)
+            running = (await runtime.handle({ action: 'status' })).running
+          }
+          assert(running)
+          assert(running.activity.some((a) => a.stream === 'spawn'))
+          const runId = running.id
+          // Listing during checkout preparation competes for the workspace lock. Wait for spawn first.
+          const writer = (await local({ action: 'list' })).items.find((w) => w.name === runId)
+          assert(writer && writer.cwd !== item.cwd)
+          const ticks = writer.cwd + '/ticks'
+          for (let i = 0; i < 50 && !existsSync(ticks); i++) await delay(100)
+          const group = Number(readFileSync(writer.cwd + '/writer.pid', 'utf8'))
+          assert(Number.isSafeInteger(group) && group > 1)
+          const writes = () => readFileSync(ticks, 'utf8').length
+          assert(writes() > 0)
+          if (stop === 'emergency') {
+            core.policy.pause()
+            runtime.reconcile()
+            assert.equal(core.policy.inspect().mode, 'paused')
+          }
+          const before = writes()
+          for (let i = 0; i < 20 && writes() === before; i++) await delay(100)
+          assert(writes() > before)
+          process.kill(-group, 0)
+          if (stop === 'emergency') core.emergencyStop()
+          else {
+            const [currentShare] = shares.list(store.connections()[0]!)
+            assert(currentShare)
+            await shares.handle({ action: 'unshare', generation: currentShare.generation })
+            runtime.reconcile()
+          }
+          for (let i = 0; i < 50 && core.activeCount; i++) await delay(100)
+          assert.equal(core.activeCount, 0)
+          assert.equal(store.history().find((r) => r.id === runId)?.state, 'cancelled')
+          assert.throws(() => process.kill(-group, 0), { code: 'ESRCH' })
+          const stopped = writes()
+          await delay(500)
+          assert.equal(writes(), stopped)
+          const stoppedRuns = await admin.get<{ items: Run[] }>(`/runs?issueId=${activeIssue.id}`)
+          assert.deepEqual(
+            stoppedRuns.items.map((r) => [r.id, r.status]),
+            [[runId, 'canceled']],
+          )
+          const saved = await admin.get<Run>(`/runs/${runId}`)
+          assert.equal(saved.data?.deviceStop, 'unconfirmed')
+          assert.equal(
+            (await admin.get<{ total: number }>(`/records?kind=submission&issueId=${activeIssue.id}`)).total,
+            0,
+          )
+          assert.equal(await git(repo, 'status', '--porcelain'), original)
+          assert.equal(await git(repo, 'show', ':note.txt'), 'staged')
+          assert.equal(readFileSync(sourceFile, 'utf8'), 'working\n')
+          console.log(
+            `AC-SD-02 Desktop ${stop}: group absent, ticks stable, canceled, device stop unconfirmed, zero submissions`,
+          )
+          if (stop === 'unshare') await refresh()
+        }
+        assert.equal(core.policy.inspect().mode, 'stopped')
         await accounts.handle({ action: 'deleteAccount', id: accounts.list()[0]!.id })
         console.log('Desktop isolated synthetic work: one lease, one run, one submission, In Review')
       }
