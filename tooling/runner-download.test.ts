@@ -1,0 +1,66 @@
+import { spawnSync } from 'node:child_process'
+import { generateKeyPairSync, hash, sign } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, test } from 'vitest'
+
+const payload = Buffer.alloc(200001, 42)
+const sha256 = hash('sha256', payload, 'hex')
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'runner-download-'))
+  const cache = join(dir, 'cache')
+  mkdirSync(cache, { mode: 0o700 })
+  const source = join(dir, 'source')
+  const manifest = join(dir, 'manifest')
+  const key = join(dir, 'key')
+  const signature = join(dir, 'signature')
+  const pair = generateKeyPairSync('ed25519')
+  const raw = JSON.stringify({ kind: 'runner-offline-update-v1', bytes: payload.length, sha256 })
+  writeFileSync(key, pair.publicKey.export({ format: 'pem', type: 'spki' }))
+  writeFileSync(manifest, raw)
+  writeFileSync(signature, sign(null, Buffer.from(raw), pair.privateKey))
+  writeFileSync(source, payload)
+  const run = () =>
+    spawnSync(process.execPath, ['tooling/runner-download.ts', source, manifest, signature, key, cache], {
+      encoding: 'utf8',
+    })
+  return { dir, cache, source, manifest, key, run, ready: join(cache, `${sha256}.dmg`) }
+}
+let f: ReturnType<typeof fixture>
+afterEach(() => rmSync(f.dir, { recursive: true, force: true }))
+
+test('I11 resumes across processes, verifies again on cache hit and rejects subsequent damage', () => {
+  f = fixture()
+  writeFileSync(f.source, payload.subarray(0, 77777))
+  expect(f.run().status).toBe(1)
+  expect(readFileSync(`${f.ready}.part`)).toEqual(payload.subarray(0, 77777))
+  expect(readdirSync(f.cache)).toEqual([`${sha256}.dmg.part`])
+  writeFileSync(f.source, payload)
+  expect(JSON.parse(f.run().stdout)).toEqual({ ready: f.ready, resumedAt: 77777 })
+  expect(readFileSync(f.ready).equals(payload)).toBe(true)
+  rmSync(f.source)
+  expect(f.run().status).toBe(0)
+  writeFileSync(f.ready, Buffer.alloc(payload.length))
+  expect(f.run().status).toBe(1)
+})
+
+test('I12 discards damaged partial data and retries from scratch', () => {
+  f = fixture()
+  writeFileSync(`${f.ready}.part`, 'bad')
+  expect(f.run().status).toBe(1)
+  expect(readdirSync(f.cache)).toEqual([])
+  expect(JSON.parse(f.run().stdout).resumedAt).toBe(0)
+})
+
+test.each(['publisher', 'manifest', 'oversize', 'digest', 'link'])('I12 rejects %s without publishing', (reason) => {
+  f = fixture()
+  if (reason === 'publisher')
+    writeFileSync(f.key, generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' }))
+  if (reason === 'manifest') writeFileSync(f.manifest, `${readFileSync(f.manifest)} `)
+  if (reason === 'oversize') writeFileSync(f.source, Buffer.alloc(payload.length + 1))
+  if (reason === 'digest') writeFileSync(f.source, Buffer.alloc(payload.length))
+  if (reason === 'link') symlinkSync(f.source, `${f.ready}.part`)
+  expect(f.run().status).toBe(1)
+  expect(readdirSync(f.cache)).toEqual(reason === 'link' ? [`${sha256}.dmg.part`] : [])
+})
