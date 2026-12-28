@@ -8,6 +8,8 @@
 
 ## Runner 桌面集成
 
+2026-12-28，D3 / Q13 / AC-DESK-01 图标调整。开发包 `preview-hpl34tws` 取消鱼鳞，鱼身纵向缩放 1.30 倍，保持 29 × 18 点画布，不缩放眼睛和尾鳍。与前版的 8 倍模板比较，中央鳞片区域透明像素从 588 降至 0；8 帧首尾一致，仅第 0–57 列变化。原生暂停探针和 `verify-koi-runner` 的 doctor、intake、offline 通过，见 `.audit/plump/` 下 `final.log`、`measure.log`、`verify.log`。
+
 2026-12-28，D3 / Q13 / AC-DESK-01 更新。按用户要求，菜单栏仅保留 29 × 18 点的鲤鱼，不再附加状态字符；风险提示保留在悬停文案、面板和通知。开发包 `preview-ero7fzzy` 的原生暂停探针逐帧检查按钮标题为空。8 帧首尾一致，232 × 144 模板仅第 0–56 列有变化，四片镂空鳞纹静止。证据 `.audit/scales/final.log`、`.audit/scales/koi.gif`。`verify-koi-runner` 的 `run-bj02tjy2`、`run-5lq0oxy2`、`run-nkkhvnuh` 均 PASS CLEAN。未逐一人工检查所有状态的悬停文案。
 
 2026-12-28，D3、D12（AC-DESK-01、02、37、45 子项）。[复验步骤](../../.agents/skills/verify-koi-runner/features/navigation.md)。Apple Silicon 开发包 `preview-qrmqbhgo`，`.audit/fish/final.log` 记录 GUI 暂停触发一次摆尾。原生状态栏模板 8 帧首尾一致，放大至 176 × 144 后仅第 0–56 列透明度变化。静音、同状态去重和短任务由 Rust 测试覆盖；未改系统减少动态效果设置。`verify-koi-runner` 的 `run-lyr6qh4w`、`run-qwqniemo`、`run-pp1bm4ig` 分别通过就绪、急停重启和离线诊断。`ui-Hluc2cvm` 为 Chromium 中英文 13 入口和临时服务检查；`.audit/fish/compare.log` 对照 Web 和桌面 CSS，在相同布局下明暗主题主按钮、普通按钮截图分别相同，不代表整窗像素相同或 VoiceOver 通过。

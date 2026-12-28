@@ -177,7 +177,12 @@ static NSImage *koiImage(CGFloat angle) {
         CGContextAddCurveToPoint(c, -3, -5, -2, -1, 1, 0);
         CGContextFillPath(c);
         CGContextRestoreGState(c);
-        CGContextMoveToPoint(c, 5.5, 8);
+        // Thicken the body about its midline without stretching the tail or eye.
+        CGContextSaveGState(c);
+        CGContextTranslateCTM(c, 0, 10);
+        CGContextScaleCTM(c, 1, 1.3);
+        CGContextTranslateCTM(c, 0, -10);
+        CGContextMoveToPoint(c, 5.5, 8.46);
         CGContextAddCurveToPoint(c, 9, 9, 11, 12, 14, 13);
         CGContextAddQuadCurveToPoint(c, 15, 15, 17, 16);
         CGContextAddLineToPoint(c, 20, 14);
@@ -187,22 +192,11 @@ static NSImage *koiImage(CGFloat angle) {
         CGContextAddQuadCurveToPoint(c, 19.5, 9, 21, 6.5);
         CGContextAddLineToPoint(c, 17, 3.5);
         CGContextAddLineToPoint(c, 16, 5.5);
-        CGContextAddQuadCurveToPoint(c, 10, 5.5, 5.5, 8);
+        CGContextAddQuadCurveToPoint(c, 10, 5.5, 5.5, 8.46);
         CGContextClosePath(c);
+        CGContextRestoreGState(c);
         CGContextAddEllipseInRect(c, CGRectMake(23.5, 9.8, 1.9, 1.9));
         CGContextEOFillPath(c);
-
-        // Cut staggered scales out of the template so they adapt to either menu bar tint.
-        CGContextSetBlendMode(c, kCGBlendModeClear);
-        CGContextSetLineWidth(c, 0.9);
-        CGContextSetLineCap(c, kCGLineCapRound);
-        const CGPoint scales[] = {{14.8,10.6}, {18.2,10.6}, {13.1,8}, {16.5,8}};
-        for (size_t i = 0; i < sizeof(scales) / sizeof(scales[0]); i++) {
-            CGPoint p = scales[i];
-            CGContextMoveToPoint(c, p.x, p.y + 0.95);
-            CGContextAddQuadCurveToPoint(c, p.x - 1.9, p.y, p.x, p.y - 0.95);
-        }
-        CGContextStrokePath(c);
         return YES;
     }];
     image.template = YES;
