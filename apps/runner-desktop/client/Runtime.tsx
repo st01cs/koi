@@ -37,8 +37,8 @@ const labels = {
   discarded: ['本机回复已丢弃', 'Local reply discarded'],
   interrupted: ['本机进程已退出，业务结果待核实', 'Local process ended, outcome unverified'],
   unknown: ['结果未知', 'Outcome unknown'],
-  ready: ['已配置密钥，尚未验证', 'Key configured, not verified'],
-  login: ['缺少密钥', 'Key missing'],
+  ready: ['已识别配置，尚未实测', 'Configuration found, not tested'],
+  login: ['未找到可用的本机配置', 'No usable local configuration'],
   unsupported: ['不支持自定义地址', 'Custom endpoint unsupported'],
 }
 export function Runtime({ page, zh, call, selected }: Props) {
@@ -141,95 +141,104 @@ export function Runtime({ page, zh, call, selected }: Props) {
               <h2>{t('聊天账号', 'Chat accounts')}</h2>
               <p>
                 {t(
-                  '密钥只保存在本机钥匙串。配置名称对所选空间可见。更换设备凭证后需重新关联。',
-                  'Keys stay in Keychain. Profile names are visible to the selected space. Reconnect after credential changes.',
+                  '优先使用 Runner 本机已有的工具配置和默认模型，无需重复登录或填写密钥。执行前仍需在本机授权。',
+                  'Use existing Runner settings and default models without signing in again or entering a key. Execution still requires local approval.',
                 )}
               </p>
-              {view.links.length > 0 ? (
-                <form
-                  autoComplete="off"
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    const form = event.currentTarget
-                    const fields = Object.fromEntries(new FormData(form))
-                    if (!fields.fixedModel) delete fields.fixedModel
-                    form.reset()
-                    void act({ action: 'addAccount', ...fields })
-                  }}
-                >
-                  <fieldset disabled={busy || !!view.running}>
-                    <legend>{t('新增独立配置', 'Add a profile')}</legend>
-                    <label>
-                      {t('空间', 'Space')}
-                      <select required name="connection" defaultValue="">
-                        <option disabled value="">
-                          —
-                        </option>
-                        {view.links.map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.alias} · {l.baseUrl} · {l.workspace}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      {t('工具', 'Tool')}
-                      <select name="engine">
-                        {['codex', 'claude', 'gemini', 'opencode'].map((e) => (
-                          <option key={e}>{e}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      {t('配置名称', 'Profile name')}
-                      <input name="name" required maxLength={100} />
-                    </label>
-                    <label>
-                      {t(
-                        '固定模型（选填，保存后仅允许该模型）',
-                        'Pin model (optional, restricts this profile to one model)',
-                      )}
-                      <input name="fixedModel" maxLength={150} placeholder="OpenCode: openai/model" />
-                    </label>
-                    <label>
-                      API key
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        name="token"
-                        required
-                        minLength={12}
-                        maxLength={2048}
-                      />
-                    </label>
-                    <button type="submit">{t('验证身份并保存', 'Verify identity and save')}</button>
-                  </fieldset>
-                </form>
-              ) : (
-                <p>{t('先配对空间，再为其配置密钥。', 'Pair a space before adding a key.')}</p>
-              )}
-              {view.accounts.map((a) => (
-                <div key={a.id}>
-                  <strong>{a.name}</strong> · {a.engine} · {a.fixedModel ?? t('跟随本机', 'Local default')} ·{' '}
-                  {view.links.find((l) => l.id === a.connection)?.alias ?? t('已断开', 'Disconnected')}{' '}
-                  <button
-                    type="button"
-                    disabled={busy || !!view.running}
-                    onClick={() => act({ action: 'deleteAccount', id: a.id })}
-                  >
-                    {t('验证并删除本机密钥', 'Verify and delete local key')}
-                  </button>
-                </div>
-              ))}
               {view.profiles.length === 0 && empty}
               {view.profiles.map((p) => (
                 <div key={p.key}>
                   <strong>{p.name}</strong> · {label(p.status)}
                   <p>
-                    {p.key} · {p.keyEnv}
+                    {p.key} · {p.keyEnv === 'Keychain' ? 'Keychain' : t('本机配置', 'Local configuration')}
                   </p>
                 </div>
               ))}
+              <details>
+                <summary>{t('可选：管理空间专用密钥', 'Optional: manage space-specific keys')}</summary>
+                <p>
+                  {t(
+                    '密钥只保存在本机钥匙串。配置名称对所选空间可见。更换设备凭证后需重新关联。',
+                    'Keys stay in Keychain. Profile names are visible to the selected space. Reconnect after credential changes.',
+                  )}
+                </p>
+                {view.links.length > 0 ? (
+                  <form
+                    autoComplete="off"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      const form = event.currentTarget
+                      const fields = Object.fromEntries(new FormData(form))
+                      if (!fields.fixedModel) delete fields.fixedModel
+                      form.reset()
+                      void act({ action: 'addAccount', ...fields })
+                    }}
+                  >
+                    <fieldset disabled={busy || !!view.running}>
+                      <legend>{t('新增独立配置', 'Add a profile')}</legend>
+                      <label>
+                        {t('空间', 'Space')}
+                        <select required name="connection" defaultValue="">
+                          <option disabled value="">
+                            —
+                          </option>
+                          {view.links.map((l) => (
+                            <option key={l.id} value={l.id}>
+                              {l.alias} · {l.baseUrl} · {l.workspace}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        {t('工具', 'Tool')}
+                        <select name="engine">
+                          {['codex', 'claude', 'gemini', 'opencode'].map((e) => (
+                            <option key={e}>{e}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        {t('配置名称', 'Profile name')}
+                        <input name="name" required maxLength={100} />
+                      </label>
+                      <label>
+                        {t(
+                          '固定模型（选填，保存后仅允许该模型）',
+                          'Pin model (optional, restricts this profile to one model)',
+                        )}
+                        <input name="fixedModel" maxLength={150} placeholder="OpenCode: openai/model" />
+                      </label>
+                      <label>
+                        API key
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          name="token"
+                          required
+                          minLength={12}
+                          maxLength={2048}
+                        />
+                      </label>
+                      <button type="submit">{t('验证身份并保存', 'Verify identity and save')}</button>
+                    </fieldset>
+                  </form>
+                ) : (
+                  <p>{t('先配对空间，再为其配置密钥。', 'Pair a space before adding a key.')}</p>
+                )}
+                {view.accounts.map((a) => (
+                  <div key={a.id}>
+                    <strong>{a.name}</strong> · {a.engine} · {a.fixedModel ?? t('跟随本机', 'Local default')} ·{' '}
+                    {view.links.find((l) => l.id === a.connection)?.alias ?? t('已断开', 'Disconnected')}{' '}
+                    <button
+                      type="button"
+                      disabled={busy || !!view.running}
+                      onClick={() => act({ action: 'deleteAccount', id: a.id })}
+                    >
+                      {t('验证并删除本机密钥', 'Verify and delete local key')}
+                    </button>
+                  </div>
+                ))}
+              </details>
             </section>
           )}
           {page === 'agents' && (

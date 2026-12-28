@@ -147,26 +147,37 @@ async function defaults(name: Engine, options: DiscoveryOptions, env: NodeJS.Pro
   for (const directory of new Set(dirs.filter(isAbsolute))) {
     const binary = await executable(join(directory, name), name)
     if (!binary) continue
-    const spec = engines[name]
-    const keyEnv = name === 'codex' && !env.CODEX_API_KEY && env.OPENAI_API_KEY ? 'OPENAI_API_KEY' : spec.key
-    const configDir =
-      (name === 'codex' ? env.CODEX_HOME : name === 'claude' ? env.CLAUDE_CONFIG_DIR : undefined) ??
-      (home &&
-        (name === 'opencode' ? join(env.XDG_CONFIG_HOME ?? join(home, '.config'), 'opencode') : join(home, `.${name}`)))
-    const auth = env[keyEnv]?.trim() ? 'apiKey' : 'local'
-    const source: LocalSource = {
-      engine: name,
-      binary,
-      key: `${name}-default`,
-      name: spec.name,
-      auth,
-      keyEnv,
-      configDir,
-      endpoint: env[spec.endpoint],
-      model: env[spec.model],
-    }
-    return source
+    return defaultSource(name, binary, options, env)
   }
+}
+
+function defaultSource(name: Engine, binary: string, options: DiscoveryOptions, env: NodeJS.ProcessEnv) {
+  const home = options.home ?? env.HOME
+  const spec = engines[name]
+  const keyEnv = name === 'codex' && !env.CODEX_API_KEY && env.OPENAI_API_KEY ? 'OPENAI_API_KEY' : spec.key
+  const configDir =
+    (name === 'codex' ? env.CODEX_HOME : name === 'claude' ? env.CLAUDE_CONFIG_DIR : undefined) ??
+    (home &&
+      (name === 'opencode' ? join(env.XDG_CONFIG_HOME ?? join(home, '.config'), 'opencode') : join(home, `.${name}`)))
+  const auth = env[keyEnv]?.trim() ? 'apiKey' : 'local'
+  const source: LocalSource = {
+    engine: name,
+    binary,
+    key: `${name}-default`,
+    name: spec.name,
+    auth,
+    keyEnv,
+    configDir,
+    endpoint: env[spec.endpoint],
+    model: env[spec.model],
+  }
+  return source
+}
+
+// The Desktop catalog pins the executable. Never run discovery probes on this path.
+export async function inspectPinned(name: Engine, binary: string) {
+  const env = process.env
+  return inspect(defaultSource(name, binary, {}, env), env, true)
 }
 
 async function preference(
@@ -224,7 +235,7 @@ async function preference(
   return { model: model ?? (engine === 'gemini' ? config.model?.name : config.model) }
 }
 
-async function login(source: LocalSource, home: string, env: NodeJS.ProcessEnv) {
+async function login(source: LocalSource, home: string | undefined, env: NodeJS.ProcessEnv) {
   const { engine, configDir, binary } = source
   if (engine !== 'codex' && engine !== 'claude') return { status: 'unknown' } as const
   if (!configDir) return { status: 'login' } as const
@@ -236,6 +247,7 @@ async function login(source: LocalSource, home: string, env: NodeJS.ProcessEnv) 
   if (!st.isFile() || st.uid !== process.getuid?.() || st.mode & 0o077 || st.nlink !== 1)
     throw new Unsupported('AUTH_ACCESS')
   const authFile = await realpath(file)
+  if (!home) return { status: 'ready', authFile, identity: digest(authFile, st.dev, st.ino, st.ctimeMs) } as const
   const link = await linkLogin(engine, authFile, home)
   // A login probe must never load provider commands or private headers.
   try {
@@ -253,11 +265,11 @@ async function login(source: LocalSource, home: string, env: NodeJS.ProcessEnv) 
   }
 }
 
-async function inspect(source: LocalSource, env: NodeJS.ProcessEnv) {
+async function inspect(source: LocalSource, env: NodeJS.ProcessEnv, pinned = false) {
   const { binary, key, name, engine, auth, endpoint, configDir } = source
   let keyEnv = source.keyEnv ?? engines[engine].key
   let provider: CodexProvider | undefined
-  const home = await mkdtemp(join(tmpdir(), 'koi-detect-'))
+  const home = pinned ? undefined : await mkdtemp(join(tmpdir(), 'koi-detect-'))
   const clean = { PATH: runtimePath, HOME: home, TMPDIR: home, LANG: 'C', NO_COLOR: '1' }
   const metadata: z.infer<typeof localProfile> = {
     key,
@@ -270,16 +282,18 @@ async function inspect(source: LocalSource, env: NodeJS.ProcessEnv) {
   let authFile: string | undefined, account: string | undefined
   try {
     const binaryStat = await lstat(binary)
-    const { stdout, stderr } = await exec(binary, ['--version'], {
-      cwd: home,
-      env: clean,
-      timeout: 4000,
-      killSignal: 'SIGKILL',
-      maxBuffer: 4096,
-    })
-    const version = /\b(\d{1,5}\.\d{1,5}\.\d{1,5})\b/.exec(stdout + ' ' + stderr)?.[1]
-    if (!version) throw new Unsupported('VERSION_CHECK')
-    metadata.version = version
+    if (home) {
+      const { stdout, stderr } = await exec(binary, ['--version'], {
+        cwd: home,
+        env: clean,
+        timeout: 4000,
+        killSignal: 'SIGKILL',
+        maxBuffer: 4096,
+      })
+      const version = /\b(\d{1,5}\.\d{1,5}\.\d{1,5})\b/.exec(stdout + ' ' + stderr)?.[1]
+      if (!version) throw new Unsupported('VERSION_CHECK')
+      metadata.version = version
+    }
     const parsed = localSource.safeParse(source)
     if (!parsed.success) {
       const field = parsed.error.issues[0]?.path[0]
@@ -287,9 +301,19 @@ async function inspect(source: LocalSource, env: NodeJS.ProcessEnv) {
       if (field === 'endpoint') throw new Unsupported('CUSTOM_ENDPOINT')
       throw new Unsupported('CONFIG_INVALID')
     }
+    if (pinned && endpoint) throw new Unsupported('CUSTOM_ENDPOINT')
     const preferences = await preference(source, env)
     provider = preferences.provider
     if (provider) {
+      if (pinned) {
+        const { settings, bindings } = provider
+        // Never allow provider commands or unrelated service environment variables.
+        const refs = [settings.env_key, ...Object.values(settings.env_http_headers ?? {})]
+        if (refs.some((ref) => ref && !/^(?:CODEX|OPENAI)_[A-Z0-9_]*(?:KEY|TOKEN)$/.test(ref)))
+          throw new Unsupported('PROVIDER_AUTH')
+        if (settings.auth !== undefined) throw new Unsupported('PROVIDER_AUTH')
+        if (Object.values(bindings).some((v) => !v)) throw new Unsupported('PROVIDER_AUTH')
+      }
       const credential = provider.settings.env_key
       if (credential) {
         if (key !== 'codex-default' && key !== 'codex-local' && (auth !== 'apiKey' || keyEnv !== credential))
@@ -338,7 +362,7 @@ async function inspect(source: LocalSource, env: NodeJS.ProcessEnv) {
       binaryStat.dev,
       binaryStat.ino,
       binaryStat.ctimeMs,
-      version,
+      metadata.version,
       keyEnv,
       account,
     )
@@ -348,7 +372,7 @@ async function inspect(source: LocalSource, env: NodeJS.ProcessEnv) {
     else if (error instanceof TomlError || error instanceof SyntaxError) metadata.reason = 'CONFIG_INVALID'
     else metadata.reason = metadata.version ? 'PROBE_FAILED' : 'VERSION_CHECK'
   } finally {
-    await rm(home, { recursive: true, force: true })
+    if (home) await rm(home, { recursive: true, force: true })
   }
   return { metadata, binary, keyEnv, authFile, account, endpoint, provider }
 }

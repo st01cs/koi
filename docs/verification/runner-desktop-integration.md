@@ -41,3 +41,10 @@
 - `.audit/d-next/final-build.log`、`package.log`、`native.log`、`soak.jsonl`：CLI 非交互拒绝、包外进程拒绝、GUI 暂停与退出、服务重启、急停锁、原生测试 2 项，服务短测 12 秒与 5 次崩溃保护。首次启动到可查状态 317.45 ms，服务采样 RSS 85,458,944–86,147,072 字节，不含 GUI 和 WebView，不作整机或长稳结论。
 - `.audit/desktop/preview-kuzgay94/Runner-Development.dmg`，SHA-256 `1f4d41d15b23ccb2d295f16d0e469be47d56731e1e27766097951a6e2cc03221`；同目录 `Runner.zip`，SHA-256 `dc94e062db7cc26b9f92cfa025a1ecaac9c0cdb58c69e35ba27e6710015063d9`。DMG 校验、只读挂载、开发签名一致性、挂载内 CLI version/help 和卸载映像已检。`gate.log`：缺失发行材料被拒绝，退出码 1。签名仅 ad hoc，不可分发。
 - `.audit/d-next/full6.log`：独立 PostgreSQL 迁移后 `pnpm check` 退出 0，66 个文件、444 项通过、0 跳过；构建有分块体积提示。另检 Rust 格式、Python Ruff、改动文档相对链接及新增锚点和切片编号。
+
+## 2026-12-28 · D6 / AC-DESK-13、16 · AC-RUN-05、06、07、08（部分）
+
+Desktop 默认工具沿用 CLI 的默认来源解析。扫描不执行版本、登录或模型探针；“已识别配置”只表示可用于接入，不证明认证有效。配对不授予执行权，保存的空间专用钥匙串账号仍单独选择。仅识别服务用户可见的默认来源，不迁移旧版配对、授权或额外命名来源。需要运行认证命令的提供方不支持自动接入。
+
+- 合成回归：`pnpm test apps/runner/desktop-runtime-tools.test.ts` 对照旧 CLI 扫描与 Desktop，检查默认模型、隔离目录仅写选中表、头值不进入清单与生成文件、配置变化拒绝旧指纹。替身截获子进程；未调用模型。
+- macOS 开发预览：原生急停、重启、暂停恢复和离线诊断通过；独立 doctor、intake、offline 均 PASS CLEAN。已配对开发设备更新后，平台只读回查 Codex 配置由 login 变为 ready，包含默认模型。没有创建真实 Agent、替用户授权或验证外部推理。此记录不代表四引擎真实认证或执行验收通过。
