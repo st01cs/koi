@@ -162,6 +162,78 @@ void runner_alert(const char *text) {
             content:content trigger:nil] withCompletionHandler:nil];
     }];
 }
+// Coordinates are in menu-bar points. Only the forked tail pivots at the peduncle.
+static NSImage *koiImage(CGFloat angle) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(22,18) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        CGContextRef c = NSGraphicsContext.currentContext.CGContext;
+        CGContextSetGrayFillColor(c, 0, 1);
+        CGContextSaveGState(c);
+        CGContextTranslateCTM(c, 7, 8);
+        CGContextRotateCTM(c, angle);
+        CGContextMoveToPoint(c, 1, 0);
+        CGContextAddCurveToPoint(c, -2, 1, -3, 5, -6, 5);
+        CGContextAddCurveToPoint(c, -6, 3, -5, 1, -4, 0);
+        CGContextAddCurveToPoint(c, -5, -1, -6, -3, -6, -5);
+        CGContextAddCurveToPoint(c, -3, -5, -2, -1, 1, 0);
+        CGContextFillPath(c);
+        CGContextRestoreGState(c);
+        CGContextMoveToPoint(c, 5.5, 8);
+        CGContextAddCurveToPoint(c, 9, 10, 8, 14, 11, 16);
+        CGContextAddLineToPoint(c, 14, 14);
+        CGContextAddCurveToPoint(c, 17, 15, 21, 13, 21, 11);
+        CGContextAddCurveToPoint(c, 20, 9, 19, 8, 17, 7.5);
+        CGContextAddCurveToPoint(c, 15, 8, 14.5, 10, 14.5, 11.5);
+        CGContextAddCurveToPoint(c, 13, 10, 14, 8, 15, 7);
+        CGContextAddLineToPoint(c, 12, 4);
+        CGContextAddLineToPoint(c, 11, 6.5);
+        CGContextAddQuadCurveToPoint(c, 8, 6.5, 5.5, 8);
+        CGContextAddEllipseInRect(c, CGRectMake(17, 10.5, 1.9, 1.9));
+        CGContextEOFillPath(c);
+        return YES;
+    }];
+    image.template = YES;
+    return image;
+}
+
+static void showKoi(NSStatusBarButton *button, CGFloat angle) {
+    button.image = koiImage(angle);
+    if (getenv("KOI_PREVIEW_SMOKE")) {
+        // Render the status item's vector template at 8x without capturing the user's menu bar.
+        NSImage *image = button.image;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:image.size.width * 8 pixelsHigh:image.size.height * 8 bitsPerSample:8
+            samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+            bytesPerRow:0 bitsPerPixel:0];
+        rep.size = image.size;
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+        [image drawAtPoint:NSZeroPoint fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
+        [NSGraphicsContext restoreGraphicsState];
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        fprintf(stderr, "tray-frame %s\n", [png base64EncodedStringWithOptions:0].UTF8String);
+    }
+}
+
+void runner_koi(void *tray, bool animate) {
+    NSStatusItem *item = (__bridge NSStatusItem *)tray;
+    NSStatusBarButton *button = item.button;
+    if (!animate) return showKoi(button, 0);
+    static BOOL moving;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        if (getenv("KOI_PREVIEW_SMOKE")) fprintf(stderr, "tray-reduced-motion\n");
+        return;
+    }
+    if (moving) return;
+    moving = YES;
+    static const CGFloat angles[] = {-.32, -.48, -.16, .32, .46, .18, 0};
+    for (int i = 0; i < sizeof(angles) / sizeof(angles[0]); i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i * 45 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            showKoi(button, angles[i]);
+            if (angles[i] == 0) moving = NO;
+        });
+    }
+}
+
 void runner_position(void *ptr, void *tray) {
     NSWindow *window = (__bridge NSWindow *)ptr;
     NSStatusItem *item = (__bridge NSStatusItem *)tray;

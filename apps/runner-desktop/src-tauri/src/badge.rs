@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Badge {
@@ -30,20 +31,38 @@ pub struct TrayState {
     pub pid: Option<u64>,
     pending: Option<u64>,
     muted: bool,
+    activity: u64,
     pub active: Option<i32>,
     pub draining: bool,
 }
 impl TrayState {
     pub fn from_status(s: &Value) -> Self {
         let count = active(s);
+        // A short run can start and finish between two polls without changing the badge.
+        let mut activity = DefaultHasher::new();
+        for field in ["history", "spaces", "deliveries", "mode"] {
+            s[field].hash(&mut activity);
+        }
         Self {
             badge: Badge::from_status(s, count),
             pid: s["pid"].as_u64(),
             pending: s["pending"].as_u64(),
             muted: s["lifecycle"]["muted"] == true,
             active: count,
+            activity: activity.finish(),
             draining: s["lifecycle"]["draining"] == true,
         }
+    }
+    pub fn flick(self, previous: Option<Self>) -> bool {
+        previous.is_some_and(|old| {
+            let safety = matches!(self.badge, Badge::Fault | Badge::Stopped);
+            (!self.muted || safety)
+                && (old.badge != self.badge
+                    || old.pending != self.pending
+                    || old.activity != self.activity
+                    || old.draining != self.draining
+                    || old.active != self.active)
+        })
     }
     pub fn notification(self) -> Option<Badge> {
         (self.badge.alert() && (!self.muted || matches!(self.badge, Badge::Fault | Badge::Stopped)))
@@ -106,6 +125,29 @@ impl Badge {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn flick_only_on_new_activity() {
+        let mut s = json!({"pid":1,"history":[],"pending":1,"lifecycle":{"muted":false}});
+        let initial = TrayState::from_status(&s);
+        assert!(!initial.flick(None));
+        s["pid"] = json!(2);
+        assert!(!TrayState::from_status(&s).flick(Some(initial)));
+        for (field, value) in [
+            ("pending", json!(2)),
+            ("history", json!([{"id":"a","state":"completed"}])),
+            ("deliveries", json!(1)),
+        ] {
+            let before = TrayState::from_status(&s);
+            s[field] = value;
+            let after = TrayState::from_status(&s);
+            assert!(after.flick(Some(before)));
+            assert!(!after.flick(Some(after)));
+        }
+        s["lifecycle"]["muted"] = json!(true);
+        assert!(!TrayState::from_status(&s).flick(Some(initial)));
+        s["mode"] = json!("stopped");
+        assert!(TrayState::from_status(&s).flick(Some(initial)));
+    }
     #[test]
     fn quiet_keeps_badge_and_safety_alerts() {
         let mut s = json!({"history":[],"pending":2,"lifecycle":{"muted":true}});

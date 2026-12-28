@@ -30,6 +30,7 @@ extern "C" {
         quit: extern "C" fn(),
         instance: u64,
     );
+    fn runner_koi(tray: *const c_void, animate: bool);
     fn runner_position(window: *mut c_void, item: *const c_void);
     fn runner_alert(body: *const std::ffi::c_char);
     fn runner_quit(active: i32, app_only: i32) -> i32;
@@ -203,6 +204,13 @@ fn monitor(app: AppHandle, rx: mpsc::Receiver<Action>) {
         if previous != Some(current) {
             let (symbol, text) = badge.label();
             if let Some(tray) = app.tray_by_id("runner") {
+                if current.flick(previous) {
+                    let _ = tray.with_inner_tray_icon(move |icon| {
+                        if let Some(item) = icon.ns_status_item() {
+                            unsafe { runner_koi(&*item as *const _ as *const c_void, true) }
+                        }
+                    });
+                }
                 let _ = tray.set_title(Some(symbol));
                 let _ = tray.set_tooltip(Some(format!("koi Runner · {text}")));
             }
@@ -384,9 +392,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .text("cancel-stop", "取消等待 / Cancel pending stop")
                 .text("quit", "退出… / Quit…")
                 .build()?;
-            TrayIconBuilder::with_id("runner")
-                .icon(app.default_window_icon().unwrap().clone())
-                .icon_as_template(true)
+            let tray = TrayIconBuilder::with_id("runner")
                 .tooltip("koi Runner")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -442,6 +448,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 })
                 .build(app)?;
+            tray.with_inner_tray_icon(|icon| {
+                if let Some(item) = icon.ns_status_item() {
+                    unsafe { runner_koi(&*item as *const _ as *const c_void, false) }
+                }
+            })?;
             let handle = app.handle().clone();
             thread::spawn(move || monitor(handle, rx));
             let handle = app.handle().clone();

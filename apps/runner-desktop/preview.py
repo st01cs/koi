@@ -1,5 +1,6 @@
 """Package and exercise a development GUI, CLI and temporary per-user job."""
 
+import base64
 import hashlib
 import json
 import os
@@ -159,6 +160,29 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
                     proc.wait()
                 else:
                     assert wait(True) == pid and proc.poll() is None
+                    # Wait through two service polls. The second must not replay the pause.
+                    time.sleep(6.6)
+                    assert proc.poll() is None
+                    lines = (out / "gui.log").read_text().splitlines()
+                    frames = [
+                        base64.b64decode(line.split()[1], validate=True)
+                        for line in lines
+                        if line.startswith("tray-frame ")
+                    ]
+                    for i, frame in enumerate(frames):
+                        (out / f"koi-{i}.png").write_bytes(frame)
+                    if "tray-reduced-motion" in lines:
+                        assert len(frames) == 1
+                        print("Reduced motion: static koi only")
+                    else:
+                        assert (
+                            len(frames) == 8
+                            and frames[0] == frames[-1]
+                            and len(set(frames)) >= 5
+                        ), len(frames)
+                        print(
+                            "Native tray: one tail flick on pause, resting frame restored: PASS"
+                        )
             finally:
                 if proc.poll() is None:
                     proc.terminate()

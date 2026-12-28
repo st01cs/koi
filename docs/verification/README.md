@@ -8,6 +8,8 @@
 
 ## Runner 桌面集成
 
+2026-12-28，D3、D12（AC-DESK-01、02、37、45 子项）。[复验步骤](../../.agents/skills/verify-koi-runner/features/navigation.md)。Apple Silicon 开发包 `preview-qrmqbhgo`，`.audit/fish/final.log` 记录 GUI 暂停触发一次摆尾。原生状态栏模板 8 帧首尾一致，放大至 176 × 144 后仅第 0–56 列透明度变化。静音、同状态去重和短任务由 Rust 测试覆盖；未改系统减少动态效果设置。`verify-koi-runner` 的 `run-lyr6qh4w`、`run-qwqniemo`、`run-pp1bm4ig` 分别通过就绪、急停重启和离线诊断。`ui-Hluc2cvm` 为 Chromium 中英文 13 入口和临时服务检查；`.audit/fish/compare.log` 对照 Web 和桌面 CSS，在相同布局下明暗主题主按钮、普通按钮截图分别相同，不代表整窗像素相同或 VoiceOver 通过。
+
 [verify-koi-runner](../../.agents/skills/verify-koi-runner/SKILL.md) · [桌面功能地图](../../.agents/skills/verify-koi-runner/features/README.md)。2026-12-26 技能自验：`.audit/verify-koi-runner/` 下 `build-HfPtV6ZB` 原生开发预览，`run-my06ze0t` 就绪检查、`run-oxq0kgpx` 急停重启拒绝恢复、`run-4mg7vir1` 停服后离线读数均 PASS CLEAN；`ui-daXgAZWM` Chromium 交互和下载核对通过。覆盖 AC-DESK-05、20、38、43–45 子项；浏览器桥接不证明原生认证或正式发行。
 
 [恢复、更新及最新回归证据](runner-desktop-recovery.md)（开发包，未放行）。
