@@ -164,38 +164,32 @@ void runner_alert(const char *text) {
 }
 // Coordinates are in menu-bar points. Only the forked tail pivots at the peduncle.
 static NSImage *koiImage(CGFloat angle) {
-    NSImage *image = [NSImage imageWithSize:NSMakeSize(29,18) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(20,18) flipped:YES drawingHandler:^BOOL(NSRect rect) {
         CGContextRef c = NSGraphicsContext.currentContext.CGContext;
         CGContextSetGrayFillColor(c, 0, 1);
         CGContextSaveGState(c);
-        CGContextTranslateCTM(c, 7, 8);
+        CGContextTranslateCTM(c, 12, 2);
         CGContextRotateCTM(c, angle);
-        CGContextMoveToPoint(c, 1, 0);
-        CGContextAddCurveToPoint(c, -2, 1, -3, 5, -6, 5);
-        CGContextAddCurveToPoint(c, -6, 3, -5, 1, -4, 0);
-        CGContextAddCurveToPoint(c, -5, -1, -6, -3, -6, -5);
-        CGContextAddCurveToPoint(c, -3, -5, -2, -1, 1, 0);
+        CGContextMoveToPoint(c, -0.8, 0.4);
+        CGContextAddCurveToPoint(c, 1, -0.7, 3.8, -0.3, 5.2, 1.2);
+        CGContextAddQuadCurveToPoint(c, 4.2, 1.7, 2.8, 1.4);
+        CGContextAddCurveToPoint(c, 4.2, 2.1, 5.6, 2.1, 6.1, 3.8);
+        CGContextAddCurveToPoint(c, 2.4, 4.3, 1.6, 1.5, -0.8, 0.4);
         CGContextFillPath(c);
         CGContextRestoreGState(c);
-        // Thicken the body about its midline without stretching the tail or eye.
-        CGContextSaveGState(c);
-        CGContextTranslateCTM(c, 0, 10);
-        CGContextScaleCTM(c, 1, 1.3);
-        CGContextTranslateCTM(c, 0, -10);
-        CGContextMoveToPoint(c, 5.5, 8.46);
-        CGContextAddCurveToPoint(c, 9, 9, 11, 12, 14, 13);
-        CGContextAddQuadCurveToPoint(c, 15, 15, 17, 16);
-        CGContextAddLineToPoint(c, 20, 14);
-        CGContextAddCurveToPoint(c, 24, 14.5, 27, 12.5, 28, 10);
-        CGContextAddQuadCurveToPoint(c, 26, 7.5, 23, 7);
-        CGContextAddQuadCurveToPoint(c, 21, 8, 21, 11.5);
-        CGContextAddQuadCurveToPoint(c, 19.5, 9, 21, 6.5);
-        CGContextAddLineToPoint(c, 17, 3.5);
-        CGContextAddLineToPoint(c, 16, 5.5);
-        CGContextAddQuadCurveToPoint(c, 10, 5.5, 5.5, 8.46);
+
+        // Overhead silhouette: sweep from the tail around the back to the rounded snout.
+        CGContextMoveToPoint(c, 12.6, 2.1);
+        CGContextAddCurveToPoint(c, 6.5, -0.6, 0.9, 2.8, 1.1, 8);
+        CGContextAddCurveToPoint(c, 1.2, 11.1, 3.3, 13.4, 6.6, 14.6);
+        CGContextAddCurveToPoint(c, 4.3, 17.8, 6.6, 18.6, 9.1, 15.3);
+        CGContextAddCurveToPoint(c, 11.1, 15.9, 14.4, 16.3, 15.5, 15.6);
+        CGContextAddCurveToPoint(c, 17.2, 14.3, 15.6, 12.7, 12.1, 11.2);
+        CGContextAddQuadCurveToPoint(c, 11.7, 9.2, 9.4, 9.1);
+        CGContextAddLineToPoint(c, 9.9, 10.3);
+        CGContextAddCurveToPoint(c, 3.1, 8.3, 4.3, 2.2, 12.6, 2.7);
         CGContextClosePath(c);
-        CGContextRestoreGState(c);
-        CGContextAddEllipseInRect(c, CGRectMake(23.5, 9.8, 1.9, 1.9));
+        CGContextAddEllipseInRect(c, CGRectMake(13, 13.3, 1.35, 1.35));
         CGContextEOFillPath(c);
         return YES;
     }];
