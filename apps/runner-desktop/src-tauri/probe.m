@@ -178,13 +178,13 @@ static NSImage *koiImage(CGFloat angle) {
         CGContextFillPath(c);
         CGContextRestoreGState(c);
 
-        // Overhead silhouette: sweep from the tail around the back to the rounded snout.
+        // Overhead silhouette: sweep from the tail around the back to the tapered snout.
         CGContextMoveToPoint(c, 12.6, 2.1);
         CGContextAddCurveToPoint(c, 6.5, -0.6, 0.9, 2.8, 1.1, 8);
         CGContextAddCurveToPoint(c, 1.2, 11.1, 3.1, 14.0, 6.6, 14.6);
         CGContextAddCurveToPoint(c, 4.3, 17.8, 6.6, 18.6, 9.1, 15.3);
-        CGContextAddCurveToPoint(c, 11.3, 16.9, 14.6, 17.2, 15.9, 15.7);
-        CGContextAddCurveToPoint(c, 17.9, 13.5, 15.2, 10.1, 12.1, 10.4);
+        CGContextAddCurveToPoint(c, 11.3, 16.9, 14.6, 17.2, 16.65, 15.6);
+        CGContextAddCurveToPoint(c, 17.1, 13.35, 15.2, 10.1, 12.1, 10.4);
         CGContextAddQuadCurveToPoint(c, 11.7, 8.4, 9.4, 8.3);
         CGContextAddLineToPoint(c, 9.9, 9.5);
         CGContextAddCurveToPoint(c, 3.9, 8.2, 4.3, 2.2, 12.6, 2.7);
@@ -220,7 +220,26 @@ static void showKoi(NSStatusBarButton *button, CGFloat angle) {
 void runner_koi(void *tray, bool animate) {
     NSStatusItem *item = (__bridge NSStatusItem *)tray;
     NSStatusBarButton *button = item.button;
-    if (!animate) return showKoi(button, 0);
+    if (!animate) {
+        // The tray is created without a Tauri icon. Reserve its width before the first draw.
+        item.length = 28;
+        button.imagePosition = NSImageOnly;
+        showKoi(button, 0);
+        item.visible = YES;
+        if (getenv("KOI_PREVIEW_SMOKE")) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                NSRect rect = [button.cell imageRectForBounds:button.bounds];
+                if (!item.visible || !button.window.visible || button.hiddenOrHasHiddenAncestor ||
+                    NSIsEmptyRect(rect) || !NSContainsRect(button.bounds, rect)) return;
+                NSBitmapImageRep *rep = [button bitmapImageRepForCachingDisplayInRect:button.bounds];
+                if (!rep) return;
+                [button cacheDisplayInRect:button.bounds toBitmapImageRep:rep];
+                NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                fprintf(stderr, "tray-button %s\n", [png base64EncodedStringWithOptions:0].UTF8String);
+            });
+        }
+        return;
+    }
     static BOOL moving;
     if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
         if (getenv("KOI_PREVIEW_SMOKE")) fprintf(stderr, "tray-reduced-motion\n");
@@ -228,7 +247,7 @@ void runner_koi(void *tray, bool animate) {
     }
     if (moving) return;
     moving = YES;
-    static const CGFloat angles[] = {-.32, -.48, -.16, .32, .46, .18, 0};
+    static const CGFloat angles[] = {-.36, -.52, -.12, .55, .91, .42, 0};
     for (int i = 0; i < sizeof(angles) / sizeof(angles[0]); i++) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i * 45 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             showKoi(button, angles[i]);

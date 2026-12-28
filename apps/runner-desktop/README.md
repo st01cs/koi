@@ -27,7 +27,7 @@ node --import tsx apps/runner-desktop/client/verify.mjs
 RUSTUP_TOOLCHAIN=1.96.0 pnpm runner:preview --manual
 ```
 
-第一条命令生成临时用户服务、开发签名的 `Runner.app` 和 ZIP。脚本启动应用并操作暂停按钮，检查 GUI 退出、服务重启、普通恢复和急停，最后注销测试服务。若脚本报错，请查看 `.audit/desktop/` 下本轮的产物。第二条命令默认使用 `/Applications/Chromium.app`，也可用 `CHROMIUM` 指定可执行文件。它覆盖合成故障和临时服务 IPC，不代表原生窗口验收。
+前两条命令均需 Chromium。第一条命令签名后生成候选 ZIP，重新解压并校验签名、内嵌前端、服务代码及版本。Chromium 用合成 IPC 检查 Agents 页不同批准状态和旧服务提示，不会代替用户批准。原生及 CLI 检查也使用解压后的 App，全部通过才输出正式 ZIP 和 SHA-256。`--manual` 仅用于交互调试，不输出正式 ZIP。脚本启动应用并操作暂停按钮，检查 GUI 退出、服务重启、普通恢复和急停，最后注销测试服务。若脚本报错，请查看 `.audit/desktop/` 下本轮的产物。第二条命令默认使用 `/Applications/Chromium.app`，也可用 `CHROMIUM` 指定可执行文件。它覆盖合成故障和临时服务 IPC，不代表原生窗口验收。
 
 第三条命令进入交互预览。右键菜单选择“退出界面”结束此轮，脚本随后停止临时服务并移除本轮临时数据。不要录入真实凭证或使用真实工作材料。
 

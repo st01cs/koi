@@ -2,25 +2,21 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, lstat, mkdtemp, open, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { engine } from '../../packages/operations/onboarding.ts'
 import { type Engine, runtimePath } from './discovery.ts'
+import { nativeRuntime, nodeCandidates, searchDirectories, trusted, trustedDirectory } from './tool-platform.ts'
 
-export type ToolPin = Readonly<{ name: string; path: string; fingerprint: string }>
+export { searchDirectories }
 
-function searchDirectories() {
-  const { PATH, HOME } = process.env
-  return [
-    ...(PATH ?? '').split(delimiter),
-    ...runtimePath.split(delimiter),
-    ...(HOME ? ['.local/bin', '.opencode/bin', '.npm-global/bin', '.bun/bin'].map((dir) => join(HOME, dir)) : []),
-    ...(process.platform === 'darwin' ? ['/Applications/Codex.app/Contents/Resources'] : []),
-  ]
-}
-
-function trusted(entry: { uid: number; mode: number }) {
-  return (entry.uid === 0 || entry.uid === process.getuid?.()) && !(entry.mode & 0o022)
-}
+export type ToolPin = Readonly<{
+  name: string
+  path: string
+  fingerprint: string
+  runtime?: string
+  runtimeFingerprint?: string
+  problem?: 'missingRuntime' | 'unsupportedRuntime'
+}>
 
 function recognizedTarget(name: Engine, binary: string) {
   const file = basename(binary)
@@ -39,17 +35,15 @@ function recognizedTarget(name: Engine, binary: string) {
 
 // Keep the entry path as well as the resolved identity. A broken or redirected
 // link must invalidate the selection even when the previous target still exists.
-async function inspect(name: Engine, path: string) {
+async function inspect(name: Engine | 'node', path: string) {
   try {
     const binary = await realpath(path)
-    if (!recognizedTarget(name, binary)) return
+    if (name === 'node') {
+      if (path !== process.execPath && (basename(path) !== 'node' || basename(binary) !== 'node')) return
+    } else if (!recognizedTarget(name, binary)) return
     for (const dir of new Set([dirname(path), dirname(binary)])) {
       const entry = await stat(dir)
-      const brew =
-        process.platform === 'darwin' &&
-        entry.gid === 80 &&
-        ['/opt/homebrew/', '/usr/local/'].some((prefix) => dir.startsWith(prefix) && binary.startsWith(prefix))
-      if (!entry.isDirectory() || !trusted({ uid: entry.uid, mode: brew ? entry.mode & ~0o020 : entry.mode })) return
+      if (!entry.isDirectory() || !trustedDirectory(dir, binary, entry)) return
     }
     const entry = await lstat(binary)
     if (!entry.isFile() || !trusted(entry) || !entry.size || entry.mode & 0o6000) return
@@ -67,7 +61,11 @@ async function inspect(name: Engine, path: string) {
         return
       const identity = `${before.dev}:${before.ino}`
       const hash = createHash('sha256').update(JSON.stringify([name, path, binary, identity, String(before.ctimeNs)]))
-      for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk)
+      let header = ''
+      for await (const chunk of file.createReadStream({ autoClose: false })) {
+        if (header.length < 512) header += chunk.subarray(0, 512 - header.length).toString('latin1')
+        hash.update(chunk)
+      }
       const after = await stat(path, { bigint: true })
       if (
         after.dev !== before.dev ||
@@ -76,7 +74,7 @@ async function inspect(name: Engine, path: string) {
         (await realpath(path)) !== binary
       )
         return
-      return { identity, binary, pin: { name, path, fingerprint: hash.digest('hex') } }
+      return { identity, binary, header, pin: { name, path, fingerprint: hash.digest('hex') } }
     } finally {
       await file.close()
     }
@@ -86,8 +84,42 @@ async function inspect(name: Engine, path: string) {
   }
 }
 
+function interpreter(header: string) {
+  if (!header.startsWith('#!')) return
+  const line = header.slice(2).split('\n', 1)[0]!.trim()
+  if (/^\/(?:usr\/)?bin\/env[ \t]+node$/.test(line)) return 'node'
+  if (/^\/[^\s]+\/node$/.test(line)) return line
+  if (/(?:^|[\s/])node(?:js)?(?:\s|$)/.test(line)) return 'unsupported'
+}
+
+function bind(pin: ToolPin, runtime: string, runtimeFingerprint: string): ToolPin {
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([pin.fingerprint, runtime, runtimeFingerprint]))
+    .digest('hex')
+  return { ...pin, runtime, runtimeFingerprint, fingerprint }
+}
+
+async function selectRuntime(pin: ToolPin, header: string, override: string | undefined): Promise<ToolPin> {
+  const kind = interpreter(header)
+  if (!kind) return pin
+  if (kind === 'unsupported') return { ...pin, problem: 'unsupportedRuntime' }
+  const explicit = override ?? (kind === 'node' ? undefined : kind)
+  if (explicit !== undefined && (!isAbsolute(explicit) || basename(explicit) !== 'node'))
+    return { ...pin, problem: 'unsupportedRuntime' }
+  for (const path of explicit ? [explicit] : nodeCandidates(dirname(pin.path))) {
+    const node = await inspect('node', path)
+    if (!node) continue
+    if (nativeRuntime(node.header)) return bind(pin, path, node.pin.fingerprint)
+    if (explicit) return { ...pin, problem: 'unsupportedRuntime' }
+  }
+  return { ...pin, problem: 'missingRuntime' }
+}
+
 // Inventory only. Never invoke a candidate, even for --version.
-export async function scanTools(locations: readonly string[] = searchDirectories()): Promise<ToolPin[]> {
+export async function scanTools(
+  locations: readonly string[] = searchDirectories(),
+  overrides?: ReadonlyMap<string, string>,
+): Promise<ToolPin[]> {
   const tools: ToolPin[] = []
   const seen = new Set<string>()
   for (const location of new Set(locations.filter(isAbsolute))) {
@@ -100,19 +132,42 @@ export async function scanTools(locations: readonly string[] = searchDirectories
       const result = await inspect(name, directory ? join(location, name) : location)
       if (!result || seen.has(result.identity)) continue
       seen.add(result.identity)
-      tools.push(result.pin)
+      tools.push(await selectRuntime(result.pin, result.header, overrides?.get(result.pin.path)))
     }
   }
   return tools
 }
 
-export async function revalidateTool({ name, path, fingerprint }: ToolPin) {
+export async function resolvePinned(pin: ToolPin) {
+  const { name, path, fingerprint, runtime, runtimeFingerprint } = pin
   const parsed = engine.safeParse(name)
-  if (parsed.success && isAbsolute(path) && basename(path) === name) {
-    const current = await inspect(parsed.data, path)
-    if (current && current.pin.fingerprint === fingerprint) return current.binary
+  if (pin.problem || !parsed.success || !isAbsolute(path) || basename(path) !== name) throw Error('TOOL_CHANGED')
+  const current = await inspect(parsed.data, path)
+  if (!current) throw Error('TOOL_CHANGED')
+  const kind = interpreter(current.header)
+  if (!kind) {
+    if (runtime !== undefined || runtimeFingerprint !== undefined || current.pin.fingerprint !== fingerprint)
+      throw Error('TOOL_CHANGED')
+    return { binary: current.binary, runtime: undefined }
   }
-  throw Error('TOOL_CHANGED')
+  if (kind === 'unsupported' || !runtime || !isAbsolute(runtime)) throw Error('TOOL_CHANGED')
+  const node = await inspect('node', runtime)
+  if (
+    !node ||
+    !nativeRuntime(node.header) ||
+    node.pin.fingerprint !== runtimeFingerprint ||
+    bind(current.pin, runtime, runtimeFingerprint).fingerprint !== fingerprint
+  )
+    throw Error('TOOL_CHANGED')
+  return { binary: current.binary, runtime: node.binary }
+}
+
+export async function revalidateTool(pin: ToolPin) {
+  return (await resolvePinned(pin)).binary
+}
+
+export async function revalidateRuntime(pin: ToolPin): Promise<string | undefined> {
+  return (await resolvePinned(pin)).runtime
 }
 
 // One disposable configuration per use. Pass env as a replacement, not an

@@ -178,6 +178,23 @@ export function createLocalPolicy(
       })
       return true
     },
+    async approveBackground(id: string) {
+      const start = refresh()
+      const row = find(id)
+      if (row?.decision.status !== 'approved' || !row.permissions.includes('background')) return false
+      const { grant, at } = row.decision
+      if (start < at || !grant.permissions.includes('work') || grant.permissions.includes('background')) return false
+      const extended: LocalGrant = { ...grant, permissions: [...grant.permissions, 'background'] }
+      const epoch = state.epoch
+      if (!(await confirmed({ action: 'approve', request: row, grant: extended }))) return false
+      const now = refresh()
+      if (state.epoch !== epoch || now < start || find(id) !== row || row.decision.status !== 'approved') return false
+      update((next) => {
+        const decision = next.requests.find((r) => r.id === id)!.decision
+        if (decision.status === 'approved') decision.grant = extended
+      })
+      return true
+    },
     close(id: string, status: 'denied' | 'withdrawn' | 'revoked') {
       z.enum(['denied', 'withdrawn', 'revoked']).parse(status)
       const at = refresh(),

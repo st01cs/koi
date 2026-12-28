@@ -12,7 +12,7 @@ export async function devices(c: Context, botId?: string) {
  coalesce(d.valid_until>now() and not d.revoked,false) paired,
  coalesce(d.valid_until>now() and not d.revoked and d.last_seen>now()-interval '2 minutes',false) online,
  coalesce(d.paused_until>now(),false) paused,d.paused_until as "pausedUntil",d.scan_requested_at is not null as "scanRequested",
- case when d.last_seen>now()-interval '7 days' then d.report-'approved'-'approvedAgents'-'backgroundAgents'-'homeSync' end as report,
+ case when d.last_seen>now()-interval '7 days' then d.report-'approved'-'approvedAgents'-'backgroundAgents'-'backgroundBlocks'-'homeSync' end as report,
  coalesce((select jsonb_agg(jsonb_build_object('id',l.bot_id,'name',m.name)) from runner_links l join members m on m.actor_id=l.bot_id where l.runner_id=d.id and l.state<>'detached' and (d.owner_id=principal() or $1 or l.bot_id=$2)), '[]') as bots,
  case when d.owner_id=principal() or $1 then (select device_load from routing_load(null,null,d.id,null,null)) else 0 end as "activeRuns"
  from routing_devices d where d.owner_id=principal() or $1 or (d.purpose='shared' and not d.revoked) order by d.id`,

@@ -17,12 +17,12 @@ v=.agents/skills/verify-koi-runner/verify.py
 mkdir -p .audit/verify-koi-runner
 build=$(mktemp -d .audit/verify-koi-runner/build-XXXXXXXX)
 RUSTUP_TOOLCHAIN=1.96.0 pnpm runner:preview >"$build/preview.log" 2>&1
-zip=$(awk '/\/Runner.zip /{sub(/ [a-f0-9]+$/,"");print}' "$build/preview.log")
+zip=$(awk '/\/Runner-[0-9a-f]+\.[0-9]+\.zip /{sub(/ [a-f0-9]+$/,"");print}' "$build/preview.log")
 test -f "$zip"
-app="${zip%/Runner.zip}/Runner.app"
+app="${zip%/*}/Runner.app"
 ```
 
-[预览脚本](../../../apps/runner-desktop/preview.py)自动建包、在空目录初始化 SQLite、临时注册用户服务、驱动原生 GUI 并清理。**命令退出 0** 且日志有 `GUI pause, GUI exit, persistent service restart, CLI resume: PASS` 和 `Offline doctor reads counts without restarting service: PASS` 才算完成；输出 ZIP 时测试尚未结束。构建目录和桌面焦点共享，同一工作树不要并行预览。若只复验已有可信开发包，明确设置 `app` 为其绝对路径并记录包树摘要，不能声称已验证当前源码。
+[预览脚本](../../../apps/runner-desktop/preview.py)自动建包、在空目录初始化 SQLite、临时注册用户服务、驱动原生 GUI 并清理。**命令退出 0** 且日志有 `GUI pause, GUI exit, persistent service restart, CLI resume: PASS` 和 `Offline doctor reads counts without restarting service: PASS` 才算完成；还须看到 `ZIP embedded assets, two version labels and synthetic approval states: PASS`。构建需 Chromium（可用 `CHROMIUM` 指定可执行文件）。仅在解压候选包并通过验收后输出正式 ZIP 和摘要；不要交付 `.partial` 或 `--manual` 产物。构建目录和桌面焦点共享，同一工作树不要并行预览。若只复验已有可信开发包，明确设置 `app` 为其绝对路径并记录包树摘要，不能声称已验证当前源码。
 
 ## Doctor
 

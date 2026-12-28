@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import type { ChatJobStatus } from '../../../../packages/operations/chat.ts'
+import type { ChatJobStatus, TestFailureReason } from '../../../../packages/operations/chat.ts'
 import type { Home } from '../../../../packages/operations/home.ts'
 import type { Project } from '../../../../packages/sdk/index.ts'
 import type { BotPanelProps } from '../bots/panel.ts'
+import { backgroundGuidance } from '../bots/routingReasons.ts'
 import { idempotencyKey } from '../idempotency.ts'
 import { Notice, useAction, useGet, useText } from '../ui.tsx'
 import { ScopeSummary } from './Environment.tsx'
@@ -15,8 +16,8 @@ function LocalApproval() {
   return (
     <div>
       {t(
-        '等待 Runner 同步后，请设备所有者在本机运行以下命令，核对账号、项目和后台范围，确认后刷新。',
-        'After Runner sync, ask the owner to run this command locally, check the account, projects and background access, then refresh.',
+        '请设备所有者在 Runner 桌面端的 Agents 页核对账号和项目，授权已过期时先重新申请。如需自动执行，请分别批准工作项和后台执行，并确认本机后台额度未用尽。保存额度不等于批准。使用独立 CLI 时，请在本机运行：',
+        'In Runner desktop, open Agents and review the account and projects. Request approval again if expired. For automatic execution, approve work and background execution and check remaining local quota. Saving quota does not grant approval. For the standalone CLI, run locally:',
       )}
       <div>
         <code>koi-runner approve</code>
@@ -89,6 +90,8 @@ export function Checks({
 export function WorkStatus({ agent, projects }: { agent: Agent; projects: Project[] }) {
   const t = useText()
   const scope = projectScopeOf(agent)
+  const checkBackground =
+    agent.background && agent.capabilities.work && !agent.dailyExceeded && !agent.capabilities.autonomous
   const pending = agent.bindings?.some((b) => !b.approved) || (!agent.bindings && !agent.capabilities.work)
   return (
     <div className="r-note" data-testid="agent-work-setup">
@@ -105,10 +108,7 @@ export function WorkStatus({ agent, projects }: { agent: Agent; projects: Projec
       )}
       {agent.ready &&
         scope.type !== 'none' &&
-        (pending ||
-          (agent.background && agent.capabilities.work && !agent.dailyExceeded && !agent.capabilities.autonomous)) && (
-          <LocalApproval />
-        )}
+        (checkBackground ? <div>{backgroundGuidance(t)}</div> : pending && <LocalApproval />)}
     </div>
   )
 }
@@ -222,10 +222,20 @@ export function LiveTest({
     failed: t('失败', 'Failed'),
     expired: t('已过期', 'Expired'),
   }
+  const reasons: Record<TestFailureReason, string> = {
+    network: t('网络连接失败', 'Network connection failed'),
+    startup: t('执行引擎启动失败', 'The engine could not start'),
+    response: t('模型未按要求回复 OK', 'The model did not reply with OK'),
+    changed: t('本地配置已变更', 'Local configuration changed'),
+    runtime: t('执行引擎运行出错', 'The engine encountered a runtime error'),
+    timeout: t('测试超时', 'The test timed out'),
+    denied: t('无权执行测试', 'Permission to run the test was denied'),
+    failed: t('未提供具体原因', 'No further details available'),
+  }
   const pending = (status: string | undefined) => status === 'queued' || status === 'running'
   const query = useQuery({
     queryKey: [client.workspace, path, agent.version, agent.model],
-    queryFn: () => client.get<{ status: ChatJobStatus | 'untested' }>(path),
+    queryFn: () => client.get<{ status: ChatJobStatus | 'untested'; reason?: TestFailureReason }>(path),
     refetchInterval: (q) => (pending(q.state.data?.status) ? 3000 : false),
     staleTime: 0,
   })
@@ -254,6 +264,7 @@ export function LiveTest({
       <div className="w-row wrap">
         <span className="w-grow" data-testid="agent-test-status" role="status">
           {t('真实测试', 'Live test')} · {status ? labels[status] : '…'}
+          {status === 'failed' && query.data?.reason && ` · ${reasons[query.data.reason]}`}
         </span>
         <button
           className="w-btn"

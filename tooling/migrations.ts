@@ -33,6 +33,7 @@ export const migrations = [
   'apps/api/bots/chat/visual',
   'modules/content/sections',
   'modules/content/submissions',
+  'apps/api/bots/chat/queue/diagnostics',
 ]
 
 export const legacyFacts = () => readFile('apps/api/preflight/identity-facts.sql', 'utf8')

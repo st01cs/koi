@@ -1,3 +1,4 @@
+import { PrivateCA, pairProblem } from './PrivateCA.tsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 type Target = { baseUrl: string; workspace: string; deviceId: string }
@@ -41,12 +42,19 @@ export function Connections({ zh, call, server }: Props) {
     setBusy(true)
     setError('')
     setNotice('')
+    let reason = ''
     const failed: Request[] = []
     for (const req of pending) {
       try {
         const result = (await call({ ...req, confirmed: true })) as {
           connections: Entry[]
+          problem?: string
           revocationConfirmed?: boolean
+        }
+        if (result.problem) {
+          reason = pairProblem(result.problem, zh)
+          failed.push(req)
+          continue
         }
         setRows(result.connections)
         if (result.revocationConfirmed === false)
@@ -64,10 +72,11 @@ export function Connections({ zh, call, server }: Props) {
     setBusy(false)
     if (failed.length)
       setError(
-        t(
-          '下列连接失败。检查服务、钥匙串和配对码，重试或取消后重新填写。',
-          'These requests failed. Check service, Keychain and code. Retry or cancel to edit.',
-        ),
+        reason ||
+          t(
+            '下列连接失败。检查服务、钥匙串和配对码，重试或取消后重新填写。',
+            'These requests failed. Check service, Keychain and code. Retry or cancel to edit.',
+          ),
       )
     else {
       setCount(1)
@@ -179,82 +188,90 @@ export function Connections({ zh, call, server }: Props) {
             ))}
           </section>
           <section>
-            <h2>{t('使用配对码', 'Pair with a code')}</h2>
-            <p>
-              {t(
-                '在平台为每个空间单独签发配对码。重配同一设备保留原别名。',
-                'Issue a code for each space on the platform. Pairing the same device again keeps its alias.',
-              )}
-            </p>
-            <form
-              autoComplete="off"
-              onSubmit={(e) => {
-                e.preventDefault()
-                const data = new FormData(e.currentTarget)
-                const get = (name: string) => String(data.get(name)).trim()
-                setNotice('')
-                setError('')
-                const batch: Request[] = Array.from({ length: count }, (_, i) => ({
-                  action: 'connect',
-                  baseUrl: get('baseUrl'),
-                  workspace: get('workspace' + i),
-                  deviceId: get('deviceId' + i),
-                  alias: get('alias' + i),
-                  purpose: get('purpose' + i),
-                  pairCode: get('pairCode' + i),
-                }))
-                if (new Set(batch.map((row) => row.workspace.toLowerCase())).size !== batch.length) {
-                  setError(t('请勿重复添加同一空间', 'Enter each space only once'))
-                  return
-                }
-                setPending(batch)
-              }}
-            >
-              <label>
-                {t('服务地址', 'Service URL')}{' '}
-                <input required type="url" name="baseUrl" defaultValue={server} placeholder="https://koi.example.org" />
-              </label>
-              {Array.from({ length: count }, (_, i) => (
-                <fieldset key={String(i)} style={{ border: '1px solid var(--border)', marginBlock: 12, minWidth: 0 }}>
-                  <legend>
-                    {t('空间', 'Space')} {i + 1}
-                  </legend>
-                  {Object.entries(fields).map(([field, text]) => (
-                    <label key={field} className="rd-line" style={{ marginBlock: 6 }}>
-                      {text}
-                      <input
-                        required
-                        name={field + i}
-                        type={field === 'pairCode' ? 'password' : 'text'}
-                        autoComplete={field === 'pairCode' ? 'one-time-code' : 'off'}
-                        maxLength={128}
-                        style={{ width: 'min(100%, 22rem)', padding: 6 }}
-                      />
-                    </label>
-                  ))}
-                  <label className="rd-line">
-                    {t('用途', 'Purpose')}
-                    <select name={'purpose' + i}>
-                      <option value="personal">{t('个人', 'Personal')}</option>
-                      <option value="shared">{t('共享', 'Shared')}</option>
-                    </select>
-                  </label>
-                </fieldset>
-              ))}
-              <div className="rd-actions">
-                <button type="button" onClick={() => setCount(count + 1)}>
-                  {t('添加空间', 'Add space')}
-                </button>
-                {count > 1 && (
-                  <button type="button" onClick={() => setCount(count - 1)}>
-                    {t('移除末项', 'Remove last')}
-                  </button>
+            <details>
+              <summary>{t('使用配对码', 'Pair with a code')}</summary>
+              <p>
+                {t(
+                  '在平台为每个空间单独签发配对码。重配同一设备保留原别名。',
+                  'Issue a code for each space on the platform. Pairing the same device again keeps its alias.',
                 )}
-                <button disabled={busy} className="rd-primary" type="submit">
-                  {t('核对配对', 'Review pairing')}
-                </button>
-              </div>
-            </form>
+              </p>
+              <form
+                autoComplete="off"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const data = new FormData(e.currentTarget)
+                  const get = (name: string) => String(data.get(name)).trim()
+                  setNotice('')
+                  setError('')
+                  const batch: Request[] = Array.from({ length: count }, (_, i) => ({
+                    action: 'connect',
+                    baseUrl: get('baseUrl'),
+                    workspace: get('workspace' + i),
+                    deviceId: get('deviceId' + i),
+                    alias: get('alias' + i),
+                    purpose: get('purpose' + i),
+                    pairCode: get('pairCode' + i),
+                  }))
+                  if (new Set(batch.map((row) => row.workspace.toLowerCase())).size !== batch.length) {
+                    setError(t('请勿重复添加同一空间', 'Enter each space only once'))
+                    return
+                  }
+                  setPending(batch)
+                }}
+              >
+                <label>
+                  {t('服务地址', 'Service URL')}{' '}
+                  <input
+                    required
+                    type="url"
+                    name="baseUrl"
+                    defaultValue={server}
+                    placeholder="https://koi.example.org"
+                  />
+                </label>
+                {Array.from({ length: count }, (_, i) => (
+                  <fieldset key={String(i)} style={{ border: '1px solid var(--border)', marginBlock: 12, minWidth: 0 }}>
+                    <legend>
+                      {t('空间', 'Space')} {i + 1}
+                    </legend>
+                    {Object.entries(fields).map(([field, text]) => (
+                      <label key={field} className="rd-line" style={{ marginBlock: 6 }}>
+                        {text}
+                        <input
+                          required
+                          name={field + i}
+                          type={field === 'pairCode' ? 'password' : 'text'}
+                          autoComplete={field === 'pairCode' ? 'one-time-code' : 'off'}
+                          maxLength={128}
+                          style={{ width: 'min(100%, 22rem)', padding: 6 }}
+                        />
+                      </label>
+                    ))}
+                    <label className="rd-line">
+                      {t('用途', 'Purpose')}
+                      <select name={'purpose' + i}>
+                        <option value="personal">{t('个人', 'Personal')}</option>
+                        <option value="shared">{t('共享', 'Shared')}</option>
+                      </select>
+                    </label>
+                  </fieldset>
+                ))}
+                <div className="rd-actions">
+                  <button type="button" onClick={() => setCount(count + 1)}>
+                    {t('添加空间', 'Add space')}
+                  </button>
+                  {count > 1 && (
+                    <button type="button" onClick={() => setCount(count - 1)}>
+                      {t('移除末项', 'Remove last')}
+                    </button>
+                  )}
+                  <button disabled={busy} className="rd-primary" type="submit">
+                    {t('核对配对', 'Review pairing')}
+                  </button>
+                </div>
+              </form>
+            </details>
           </section>
         </>
       )}
@@ -273,6 +290,7 @@ type Review = Target & {
 }
 function BrowserPair({ zh, call, connected, server }: Props & { connected: () => Promise<void> }) {
   const t = (cn: string, en: string) => (zh ? cn : en)
+  const [url, setUrl] = useState(server ?? '')
   const [session, setSession] = useState<Challenge & { review?: Review }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -287,15 +305,26 @@ function BrowserPair({ zh, call, connected, server }: Props & { connected: () =>
   async function submit(data: FormData) {
     setBusy(true)
     setError('')
+    async function send(input: unknown) {
+      const result = (await call(input)) as { problem?: string }
+      if (result.problem) {
+        setError(pairProblem(result.problem, zh))
+        if (session?.review || result.problem === 'expired') setSession(undefined)
+        return null
+      }
+      return result
+    }
     try {
       if (!session) {
-        setSession((await call({ action: 'browserStart', baseUrl: data.get('url') })) as Challenge)
+        const next = await send({ action: 'browserStart', baseUrl: url.trim() })
+        if (next) setSession(next as Challenge)
       } else if (!session.review) {
         const [workspace, deviceId] = String(data.get('reference')).trim().split('/')
-        const review = (await call({ action: 'browserReview', id: session.id, workspace, deviceId })) as Review
+        const review = (await send({ action: 'browserReview', id: session.id, workspace, deviceId })) as Review | null
+        if (!review) return
         setSession({ ...session, expires: review.expires, review })
       } else {
-        await call({ action: 'browserConfirm', id: session.id, confirmed: true })
+        if (!(await send({ action: 'browserConfirm', id: session.id, confirmed: true }))) return
         setSession(undefined)
         await connected()
       }
@@ -324,7 +353,15 @@ function BrowserPair({ zh, call, connected, server }: Props & { connected: () =>
         {!session ? (
           <label className="rd-line">
             {t('服务地址', 'Service URL')}
-            <input name="url" defaultValue={server} type="url" required placeholder="https://…" />
+            <input
+              name="url"
+              value={url}
+              disabled={busy}
+              onChange={(e) => setUrl(e.target.value)}
+              type="url"
+              required
+              placeholder="https://…"
+            />
           </label>
         ) : (
           <>
@@ -402,6 +439,7 @@ function BrowserPair({ zh, call, connected, server }: Props & { connected: () =>
           </button>
         </div>
       </form>
+      {!session && <PrivateCA key={url} url={url.trim()} call={call} zh={zh} onSaved={() => setError('')} />}
     </section>
   )
 }

@@ -47,7 +47,7 @@ function tree(p: string) {
     else regular(child)
   }
 }
-export function verify(app: string, team: string) {
+export function verify(app: string, team: string, existing = false) {
   check(/^[A-Z0-9]{10}$/.test(team), 'invalid team')
   tree(app)
   const publisher = `anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "${team}"`
@@ -68,7 +68,7 @@ export function verify(app: string, team: string) {
       plist.CFBundleExecutable === 'runner' &&
       plist.CFBundlePackageType === 'APPL' &&
       /^\d+\.\d+\.\d+$/.test(plist.CFBundleShortVersionString) &&
-      plist.KoiStoreSchema === 9 &&
+      (plist.KoiStoreSchema === 10 || (existing && plist.KoiStoreSchema === 9)) &&
       plist.KoiProtocol === 1,
     'incompatible bundle',
   )
@@ -120,7 +120,7 @@ function idle(root: string) {
   try {
     db.exec('PRAGMA trusted_schema=OFF')
     check(
-      db.prepare('PRAGMA user_version').get()?.user_version === 9 &&
+      [9, 10].includes(Number(db.prepare('PRAGMA user_version').get()?.user_version)) &&
         db.prepare('PRAGMA quick_check').get()?.quick_check === 'ok',
       'unsupported store',
     )
@@ -239,7 +239,7 @@ export function runInstaller(
     if (!stat(apps)) mkdirSync(apps, { mode: 0o700 })
     directory(apps)
     check(Boolean(stat(app)) === !fresh, 'unexpected installation')
-    const from = fresh ? 0 : platform.verify(app, team)
+    const from = fresh ? 0 : platform.verify(app, team, true)
     if (!stat(archive)) mkdirSync(archive, { mode: 0o700 })
     directory(archive)
     let source = ''
@@ -264,14 +264,14 @@ export function runInstaller(
       command('/usr/bin/ditto', source, candidate)
       check(platform.verify(candidate, team) === to, 'staging mismatch')
     }
-    if (from) check(platform.verify(app, team) === from, 'installation changed')
+    if (from) check(platform.verify(app, team, true) === from, 'installation changed')
     idle(root)
     platform.stopped(home)
     const [a, b] = action === 'uninstall' ? ([app, candidate] as const) : ([candidate, app] as const)
     move(a, b, swap)
     try {
       if (to) check(platform.verify(app, team) === to, 'installed build mismatch')
-      if (from) check(platform.verify(candidate, team) === from, 'backup mismatch')
+      if (from) check(platform.verify(candidate, team, true) === from, 'backup mismatch')
       if (to) platform.probeInstalled(app)
     } catch {
       try {

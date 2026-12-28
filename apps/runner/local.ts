@@ -108,7 +108,7 @@ export function deviceClient({
   }
   return new Client({ baseUrl, workspace, version: 'v2' })
 }
-function runnerCA(pem: string) {
+export function runnerCA(pem: string) {
   if (
     pem.length <= 16384 &&
     /^-----BEGIN CERTIFICATE-----[a-zA-Z0-9+/=\r\n]+-----END CERTIFICATE-----$/.test(pem.trim())

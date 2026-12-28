@@ -38,3 +38,18 @@ it('AC-DESK-38 rotates oldest routine successes in batches without aging out pro
     rmSync(root, { recursive: true })
   }
 })
+
+it('records a rejected CA preflight without its certificate or target', async () => {
+  const root = mkdtempSync('/tmp/koi-audit-')
+  const log = audit(root)
+  try {
+    const run = log.wrap(async () => ({ pid: 1, paused: false, data: { problem: 'untrusted' } }))
+    await run('pair', { action: 'saveCA', pem: 'synthetic', baseUrl: 'https://synthetic.invalid' }, 'gui')
+    const { events } = await run('logs', {}, 'gui')
+    expect(events?.at(-1)).toMatchObject({ action: 'pair', outcome: 'failed' })
+    expect(JSON.stringify(events)).not.toContain('synthetic')
+  } finally {
+    log.close()
+    rmSync(root, { recursive: true })
+  }
+})

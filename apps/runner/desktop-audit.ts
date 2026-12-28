@@ -57,7 +57,7 @@ export function audit(root: string) {
           ['workspace', 'pair', 'runtime', 'resources', 'lifecycle', 'distribution'].includes(method)
         )
           return handle(method, input, peer)
-        const action = auditEvent.shape.action.safeParse(op)
+        const action = auditEvent.shape.action.safeParse(op === 'approveBackground' ? 'approve' : op)
         const label =
           action.success &&
           !['started', 'pause', 'resume', 'emergency-stop'].includes(action.data) &&
@@ -66,7 +66,13 @@ export function audit(root: string) {
             : method
         try {
           const result = await handle(method, input, peer)
-          write(label, peer, 'ok')
+          const denied =
+            ['pair', 'runtime'].includes(method) &&
+            result.data &&
+            typeof result.data === 'object' &&
+            'problem' in result.data &&
+            result.data.problem
+          write(label, peer, denied ? 'failed' : 'ok')
           return result
         } catch (error) {
           write(label, peer, 'failed')

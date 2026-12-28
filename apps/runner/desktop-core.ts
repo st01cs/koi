@@ -12,18 +12,33 @@ export function desktopCore(
   store.inspectGroups()
   const policy = createLocalPolicy(store.policy, verify)
   if (store.paused()) policy.pause()
-  const active = new Map<string, AbortController>()
+  const active = new Map<string, { controller: AbortController; continuingBackground: (approval: string) => boolean }>()
   function cancel(id: string) {
-    active.get(id)?.abort()
+    active.get(id)?.controller.abort()
+  }
+  function backgroundStatus(scope: LocalScope) {
+    const limit = backgroundLimit(scope.accountId),
+      used = store.usage(scope.accountId),
+      resources = admit(true, 'start', scope)
+    const reason =
+      limit === 0
+        ? 'BACKGROUND_QUOTA_ZERO'
+        : used >= limit
+          ? 'BACKGROUND_QUOTA_EXHAUSTED'
+          : !resources
+            ? 'BACKGROUND_RESOURCE_BLOCKED'
+            : null
+    return { limit, used, resources, reason } as const
   }
   return {
     policy,
+    backgroundStatus,
     cancel,
-    eligible(scope: LocalScope, background: boolean) {
-      return (
-        admit(background, 'start', scope) &&
-        (!background || store.usage(scope.accountId) < backgroundLimit(scope.accountId))
-      )
+    foregroundEligible(scope: LocalScope) {
+      return admit(false, 'start', scope)
+    },
+    continuingBackground(approval: string) {
+      return Array.from(active.values()).some((task) => task.continuingBackground(approval))
     },
     get activeCount() {
       return active.size
@@ -32,7 +47,7 @@ export function desktopCore(
       try {
         policy.emergencyStop()
       } finally {
-        for (const task of active.values()) task.abort()
+        for (const task of active.values()) task.controller.abort()
       }
     },
     async execute<T>(
@@ -55,7 +70,11 @@ export function desktopCore(
         : undefined
       if (!store.beginRun(id, background)) throw Error('REPLAY')
       const controller = new AbortController()
-      active.set(id, controller)
+      active.set(id, {
+        controller,
+        continuingBackground: (target) =>
+          !!background && target === approval && !controller.signal.aborted && allowed('continue'),
+      })
       const monitor = setInterval(() => {
         try {
           if (!allowed('continue')) controller.abort()

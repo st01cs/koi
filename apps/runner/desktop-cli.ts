@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { request } from '../../packages/runner-client/index.ts'
 import { navigation } from '../../packages/runner-contracts/index.ts'
+import { desktopBuild } from './desktop-build.ts'
 import { offlineDoctor } from './desktop-offline.ts'
 import { privatePath } from './shared.ts'
 
@@ -95,7 +96,8 @@ export async function desktopCli(root: string, action: string, args = process.ar
             .join('\n'),
     )
   if (parsed.offline && action !== 'doctor') return fail(2, 'Invalid option for command')
-  if (action === 'version') return output({ name: 'koi Runner', version: '0.0.1', channel: 'development', protocol: 1 })
+  if (action === 'version')
+    return output({ name: 'koi Runner', version: desktopBuild ?? '0.0.1', channel: 'development', protocol: 1 })
   if (
     (parsed.connection && !['disconnect', 'pause', 'resume'].includes(action)) ||
     (parsed.now && action !== 'stop') ||
@@ -240,6 +242,7 @@ export async function desktopCli(root: string, action: string, args = process.ar
   const state = await request(path, action, parsed.connection)
   output({
     pid: state.pid,
+    buildId: state.buildId,
     mode: state.mode,
     paused: state.paused,
     connections: state.spaces?.length,

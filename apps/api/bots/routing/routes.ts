@@ -16,6 +16,7 @@ type Candidate = Placement & {
   isDefault: boolean
   policy: string
   dailyExceeded: boolean
+  platformBackground: boolean
   background: boolean
   stopped: boolean
   botCapabilities: string[] | null
@@ -60,6 +61,7 @@ async function candidates(
     case when $5::boolean then member.capabilities end as "botCapabilities",
     $5::boolean and exists(select from delivery_stops where stopped and (scope,target_id) in
       (('workspace',tenant()),('project',$2::uuid),('bot',a.bot_id),('agent',a.agent_id),('binding',b.id),('device',p.runner_id))) as stopped,
+    p.background as "platformBackground",
     p.background and coalesce(d.report->'backgroundAgents' ? p.agent_id::text,false) as background,
     coalesce(p.daily_runs<=usage.daily,false) as "dailyExceeded",
     not exists(select from agent_config_revisions later where later.agent_id=a.agent_id and later.version>=a.version and later.config->>'enabled'='false') enabled,
@@ -87,7 +89,9 @@ async function candidates(
 }
 
 function backgroundBlock(r: Candidate) {
-  if (r.manual || !r.background) return 'BACKGROUND_DENIED'
+  if (r.manual || !r.platformBackground) return 'BACKGROUND_DENIED'
+  if (!r.background)
+    return r.report?.backgroundBlocks?.find((block) => block.agentId === r.agentId)?.reason ?? 'BACKGROUND_DENIED'
   if (r.dailyExceeded) return 'BUDGET_EXHAUSTED'
   return null
 }

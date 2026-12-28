@@ -35,7 +35,7 @@
 `drive runner` 接着运行[指派探针](../../../../tooling/auto-assignment.ts)。使用另一合成空间、真实 Worker 和浏览器、合成设备上报与交付，不访问个人账号。覆盖 B4、B7、R3、R5 的 AC-07、26、AC-BOT-11–13、AC-RUN-09、14、21 子项。按下列顺序核对同一轮 `runner-auto-assignment.ts.stdout` 及五张 `auto-` 图片，再核对下节七张 `review-` 图片。
 
 1. 新指派的唤醒进入 `ready` 后仍待接受，默认 `notify`，`notifyRuns=0`。打开 `bot-tab-activity`，选 `assignment-mode-accept`，L1 不勾选已有工作项，保存。新指派自动变为 `accepted`，`acceptOnlyRuns=0`。旧指派不变，另一个项目仍为仅通知。
-2. 撤下设备的后台批准。在 `assignment-level` 选 L2，选 `assignment-mode-execute`，核对已有指派默认未勾选。勾选 `assignment-include-pending` 并用 `assignment-save` 保存。`auto-policy.png` 记录保存前的选择，保存后用 REST 回读项目和策略。打开旧指派，`assignment-status` 与 API 均应显示 `BACKGROUND_DENIED`，见 `auto-waiting.png`。此时零执行。
+2. 撤下设备的后台批准。在 `assignment-level` 选 L2，选 `assignment-mode-execute`，核对已有指派默认未勾选。勾选 `assignment-include-pending` 并用 `assignment-save` 保存。`auto-policy.png` 记录保存前的选择，保存后用 REST 回读项目和策略。打开旧指派，`assignment-status` 与 API 均应显示 `BACKGROUND_DENIED`，见 `auto-waiting.png`。再上报同一 Agent 的 `BACKGROUND_QUOTA_ZERO`，核对工作项显示本机额度为零。两次均无执行。
 3. 恢复后台批准，不改派、不手动接单或派发。Thread 先显示等待领取。两次并发领取只能取到一个任务，之前为 `pending`，之后为 `accepted`。核对 Bot、Agent、绑定、唤醒关联的 Run ID 和 `background=true`。领取前 WEB-1 在「待处理」，领取后在「进行中」（`auto-progress.png`）。任务载荷、详情和 REST 状态须一致。
 4. 正式提交后、结束执行前，REST 应返回 `In Review`，工作说明修订号不变。执行结束不再增加工作项版本。`auto-result.png` 显示一份待评审结果，不再有等待提示。刷新看板，`auto-review.png` 中 WEB-1 在「评审中」，仅接单的 WEB-2 仍在「待处理」。检查 `workflow` 依次为 `To Do`、`In Progress`、`In Review`、`In Review`。再次领取为空，`runs=1`、`submissions=1`、`manualPosts` 两项均为 0。
 5. 另在专用测试库运行 `apps/api/bots/activity/assignment/assignment.test.ts`、`apps/api/bots/routing/automatic.test.ts` 和 [workflow.test.ts](../../../../apps/api/bots/routing/workflow.test.ts)，核对暂停与恢复、限额、撤权、改派、导入静默、撤回与重复调度。确认未提交不送审、重复交付不重复转换、保留后续阶段、自定义流程和角色限制生效。要验证真实独立进程的心跳和领取，另跑下方[安装包探针](#独立-runner-探针)。

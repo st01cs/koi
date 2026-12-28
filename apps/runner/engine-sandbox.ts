@@ -23,11 +23,20 @@ export function sandbox(
   args: string[],
   directory: string,
   cwd: string,
-  { authFile, engine }: { authFile?: string | undefined; engine?: Engine } = {},
+  {
+    authFile,
+    engine,
+    script,
+    offline,
+  }: { script?: string | undefined; offline?: boolean; authFile?: string | undefined; engine?: Engine } = {},
 ) {
   const checkout = !cwd.startsWith(`${directory}/`)
   const git = join(cwd, '.git')
-  const read = [binary, ...(authFile ? [authFile] : [])]
+  const read = [
+    binary,
+    ...(script ? [script.match(/^.*\/node_modules\/(?:@[^/]+\/)?[^/]+(?=\/)/)?.[0] ?? script] : []),
+    ...(authFile ? [authFile] : []),
+  ]
   const write = checkout ? [directory, cwd] : [directory]
   if (process.platform === 'darwin') {
     const subpaths = (paths: string[]) => paths.map((path) => `(subpath ${JSON.stringify(path)})`).join(' ')
@@ -40,7 +49,7 @@ export function sandbox(
       (allow ipc-posix-shm-read-data (ipc-posix-name "apple.cfprefs.${process.getuid!()}v1") (ipc-posix-name "apple.cfprefs.daemonv1"))`
         : ''
     const policy = `(version 1)(deny default)${codexServices}
-      (allow process* sysctl-read file-read-metadata network-outbound)
+      (allow process* sysctl-read file-read-metadata ${offline ? '' : 'network-outbound'})
       (allow file-read* (literal "/") ${subpaths([...system, '/System', '/dev', '/private/etc/ssl', '/private/etc/hosts', '/private/etc/resolv.conf', ...read])})
       (allow file-write* (literal "/dev/null"))
       (allow file-read* file-write* ${subpaths(write)})
@@ -54,7 +63,7 @@ export function sandbox(
     args: [
       '--die-with-parent',
       '--unshare-all',
-      '--share-net',
+      ...(offline ? [] : ['--share-net']),
       '--new-session',
       ...system.filter(existsSync).flatMap(bind),
       '--proc',

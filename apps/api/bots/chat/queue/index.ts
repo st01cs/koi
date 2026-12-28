@@ -100,7 +100,7 @@ export function registerTest(add: Register) {
     const {
       rows: [row],
     } = await c.db.query(
-      `select j.id,coalesce(${jobStatusSql},'untested') as status from agent_placements p
+      `select j.id,coalesce(${jobStatusSql},'untested') as status,j.test_failure_reason as reason from agent_placements p
        join routing_devices d on d.id=p.runner_id
        left join chat_jobs j on j.bot_id=p.bot_id and j.agent_id=p.agent_id and j.message_id is null
          and j.fingerprint=p.fingerprint and j.device_generation=d.generation
@@ -114,7 +114,7 @@ export function registerTest(add: Register) {
       [botId, z.uuid().parse(c.params.agentId)],
     )
     if (!row) fail(404, 'AGENT_NOT_FOUND')
-    return row
+    return row.reason ? row : { id: row.id, status: row.status }
   })
 }
 
@@ -235,10 +235,15 @@ async function processJob(db: PoolClient, job: Job, result?: ChatResult): Promis
       : null
   const success = reply && (!test || reply === 'OK')
   const next = !message ? 'failed' : !result ? 'running' : success ? 'passed' : 'failed'
+  let reason = null
+  if (test && next === 'failed') {
+    if (!message || !result) reason = 'denied'
+    else reason = 'error' in result ? (result.reason ?? result.error) : 'response'
+  }
   const changed = await db.query(
-    `update chat_jobs set status=$2,started_at=case when $2='running' then clock_timestamp() else started_at end
+    `update chat_jobs set status=$2,test_failure_reason=$3,started_at=case when $2='running' then clock_timestamp() else started_at end
      where id=$1 and expires_at>clock_timestamp()`,
-    [job.id, next],
+    [job.id, next, reason],
   )
   if (changed.rowCount) {
     if (!test) {

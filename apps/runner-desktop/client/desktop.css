@@ -112,16 +112,28 @@
 .rd-brand { margin-right: auto; gap: 10px; font-size: 15px; white-space: nowrap }
 .rd-brand svg { background: light-dark(transparent, #fff); border-radius: 8px }
 .rd-layout { display: flex; flex: 1; min-height: 0 }
-.rd nav {
+.rd-rail {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 3px;
   width: 222px;
-  overflow: auto;
-  padding: 12px 12px 10px;
   background: var(--rail);
   border-right: 1px solid var(--line);
+}
+.rd-version {
+  flex: none;
+  padding: 8px 22px 10px;
+  color: var(--muted);
+  font: 12px/1.5 ui-monospace, monospace;
+  user-select: text;
+}
+.rd nav {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: auto;
+  padding: 12px 12px 10px;
 }
 .rd nav button {
   position: relative;
@@ -226,7 +238,9 @@
 .rd[data-panel=true] select { font-size: 13px; padding: 5px 8px }
 @media (max-width: 560px) {
   .rd-layout { flex-direction: column }
-  .rd nav { flex-direction: row; width: auto; border: 0; border-bottom: 1px solid var(--line); padding: 6px }
+  .rd-rail { width: auto; border: 0; border-bottom: 1px solid var(--line) }
+  .rd nav { flex: none; flex-direction: row; padding: 6px }
+  .rd-version { padding: 4px 16px 8px }
   .rd nav button[data-group-start] { margin: 0 }
   .rd nav button[data-group-start]::before { display: none }
   .rd main { padding: 16px }

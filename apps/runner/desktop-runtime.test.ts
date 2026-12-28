@@ -231,3 +231,174 @@ it.for(['codex', 'claude', 'gemini', 'opencode'])(
     expect(store.pendingResults()).toBe(0)
   },
 )
+
+it('AC-RUN-02 requests a lease for workspace scratch work only after explicit work and background approval', async ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync('/tmp/koi-work-scope-')
+  const store = openStore(root)
+  const c = {
+    deviceId: uuid(),
+    ownerId: uuid(),
+    workspace: uuid(),
+    baseUrl: 'https://synthetic.invalid',
+    purpose: 'personal' as const,
+    alias: 'Synthetic',
+    secretRef: newSecretRef(),
+  }
+  store.saveConnection(c)
+  let quota = 0,
+    resources = true
+  const core = desktopCore(
+    store,
+    async (_, nonce) => nonce,
+    () => quota,
+    (background) => !background || resources,
+  )
+  const credential = uuid()
+  const runtime = createRuntime({
+    root,
+    store,
+    core,
+    pairing: { withCredential: async (_, use) => use(credential) },
+    enabled: () => true,
+  })
+  onTestFinished(async () => {
+    await runtime.close()
+    store.close()
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    rmSync(root, { recursive: true })
+  })
+  vi.stubEnv('HOME', root)
+  vi.stubEnv('CODEX_HOME', undefined)
+  vi.stubEnv('OPENAI_BASE_URL', undefined)
+  vi.stubEnv('CODEX_API_KEY', uuid())
+  writeFileSync(join(root, 'codex'), 'never invoke', { mode: 0o700 })
+  const catalog = await vi.importActual<typeof import('./tool-catalog.ts')>('./tool-catalog.ts')
+  vi.mocked(scanTools).mockImplementation(() => catalog.scanTools([root]))
+  const agentId = uuid(),
+    botId = uuid(),
+    scopeId = uuid(),
+    bindingId = uuid(),
+    projectId = uuid()
+  let workspaceId = uuid()
+  let supportsBackgroundBlocks = false
+  const leases: string[] = []
+  const reports: ReturnType<typeof report.parse>[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    if (url.endsWith('/lease')) {
+      leases.push(body.bindingId)
+      return Response.json({ job: null })
+    }
+    const input = report.parse(body)
+    reports.push(input)
+    const p = input.profiles![0]!
+    return Response.json({
+      runnerId: c.deviceId,
+      supportsBackgroundBlocks,
+      paused: false,
+      scanRequested: false,
+      lastSeen: new Date().toISOString(),
+      assignments: [
+        {
+          agentId,
+          botId,
+          model: 'synthetic',
+          engine: p.engine,
+          profile: p.key,
+          fingerprint: p.fingerprint,
+          mode: 'scratch',
+          bindingId,
+          projectId,
+          scopeId,
+          projectScope: { type: 'workspace', workspaceId },
+          bindings: [{ bindingId, projectId, projectKey: 'TEST' }],
+          background: true,
+        },
+      ],
+      homes: input.accepting
+        ? [
+            {
+              agentId,
+              botId,
+              revision: 1,
+              directives: [{ path: 'INSTRUCTIONS.md', version: 1, content: 'Synthetic only' }],
+            },
+          ]
+        : [],
+      pendingBindings:
+        input.backgroundAgents?.includes(agentId) && input.approved.includes(bindingId) ? [bindingId] : [],
+      chat: null,
+    })
+  })
+  const refresh = () => runtime.handle({ action: 'refresh' })
+  expect((await refresh()).agents[0]?.projects).toEqual([])
+  workspaceId = c.workspace
+  const view = await refresh()
+  expect(view.agents[0]?.projects).toEqual(['TEST'])
+  const request = view.requests.find((r) => r.id === view.agents[0]?.id)!
+  expect(request.status).toBe('pending')
+  expect(request.permissions).toEqual(expect.arrayContaining(['work', 'background']))
+  quota = 1
+  expect((await refresh()).agents[0]?.background?.limit).toBe(1)
+  expect(reports.at(-1)?.approvedAgents).toEqual([])
+  expect(reports.at(-1)?.backgroundAgents).toEqual([])
+  await runtime.handle({
+    action: 'approve',
+    id: request.id,
+    permissions: request.permissions.filter((p) => p !== 'background'),
+    minutes: 5,
+  })
+  await refresh()
+  expect(reports.at(-1)).toMatchObject({
+    approvedAgents: [agentId],
+    approved: [bindingId],
+    backgroundAgents: [],
+    accepting: true,
+  })
+  expect(reports.at(-1)?.backgroundBlocks).toBeUndefined()
+  supportsBackgroundBlocks = true
+  await refresh()
+  const denied = await refresh()
+  expect(denied.agents[0]?.background?.reported).toBe('BACKGROUND_PERMISSION_REQUIRED')
+  expect(reports.at(-1)?.backgroundBlocks).toEqual([{ agentId, reason: 'BACKGROUND_PERMISSION_REQUIRED' }])
+  quota = 0
+  expect(leases).toEqual([])
+  await runtime.handle({ action: 'approveBackground', id: request.id })
+  const blocked = await refresh()
+  expect(reports.at(-1)?.approved).toEqual([bindingId])
+  expect(reports.at(-1)?.backgroundAgents).toEqual([])
+  expect(reports.at(-1)?.backgroundBlocks).toEqual([{ agentId, reason: 'BACKGROUND_QUOTA_ZERO' }])
+  expect(blocked.agents[0]?.background).toMatchObject({ limit: 0, used: 0, resources: true })
+  expect(leases).toEqual([])
+  quota = 1
+  resources = false
+  expect((await refresh()).agents[0]?.background).toMatchObject({ limit: 1, resources: false })
+  expect(reports.at(-1)?.backgroundAgents).toEqual([])
+  expect(reports.at(-1)?.backgroundBlocks).toEqual([{ agentId, reason: 'BACKGROUND_RESOURCE_BLOCKED' }])
+  resources = true
+  expect((await refresh()).agents[0]?.background?.reported).toBe('eligible')
+  expect(reports.at(-1)?.backgroundBlocks).toBeUndefined()
+  expect(reports.at(-1)?.backgroundAgents).toEqual([agentId])
+  expect(leases).toEqual([bindingId])
+  const run = uuid()
+  const scope = core.policy.inspect().requests.find((r) => r.id === request.id)!.scope
+  await core.execute(
+    { id: run, approval: request.id, scope, permissions: request.permissions, deadline: Date.now() + 60000 },
+    async () => {
+      await refresh()
+      expect(reports.at(-1)).toMatchObject({ accepting: false, backgroundAgents: [agentId] })
+      expect(leases).toEqual([bindingId])
+    },
+  )
+  expect((await refresh()).agents[0]?.background).toMatchObject({ limit: 1, used: 1 })
+  expect(reports.at(-1)?.backgroundAgents).toEqual([])
+  expect(reports.at(-1)?.backgroundBlocks).toEqual([{ agentId, reason: 'BACKGROUND_QUOTA_EXHAUSTED' }])
+  quota = 2
+  await runtime.handle({ action: 'revoke', id: request.id })
+  await refresh()
+  expect(reports.at(-1)?.approved).toEqual([])
+  expect(leases).toEqual([bindingId])
+})

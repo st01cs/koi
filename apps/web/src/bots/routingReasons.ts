@@ -1,5 +1,12 @@
 import type { useText } from '../ui.tsx'
 
+export function backgroundGuidance(t: ReturnType<typeof useText>) {
+  return t(
+    '平台每日上限与本机后台额度分开设置。请在 Runner 桌面端的 Agents 页核对后台批准、资源策略和本机额度（默认 0 次/天）。使用独立 CLI 时，请在本机运行 koi-runner approve 核对授权。',
+    'The platform daily limit is separate from the local background quota. On the Agents page in Runner desktop, check background approval, resource policy and local quota. The desktop quota defaults to 0 runs/day. For the standalone CLI, run koi-runner approve locally to review access.',
+  )
+}
+
 export function routingReasons(t: ReturnType<typeof useText>): Record<string, string> {
   return {
     AGENT_DISABLED: t('启用 Agent。', 'Enable an Agent.'),
@@ -29,9 +36,22 @@ export function routingReasons(t: ReturnType<typeof useText>): Record<string, st
       '暂无执行配置，请在 Bot 的 Agent 页添加。',
       'No execution configuration. Add an Agent to this Bot.',
     ),
-    BACKGROUND_DENIED: t(
-      '未获后台授权，请核对 Agent 的项目权限和 Runner 本机批准。',
-      'Background access denied. Check the Agent’s project permissions and local Runner approval.',
+    BACKGROUND_DENIED: `${t('后台执行条件未满足。请核对平台是否开启后台执行和 Runner 最近一次心跳。', 'Background execution unavailable. Check the platform setting and the latest Runner heartbeat.')} ${backgroundGuidance(t)}`,
+    BACKGROUND_PERMISSION_REQUIRED: t(
+      'Runner 未批准后台执行。请在桌面端 Agents 页核对账号并补充后台授权。',
+      'Background permission missing. Review the account in Runner desktop under Agents and approve background execution.',
+    ),
+    BACKGROUND_QUOTA_ZERO: t(
+      '本机后台额度为 0。请在 Runner 桌面端 Agents 页核对账号并设置每日次数。',
+      'Local background quota is zero. Review the account and set a daily limit in Runner desktop under Agents.',
+    ),
+    BACKGROUND_QUOTA_EXHAUSTED: t(
+      '本机账号今日后台额度已用尽。可等待次日重置或在 Agents 页调整。',
+      'Local background quota exhausted. Wait for the daily reset or adjust the limit under Agents.',
+    ),
+    BACKGROUND_RESOURCE_BLOCKED: t(
+      '本机资源策略暂停后台执行。请在 Runner 的「资源与策略」查看原因，恢复后自动重试。',
+      'Local resource policy is blocking background work. Check Resources and policies in Runner. Retry is automatic.',
     ),
     DETACHED: t('Agent 已解除关联，请重新接入。', 'Agent detached. Connect an Agent again.'),
     DRAINING: t('Agent 即将解除关联，暂不接收新工作。', 'Agent draining. It cannot take new work.'),

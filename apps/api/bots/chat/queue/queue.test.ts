@@ -178,6 +178,24 @@ test.skipIf(!local)(
   },
 )
 
+test.skipIf(!local).each([
+  [{ error: 'failed', reason: 'network' }, 'network'],
+  [{ error: 'timeout' }, 'timeout'],
+  [{ text: 'unexpected synthetic output' }, 'response'],
+] as const)('AC-RUN-08 live test reports only a classified failure for %j', async (result, reason) => {
+  const { call, report, close } = await fixture()
+  try {
+    const path = '/bots/:botId/onboarding/:agentId/test'
+    const { id } = await call<{ id: string }>('POST ' + path, { confirm: true })
+    expect(await report()).toMatchObject({ id, test: true })
+    await expect(report({ chatResult: { id, error: 'failed', reason: 'raw synthetic log' } })).rejects.toThrow()
+    await report({ chatResult: { id, ...result } })
+    expect(await call('GET ' + path)).toEqual({ id, status: 'failed', reason })
+  } finally {
+    await close()
+  }
+})
+
 test.skipIf(!local)('a diagnostic uses the last available Bot slot and counts toward its daily budget', async () => {
   const { db, call, botId, send, read, report, close } = await fixture()
   try {

@@ -15,7 +15,9 @@ import time
 from pathlib import Path
 
 out = Path(tempfile.mkdtemp(prefix="preview-", dir=Path.cwd() / ".audit/desktop"))
-app = out / "Runner.app"
+version = os.environ["KOI_RUNNER_VERSION"]
+stage = out / "stage"
+app = stage / "Runner.app"
 mac = app / "Contents/MacOS"
 mac.mkdir(parents=True)
 res = app / "Contents/Resources"
@@ -68,7 +70,8 @@ identifier = "io.koi.runner.development"
             CFBundlePackageType="APPL",
             CFBundleShortVersionString="0.0.1",
             CFBundleVersion="1",
-            KoiStoreSchema=9,
+            KoiBuildID=version,
+            KoiStoreSchema=10,
             KoiProtocol=1,
             LSUIElement=True,
             LSMinimumSystemVersion="14.0",
@@ -77,9 +80,16 @@ identifier = "io.koi.runner.development"
 )
 sp.run(["codesign", "--force", "--sign", "-", app], check=True)
 sp.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
-archive = out / "Runner.zip"
-sp.run(["ditto", "-c", "-k", "--keepParent", app, archive], check=True)
-print(archive, hashlib.sha256(archive.read_bytes()).hexdigest(), flush=True)
+candidate = out / "Runner.zip.partial"
+sp.run(["ditto", "-c", "-k", "--keepParent", app, candidate], check=True)
+shutil.rmtree(stage)
+sp.run(["ditto", "-x", "-k", candidate, out], check=True)
+app = out / "Runner.app"
+gui = app / "Contents/MacOS/runner"
+launcher = app / "Contents/Resources/koi-runner"
+sp.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["KoiBuildID"] == version
+sp.run(["node", "apps/runner-desktop/verify-archive.mjs", out, version], check=True)
 
 with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
     env = {**os.environ, "KOI_PREVIEW_HOME": home}
@@ -93,6 +103,7 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
         for _ in range(60):
             try:
                 state = cli("status")
+                assert state.get("buildId") == version, "Running service build mismatch"
                 if state["paused"] is paused:
                     print("status", state, flush=True)
                     return state["pid"]
@@ -102,6 +113,7 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
         raise TimeoutError("No matching status")
 
     try:
+        assert cli("version")["version"] == version, "CLI build mismatch"
         cli("start")
         pid = wait(False)
         for args, code in [
@@ -165,6 +177,15 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
                     assert proc.poll() is None
                     lines = (out / "gui.log").read_text().splitlines()
                     assert "unexpected-tray-title" not in lines
+                    button = next(
+                        (line for line in lines if line.startswith("tray-button ")),
+                        None,
+                    )
+                    assert button, "No visible menu bar button with a fitted image"
+                    (out / "tray-button.png").write_bytes(
+                        base64.b64decode(button.split()[1], validate=True)
+                    )
+                    print("AppKit status button visible with fitted icon: PASS")
                     frames = [
                         base64.b64decode(line.split()[1], validate=True)
                         for line in lines
@@ -225,3 +246,7 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
             report["audit"]["events"] > 0 and not (Path(home) / "control.sock").exists()
         )
         print("Offline doctor reads counts without restarting service: PASS")
+
+if not manual:
+    archive = candidate.rename(out / f"Runner-{version}.zip")
+    print(archive, hashlib.sha256(archive.read_bytes()).hexdigest(), flush=True)

@@ -89,6 +89,15 @@ export const browserPair = z.discriminatedUnion('step', [
   }),
 ])
 export const pair = z.strictObject({ pairCode: secret })
+export const backgroundBlock = z.strictObject({
+  agentId: id,
+  reason: z.enum([
+    'BACKGROUND_PERMISSION_REQUIRED',
+    'BACKGROUND_QUOTA_ZERO',
+    'BACKGROUND_QUOTA_EXHAUSTED',
+    'BACKGROUND_RESOURCE_BLOCKED',
+  ]),
+})
 export const report = z.strictObject({
   credential: secret,
   accepting: z.boolean(),
@@ -100,6 +109,7 @@ export const report = z.strictObject({
     .max(200)
     .optional(),
   approvedAgents: z.array(id).max(200).optional(),
+  backgroundBlocks: z.array(backgroundBlock).max(200).optional(),
   backgroundAgents: z.array(id).max(200).optional(),
   profiles: z.array(profile).max(100).optional(),
   scannedAt: z.iso.datetime().optional(),

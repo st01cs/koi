@@ -7,6 +7,8 @@ mod d0;
 #[cfg(feature = "preview")]
 mod instance;
 #[cfg(feature = "preview")]
+mod picker;
+#[cfg(feature = "preview")]
 mod shell;
 
 fn main() {

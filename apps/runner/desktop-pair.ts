@@ -1,3 +1,4 @@
+import { desktopTransport, trustCommand, checkTLS, tlsError } from './desktop-tls.ts'
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
@@ -88,30 +89,36 @@ export function keychain(
     child.stdin?.on('error', () => reject(Error('KEYCHAIN_UNAVAILABLE'))).end(value ? JSON.stringify(value) : '')
   })
 }
-async function post(c: Target, path: 'pair' | 'renew', body: object) {
-  const response = await fetch(`${c.baseUrl}${product.apiV2}/devices/${c.deviceId}/${path}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-workspace-id': c.workspace },
-    body: JSON.stringify(body),
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
-  })
-  if (!response.ok) throw Error('DEVICE_DENIED')
-  const data: unknown = await response.json()
-  z.object({ runnerId: z.literal(c.deviceId) }).parse(data)
-  return data
-}
-async function revoke(c: Target, credential: string) {
-  try {
-    return z
-      .object({ disconnected: z.literal(true) })
-      .safeParse(await post(c, 'renew', { credential, disconnect: true })).success
-  } catch {
-    return false
+class PairFailure extends Error {
+  constructor(readonly problem: string) {
+    super('PAIRING_FAILED')
   }
 }
-
 export function createPairing(store: DesktopStore, vault: typeof keychain = keychain) {
+  const send = desktopTransport(store)
+  async function post(c: Target, path: 'pair' | 'renew', body: object) {
+    const response = await send(`${c.baseUrl}${product.apiV2}/devices/${c.deviceId}/${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-workspace-id': c.workspace },
+      body: JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!response.ok) throw new PairFailure(response.status === 403 ? 'denied' : 'service')
+    const data: unknown = await response.json()
+    z.object({ runnerId: z.literal(c.deviceId) }).parse(data)
+    return data
+  }
+  async function revoke(c: Target, credential: string) {
+    try {
+      return z
+        .object({ disconnected: z.literal(true) })
+        .safeParse(await post(c, 'renew', { credential, disconnect: true })).success
+    } catch {
+      return false
+    }
+  }
+
   const busy = new Set<string>()
   const scope = (c: Target) => JSON.stringify([c.baseUrl, c.workspace])
   const find = (c: Target) => store.connections().find((row) => scope(row) === scope(c))
@@ -208,7 +215,12 @@ export function createPairing(store: DesktopStore, vault: typeof keychain = keyc
   async function handle(input: unknown): Promise<unknown> {
     const step = browserCommand.safeParse(input)
     if (step.success)
-      return browser(step.data).catch(() => {
+      return browser(step.data).catch((error) => {
+        if (error instanceof PairFailure) throw error
+        if (error instanceof Error && error.message === 'PAIRING_EXPIRED') throw new PairFailure('expired')
+        if (error instanceof Error && error.message === 'ALREADY_CONNECTED') throw new PairFailure('connected')
+        if (error instanceof TypeError || error?.code || error?.name === 'TimeoutError')
+          throw new PairFailure(tlsError(error))
         throw Error('PAIRING_FAILED')
       })
     const parsed = command.safeParse(input)
@@ -272,5 +284,23 @@ export function createPairing(store: DesktopStore, vault: typeof keychain = keyc
     }
     return use(credential)
   }
-  return { handle, withCredential }
+  async function gui(input: unknown) {
+    const trust = await trustCommand(store, input)
+    if (trust) return trust
+    const parsed = browserCommand.or(command).safeParse(input)
+    if (parsed.success && (parsed.data.action === 'browserStart' || parsed.data.action === 'connect')) {
+      try {
+        await checkTLS(store, parsed.data.baseUrl)
+      } catch (error) {
+        return { problem: tlsError(error) }
+      }
+    }
+    try {
+      return await handle(input)
+    } catch (error) {
+      if (error instanceof PairFailure) return { problem: error.problem }
+      throw error
+    }
+  }
+  return { handle, gui, withCredential }
 }

@@ -23,13 +23,22 @@ export class ClientError extends Error {
     this.name = 'ClientError'
   }
 }
-export type ClientOptions = { version?: 'v1' | 'v2'; baseUrl?: string; token?: string; workspace?: string }
+export type Transport = (url: string, init: RequestInit) => Promise<Response>
+export type ClientOptions = {
+  transport?: Transport
+  version?: 'v1' | 'v2'
+  baseUrl?: string
+  token?: string
+  workspace?: string
+}
 export class Client {
   version: 'v1' | 'v2'
   baseUrl: string
   token: string | undefined
   workspace: string | undefined
+  private readonly transport: Transport
   constructor(opts: ClientOptions = {}) {
+    this.transport = opts.transport ?? ((url, init) => fetch(url, init))
     this.baseUrl = (opts.baseUrl ?? '').replace(/\/$/, '')
     this.version = opts.version ?? 'v1'
     this.token = opts.token
@@ -48,7 +57,7 @@ export class Client {
     if (this.workspace) headers['X-Workspace-Id'] = this.workspace
     if (key) headers['Idempotency-Key'] = key
     if (body !== undefined) headers['Content-Type'] = 'application/json'
-    const res = await fetch(this.baseUrl + (version === 'v2' ? product.apiV2 : product.api) + path, {
+    const res = await this.transport(this.baseUrl + (version === 'v2' ? product.apiV2 : product.api) + path, {
       method,
       headers,
       credentials: 'include',
@@ -162,7 +171,7 @@ export class Client {
     const headers: Record<string, string> = {}
     if (this.token) headers.Authorization = `Bearer ${this.token}`
     if (this.workspace) headers['X-Workspace-Id'] = this.workspace
-    const r = await fetch(
+    const r = await this.transport(
       `${this.baseUrl}${this.version === 'v2' ? product.apiV2 : product.api}/files/${encodeURIComponent(id)}`,
       {
         headers,

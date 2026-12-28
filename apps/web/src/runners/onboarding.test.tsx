@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import type { Profile } from '../../../../packages/operations/onboarding.ts'
 import { type Actor, Client } from '../../../../packages/sdk/index.ts'
+import { routingReasons } from '../bots/routingReasons.ts'
 import { type Lang, Language } from '../ui.tsx'
 import { Checks, WorkStatus } from './diagnostics.tsx'
 import { canMap, Environment, ScopeSummary } from './Environment.tsx'
@@ -175,6 +176,32 @@ it('AC-RUN-09 remaps to chat without modifying background grants or limits', () 
   expect(mapping(choice)).toEqual({ mode: 'scratch', projectScope: { type: 'none' } })
 })
 
+it('AC-RUN-09 distinguishes platform limits from local quotas after work approval', () => {
+  const approved: Agent = {
+    ...agent,
+    background: true,
+    dailyRuns: 20,
+    bindings: agent.bindings!.filter((b) => b.approved) ?? [],
+  }
+  const status = (a: Agent) =>
+    renderToStaticMarkup(
+      <Language.Provider value="en">
+        <WorkStatus agent={a} projects={projects} />
+      </Language.Provider>,
+    )
+  for (const text of [status(approved), routingReasons((_, en) => en).BACKGROUND_DENIED]) {
+    expect(text).toContain('platform daily limit')
+    expect(text).toContain('Agents')
+    expect(text).toContain('background approval, resource policy and local quota')
+    expect(text).toContain('defaults to 0')
+    expect(text).toContain('koi-runner approve')
+  }
+  expect(status({ ...approved, dailyExceeded: true })).not.toContain('local quota')
+  expect(status({ ...approved, capabilities: { ...agent.capabilities, autonomous: true } })).not.toContain(
+    'local quota',
+  )
+})
+
 it('AC-RUN-21 checks the issue project and its local approval rather than the primary project', () => {
   expect(allowsProject(agent, project.id, 'test')).toBe(true)
   expect(allowsProject(agent, project.id, 'test', 'approved')).toBe(true)
@@ -267,6 +294,7 @@ it('shows Home sync separately from local approval and never treats missing sync
   }
   expect(checks()).toContain('Bot Home · Unverified')
   expect(checks('pending')).toContain('Waiting for device sync')
+  expect(checks('pending')).toContain('Saving quota does not grant approval')
   expect(checks('synced')).toContain('Bot Home · Synced')
   expect(checks('synced')).toContain('koi-runner approve')
   expect(checks('conflict')).toContain('Conflict. Check the local copy')

@@ -5,9 +5,15 @@ type Props = {
   selected?: string | undefined
   page: 'agents' | 'pending' | 'permissions' | 'tools' | 'running' | 'history'
   zh: boolean
+  saveLimit: (input: { action: 'limit'; account: string; limit: number }) => Promise<unknown>
   call: (input: unknown) => Promise<unknown>
 }
 const labels = {
+  eligible: ['已上报可执行', 'Reported eligible'],
+  BACKGROUND_PERMISSION_REQUIRED: ['缺少工作项或后台授权', 'Work or background permission missing'],
+  BACKGROUND_QUOTA_ZERO: ['额度为零', 'Zero quota'],
+  BACKGROUND_QUOTA_EXHAUSTED: ['额度已用尽', 'Quota exhausted'],
+  BACKGROUND_RESOURCE_BLOCKED: ['资源策略受限', 'Resource policy blocked'],
   work: ['已列项目的隔离工作项', 'Isolated work for listed projects'],
   background: ['后台执行（受额度限制）', 'Background work subject to quota'],
   device: ['设备', 'Device'],
@@ -41,7 +47,7 @@ const labels = {
   login: ['未找到可用的本机配置', 'No usable local configuration'],
   unsupported: ['不支持自定义地址', 'Custom endpoint unsupported'],
 }
-export function Runtime({ page, zh, call, selected }: Props) {
+export function Runtime({ page, zh, call, selected, saveLimit }: Props) {
   const t = (cn: string, en: string) => (zh ? cn : en)
   const label = (key: string) => (Object.hasOwn(labels, key) ? labels[key as keyof typeof labels][zh ? 0 : 1] : key)
   const [query, search] = useState('')
@@ -55,13 +61,14 @@ export function Runtime({ page, zh, call, selected }: Props) {
   useEffect(() => {
     request.current = call
   }, [call])
-  async function act(input: unknown) {
+  async function act(input: unknown, quota?: Parameters<Props['saveLimit']>[0]) {
     if (changing.current) return
     changing.current = true
     setBusy(true)
     setError(false)
     const id = ++sequence.current
     try {
+      if (quota) await saveLimit(quota)
       const data = (await request.current(input)) as RuntimeView
       if (sequence.current === id) setView(data)
     } catch {
@@ -271,6 +278,129 @@ export function Runtime({ page, zh, call, selected }: Props) {
                           {a.alias} · {a.bot} · {a.engine} · {a.model}
                           {a.selectedModel !== a.model && ` → ${a.selectedModel}`} · {t('账号', 'Account')} {a.account}
                         </p>
+                        {!a.background && (
+                          <p>
+                            {t(
+                              '后台执行未启用或本地服务版本过旧，无法补充后台授权。',
+                              'Background approval is unavailable. Background execution is disabled or the local service is outdated.',
+                            )}
+                          </p>
+                        )}
+                        {a.background && (
+                          <div>
+                            <p>
+                              {t('后台执行 · 本机账号今日已用', 'Background · Local account used today')}{' '}
+                              {a.background.used} / {a.background.limit}
+                              {a.background.platform != null &&
+                                ` · ${t('平台每日上限', 'Platform daily limit')} ${a.background.platform}`}
+                            </p>
+                            <p>
+                              {t('最近一次成功心跳 · 后台资格', 'Last successful heartbeat · Background eligibility')}{' '}
+                              {a.background.reported ? label(a.background.reported) : t('待确认', 'Unconfirmed')}
+                            </p>
+                            {r.status === 'approved' &&
+                              r.permissions.includes('work') &&
+                              r.permissions.includes('background') && (
+                                <p>
+                                  {t(
+                                    '工作项和后台执行均已授权，无需补充。后台额度和执行资格另行判断。',
+                                    'Work and background execution are already approved. No further approval is needed. Quota and eligibility are checked separately.',
+                                  )}
+                                </p>
+                              )}
+                            {r.status === 'approved' && !r.permissions.includes('work') && (
+                              <p>
+                                {t(
+                                  '缺少工作项授权。请撤销后重新申请，审批时勾选工作项和后台执行。',
+                                  'Work permission missing. Revoke and request again, then select work and background execution.',
+                                )}
+                              </p>
+                            )}
+                            {r.status === 'approved' &&
+                              r.permissions.includes('work') &&
+                              !r.permissions.includes('background') && (
+                                <div>
+                                  <p>
+                                    {t(
+                                      '工作项已批准，后台执行尚未批准。补充授权沿用原到期时间，等待中的任务可能立即执行并产生费用。',
+                                      'Work approved, background execution not approved. Adding it keeps the original expiry. Pending jobs may start immediately and incur charges.',
+                                    )}
+                                  </p>
+                                  <button
+                                    type="button"
+                                    disabled={busy || a.state !== 'online'}
+                                    onClick={() => act({ action: 'approveBackground', id: r.id })}
+                                  >
+                                    {t('验证并补充后台授权', 'Verify and approve background execution')}
+                                  </button>
+                                </div>
+                              )}
+                            {a.background.limit === 0 ? (
+                              <p>
+                                {t(
+                                  '本机后台额度为 0，无法自动接单执行。',
+                                  'Local quota is zero. Automatic execution is blocked.',
+                                )}
+                              </p>
+                            ) : (
+                              a.background.used >= a.background.limit && (
+                                <p>{t('本机今日后台额度已用尽。', 'Local daily quota exhausted.')}</p>
+                              )
+                            )}
+                            {!a.background.resources && (
+                              <p>
+                                {t(
+                                  '本机暂不接收后台任务，请查看「资源与策略」及服务状态。',
+                                  'Background work is paused. Check Resources and policies and the service status.',
+                                )}
+                              </p>
+                            )}
+                            <strong>{t('调整本机后台额度', 'Adjust local background quota')}</strong>
+                            <p>
+                              {t(
+                                '保存额度不会授予权限。自动接单需要另行批准工作项和后台执行两项权限。',
+                                'Saving the quota grants no permissions. Automatic execution requires separate approval for both work and background execution.',
+                              )}
+                            </p>
+                            {r.status !== 'pending' && r.status !== 'approved' && (
+                              <p>
+                                {t(
+                                  '请点击「重新申请」，再批准这两项权限。',
+                                  'Select Request again, then approve both permissions.',
+                                )}
+                              </p>
+                            )}
+                            <form
+                              key={`${a.account}:${a.background.limit}`}
+                              onSubmit={(e) => {
+                                e.preventDefault()
+                                const limit = Number(new FormData(e.currentTarget).get('limit'))
+                                void act({ action: 'status' }, { action: 'limit', account: a.account, limit })
+                              }}
+                            >
+                              <p>
+                                {t(
+                                  '同一账号的所有 Agent 共享额度。提高额度可能让等待中的任务自动执行并产生费用。',
+                                  'All Agents using this account share this limit. Raising it may start pending jobs and incur charges.',
+                                )}
+                              </p>
+                              <label>
+                                {t('每日次数', 'Starts per day')}{' '}
+                                <input
+                                  type="number"
+                                  name="limit"
+                                  required
+                                  min={0}
+                                  max={10000}
+                                  defaultValue={a.background.limit}
+                                />
+                              </label>
+                              <button type="submit" disabled={busy}>
+                                {t('验证并保存额度', 'Verify and save quota')}
+                              </button>
+                            </form>
+                          </div>
+                        )}
                         {a.repository && (
                           <p>
                             {t('隔离写入仓库副本', 'Write isolated repository copy')} · {a.repository.alias} ·{' '}
@@ -292,7 +422,7 @@ export function Runtime({ page, zh, call, selected }: Props) {
                         {t('到期', 'Expires')} · {new Date(r.expires).toLocaleString()}
                       </p>
                     )}
-                    {r.status === 'pending' && a && page !== 'agents' ? (
+                    {r.status === 'pending' && a ? (
                       <form
                         onSubmit={(e) => {
                           e.preventDefault()
@@ -307,8 +437,8 @@ export function Runtime({ page, zh, call, selected }: Props) {
                       >
                         <p>
                           {t(
-                            '隔离聊天和测试可能产生费用。工作项与后台执行须另行勾选。',
-                            'Isolated chat and tests may incur charges. Work and background processing require explicit selection.',
+                            '隔离聊天和测试可能产生费用。工作项与后台执行须另行勾选。授权到期后将停止接单。',
+                            'Isolated chat and tests may incur charges. Select work and background explicitly. Intake stops when approval expires.',
                           )}
                         </p>
                         <div className="rd-actions">
@@ -348,13 +478,9 @@ export function Runtime({ page, zh, call, selected }: Props) {
                             {t('撤销授权', 'Revoke')}
                           </button>
                         ) : r.status === 'pending' ? (
-                          a ? (
-                            <p>{t('请在待处理事项中审批。', 'Review in Needs attention.')}</p>
-                          ) : (
-                            <button type="button" disabled={busy} onClick={() => act({ action: 'deny', id: r.id })}>
-                              {t('拒绝', 'Deny')}
-                            </button>
-                          )
+                          <button type="button" disabled={busy} onClick={() => act({ action: 'deny', id: r.id })}>
+                            {t('拒绝', 'Deny')}
+                          </button>
                         ) : (
                           a && (
                             <button

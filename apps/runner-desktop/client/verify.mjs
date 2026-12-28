@@ -1,5 +1,7 @@
 // Run from the repository root with node --import tsx apps/runner-desktop/client/verify.mjs
-import { readFileSync, mkdtempSync, rmSync, mkdirSync, realpathSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:https'
+import { writeFileSync, readFileSync, mkdtempSync, rmSync, mkdirSync, realpathSync } from 'node:fs'
 import { offlineDoctor } from '../../runner/desktop-offline.ts'
 import { startDesktop } from '../../runner/desktop-service.ts'
 import { request } from '../../../packages/runner-client/index.ts'
@@ -16,17 +18,34 @@ import {createRoot} from 'react-dom/client'
 import {Desktop} from './Desktop.tsx'
 let paused=false,stopped=false
 window.calls=[]
+let quota=0
 async function request(command,input){
  if(location.pathname==='/service')return window.bridge(command,input)
+ if(command==='runtime'&&input?.action==='approveBackground'){
+   if(input.id!=='sample')throw Error('wrong approval')
+   window.supplemented=true
+   input={action:'status'}
+ }
+ if(command==='runtime'&&input?.action==='approve')window.calls.push('runtime:approve')
+ if(command==='resources'&&input?.action==='limit'){
+   if(input.account!=='synthetic-account')throw Error('wrong account')
+   quota=input.limit
+   return {data:{}}
+ }
+ if(command==='runtime'&&input?.action==='status'&&window.showQuota)return {data:{
+   enabled:true,isolated:true,devices:[],agents:[{id:'sample',state:'online',name:'Synthetic Agent',bot:'Example',alias:'Example Mac',engine:'codex',account:'synthetic-account',projects:['TEST'],background:{limit:quota,used:0,platform:20,resources:true,reported:window.supplemented?'eligible':'BACKGROUND_PERMISSION_REQUIRED'}}],
+   requests:[{id:'sample',status:window.approvalState,permissions:window.approvalState==='approved'&&!window.supplemented?['work']:['work','background']}]
+ }}
+ if(input?.action==='catalog')return {data:{items:[],directories:[],accounts:[]}}
  window.calls.push(command)
  if(window.rejectNext){window.rejectNext=false;throw Error('private error')}
  if(command==='pause')paused=true
  if(command==='resume')paused=false
  if(command==='emergency-stop'){stopped=true;paused=true}
  if(command==='recover')throw Error('declined')
- return {paused,mode:stopped?'stopped':paused?'paused':'ready',pid:42,tools:command==='tools'?[{name:'Example',path:'/synthetic/tool',fingerprint:'abc'}]:[]}
+ return {buildId:'abc123.001234',paused,mode:stopped?'stopped':paused?'paused':'ready',pid:42,tools:command==='tools'?[{name:'Example',path:'/synthetic/tool',fingerprint:'abc'}]:[]}
 }
-createRoot(document.body).render(<Desktop panel={location.pathname==='/panel'} request={request} offline={()=>window.offline()} openWindow={()=>window.opened=true}/>)`,
+createRoot(document.body).render(<Desktop version="abc123.001234" panel={location.pathname==='/panel'} request={request} offline={()=>window.offline()} openWindow={()=>window.opened=true}/>)`,
   },
   bundle: true,
   jsx: 'automatic',
@@ -55,6 +74,11 @@ try {
         ? page.addStyleTag({ content: file.text })
         : page.addScriptTag({ content: file.text }))
   }
+  async function checkVersion() {
+    const version = page.getByText('abc123.001234', { exact: true })
+    const box = await version.boundingBox()
+    assert(box && box.x < 32 && Math.abs(box.y + box.height - 640) < 2)
+  }
   const click = (name) => page.getByRole('button', { name }).click()
   await render('panel', 320)
   await click('Pause intake')
@@ -67,6 +91,7 @@ try {
   await click('Scan tools')
   await page.getByText('Example').waitFor()
   assert.deepEqual(await page.evaluate(() => window.calls), ['status', 'pause', 'resume', 'pause', 'status', 'tools'])
+  await checkVersion()
   await page.screenshot({ path: '.audit/desktop/panel-en.png' })
   await click('Emergency stop')
   await click('Authenticate to recover')
@@ -79,6 +104,7 @@ try {
   await render('window', 880)
   await page.getByText('预览服务在线，未启用真实执行').waitFor()
   assert.equal(await page.locator('.rd').evaluate((el) => getComputedStyle(el).colorScheme), 'dark')
+  await checkVersion()
   await page.screenshot({ path: '.audit/desktop/overview-zh.png' })
   const buttons = page.locator('nav button')
   assert.equal(await buttons.count(), 13)
@@ -97,10 +123,43 @@ try {
   await buttons.first().press('End')
   await page.keyboard.press('Enter')
   await page.getByLabel('Theme').waitFor()
+  await page.evaluate(() => { window.showQuota = true; window.approvalState = 'expired' })
+  await click('Resources and policies')
+  await click('Manage local background quota and approvals in Agents')
+  await page.getByText('Request again', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('Starts per day').count(), 1)
+  await page.evaluate(() => (window.approvalState = 'pending'))
+  await click('Needs attention')
+  await page.getByText('Synthetic Agent').waitFor()
+  assert.equal(await page.getByLabel('Starts per day').count(), 1)
+  await click('Agents')
+  await page.getByText(/Local quota is zero/).waitFor()
+  await page.getByText(/Platform daily limit 20/).waitFor()
+  await page.getByText('Adjust local background quota').waitFor()
+  await page.getByLabel('Starts per day').fill('2')
+  await click('Verify and save quota')
+  await page.getByText(/Local account used today 0 \/ 2/).waitFor()
+  assert(await page.getByText(/Local quota is zero/).isHidden())
+  assert.equal(await page.locator('input[name=permissions]:checked').count(), 0)
+  await page.getByRole('button', { name: 'Verify and approve' }).waitFor({ timeout: 2000 })
+  assert(!(await page.evaluate(() => window.calls.includes('runtime:approve'))))
+  await page.screenshot({ path: '.audit/desktop/background-quota.png' })
+  await page.evaluate(() => (window.approvalState = 'approved'))
+  await click('Authorizations')
+  await page.getByText('Revoke', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('Starts per day').inputValue(), '2')
+  await page.getByText(/Work approved, background execution not approved/).waitFor()
+  await page.screenshot({path:'.audit/desktop/background-missing.png'})
+  await click('Verify and approve background execution')
+  await page.getByText(/Reported eligible/).waitFor()
+  assert.equal(await page.getByLabel('Starts per day').inputValue(), '2')
+  assert.equal(await page.getByRole('button',{name:'Verify and approve background execution'}).count(),0)
+  console.log('Work-only approval: explicit background supplement, quota unchanged')
+  console.log('Synthetic Agent: zero local quota diagnosed, correct account updated, platform limit unchanged')
+  await page.evaluate(() => (window.showQuota = false))
   await click('Tools and accounts')
-  await click('Scan tools')
-  await page.locator('summary').click()
-  await page.getByText('/synthetic/tool').waitFor()
+  await click('Scan again')
+  await page.getByLabel('Directory or tool file path').waitFor()
   await click('Hide navigation')
   await page.keyboard.press('Control+,')
   await page.getByLabel('Theme').waitFor()
@@ -135,6 +194,84 @@ try {
     await page.locator('[aria-busy="true"]').first().waitFor({ state: 'hidden' })
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const label = await button.innerText()
+    if (label === 'Tools and accounts') {
+      const path = `${root}/codex`
+      writeFileSync(path, '#!/bin/sh\n[ "$1" = --version ] && echo 9.8.7\n', { mode: 0o700 })
+      await page.getByLabel('Directory or tool file path').fill(path)
+      await page.locator('.tm-manager').getByRole('button', { name: 'Add', exact: true }).click()
+      const item = page.locator('.tm-item').filter({ hasText: path })
+      await item.getByRole('button', { name: 'Verify version' }).click()
+      await item.getByRole('button', { name: 'Confirm' }).click()
+      await page.getByText('Version verified.').waitFor({ timeout: 10000 })
+      assert.match(await item.innerText(), /9\.8\.7/)
+      console.log('Manual tool registration and isolated version check over GUI IPC passed')
+    }
+    if (label === 'Services and spaces') {
+      const toggle = page.getByText('Pair with a code', { exact: true })
+      const code = page.getByLabel('One-time code')
+      await toggle.waitFor()
+      assert(await code.isHidden())
+      assert(await page.getByRole('button', { name: 'Start browser pairing' }).isVisible())
+      await toggle.click()
+      await code.fill('synthetic')
+      await toggle.click()
+      assert(await code.isHidden())
+      await toggle.press('Enter')
+      assert.equal(await code.inputValue(), 'synthetic')
+      await code.clear()
+      await toggle.click()
+      console.log('Code pairing collapsed by default, keyboard reopen preserves input')
+      writeFileSync(
+        `${root}/tls.cnf`,
+        '[req]\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\n[ext]\nbasicConstraints=critical,CA:TRUE\nsubjectAltName=IP:127.0.0.1\n',
+      )
+      execFileSync(
+        'openssl',
+        [
+          'req',
+          '-x509',
+          '-newkey',
+          'ec',
+          '-pkeyopt',
+          'ec_paramgen_curve:prime256v1',
+          '-nodes',
+          '-days',
+          '1',
+          '-subj',
+          '/CN=Synthetic',
+          '-config',
+          'tls.cnf',
+          '-keyout',
+          'tls.key',
+          '-out',
+          'root.crt',
+        ],
+        { cwd: root, stdio: 'pipe' },
+      )
+      const server = createServer({ key: readFileSync(`${root}/tls.key`), cert: readFileSync(`${root}/root.crt`) })
+      try {
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+        await page.locator('input[name=url]').fill(`https://127.0.0.1:${server.address().port}`)
+        await click('Start browser pairing')
+        await page.getByText(/Untrusted certificate/).waitFor()
+        await page.getByText('Private CA certificate (optional)').click()
+        await page.getByLabel('Import root CA').setInputFiles(`${root}/root.crt`)
+        await page.getByText(/SHA-256:/).waitFor()
+        await click('Verify and save')
+        await page.getByText(/TLS verified and saved/).waitFor()
+        await page.screenshot({ path: '.audit/desktop/private-ca.png' })
+        await click('Start browser pairing')
+        await page.getByLabel('Challenge', { exact: true }).waitFor()
+        await click('Cancel')
+        await page.getByText('Private CA certificate (optional)').click()
+        await click('Show current trust')
+        await click('Remove private CA')
+        await page.getByText('Using default trust.').waitFor()
+        console.log('Private CA: refused before trust, verified, started pairing and removed through GUI IPC')
+      } finally {
+        server.close()
+      }
+    }
     if (label === 'Resources and policies') {
       await click('15 min')
       await page.getByText(/^Muted /).waitFor()

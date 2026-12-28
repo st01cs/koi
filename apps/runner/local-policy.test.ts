@@ -131,3 +131,31 @@ it('rejects unexpected persisted data and never enables access on failed writes'
   p.emergencyStop()
   expect(open().inspect().mode).toBe('stopped')
 })
+
+it('supplements only requested background permission and preserves expiry, scope and failed confirmation', async () => {
+  const { policy, env, open, epoch } = fixture()
+  const id = policy.submit(scope, ['work', 'background'], uuid())
+  const grant = { permissions: ['work' as const], expiresAt: 10, runId: run }
+  expect(await policy.approve(id, grant)).toBe(true)
+  env.confirm = async () => null
+  expect(await policy.approveBackground(id)).toBe(false)
+  const allowed = (idRun = run) => open().allows(id, scope, ['work', 'background'], idRun, epoch, 'start')
+  expect(allowed()).toBe(false)
+  env.confirm = async (nonce) => nonce
+  expect(await policy.approveBackground(id)).toBe(true)
+  expect(allowed()).toBe(true)
+  expect(allowed(uuid())).toBe(false)
+  env.at = 10
+  expect(allowed()).toBe(false)
+})
+it('revocation wins during background confirmation', async () => {
+  const { policy, env } = fixture()
+  const id = policy.submit(scope, ['work', 'background'], uuid())
+  await policy.approve(id, { permissions: ['work'], expiresAt: 10, runId: null })
+  env.confirm = async (nonce) => {
+    policy.close(id, 'revoked')
+    return nonce
+  }
+  expect(await policy.approveBackground(id)).toBe(false)
+  expect(policy.inspect().requests.at(-1)?.decision.status).toBe('revoked')
+})

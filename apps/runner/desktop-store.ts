@@ -65,6 +65,7 @@ const migrations = [
    CREATE TRIGGER lateDelivery AFTER UPDATE OF delivery ON runs WHEN NEW.delivery IS NOT NULL AND NEW.destination IN (SELECT secretRef FROM revoked) BEGIN
      UPDATE runs SET receipt='detached' WHERE id=NEW.id;
    END;`,
+  `CREATE TABLE trustedRoots(origin TEXT PRIMARY KEY, pem TEXT NOT NULL) STRICT;`,
 ]
 
 function migrate(db: DatabaseSync, file: string) {
@@ -233,6 +234,13 @@ export function openStore(root: string) {
           "SELECT id,started,COALESCE(receipt,CASE WHEN delivery IS NOT NULL THEN 'waiting' END) AS receipt,CASE WHEN state='unknown' AND processGroup=0 THEN 'interrupted' ELSE state END AS state FROM runs ORDER BY (state='active' OR (state='unknown' AND processGroup IS NOT 0)) DESC, (delivery IS NOT NULL) DESC,started DESC,rowid DESC LIMIT 100",
         )
         .all()
+    },
+    rootCA(origin: string) {
+      return db.prepare('SELECT pem FROM trustedRoots WHERE origin=?').get(origin)?.pem as string | undefined
+    },
+    setRootCA(origin: string, pem: string | null) {
+      if (pem === null) db.prepare('DELETE FROM trustedRoots WHERE origin=?').run(origin)
+      else db.prepare('INSERT OR REPLACE INTO trustedRoots VALUES (?,?)').run(origin, pem)
     },
     paused() {
       return db.prepare('SELECT paused FROM settings WHERE id=1').get()?.paused === 1

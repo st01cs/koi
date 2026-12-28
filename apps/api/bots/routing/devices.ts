@@ -109,6 +109,7 @@ export async function device(
       environment.repositories = []
       environment.approvedAgents = []
       environment.backgroundAgents = []
+      environment.backgroundBlocks = []
       environment.approved = []
       environment.accepting = false
     }
@@ -160,6 +161,7 @@ export async function device(
   }
   return {
     ...(chatReceipt && { chatReceipt }),
+    supportsBackgroundBlocks: true,
     pendingBindings,
     runnerId: id,
     lastSeen: row.lastSeen,

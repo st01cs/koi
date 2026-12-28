@@ -85,7 +85,7 @@ test('recovers interrupted upgrade, backs up the old identity and refuses downgr
     `
     import {DatabaseSync} from 'node:sqlite'
     const db=new DatabaseSync(process.argv[1])
-    db.exec('DROP TRIGGER protectDelivery; DROP TABLE engineAccounts; DROP TABLE pausedConnections; DROP TABLE runs; ALTER TABLE settings DROP COLUMN policy; DROP TRIGGER disconnect; DROP TRIGGER rotate; DROP TABLE revoked; PRAGMA user_version=1; BEGIN IMMEDIATE; DELETE FROM connections; CREATE TABLE revoked(bad INTEGER); PRAGMA user_version=2;')
+    db.exec('DROP TABLE trustedRoots; DROP TRIGGER protectDelivery; DROP TABLE engineAccounts; DROP TABLE pausedConnections; DROP TABLE runs; ALTER TABLE settings DROP COLUMN policy; DROP TRIGGER disconnect; DROP TRIGGER rotate; DROP TABLE revoked; PRAGMA user_version=1; BEGIN IMMEDIATE; DELETE FROM connections; CREATE TABLE revoked(bad INTEGER); PRAGMA user_version=2;')
     process.kill(process.pid,'SIGKILL')`,
     file,
   ])

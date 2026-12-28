@@ -1,0 +1,12 @@
+.tm-manager .tm-item {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.tm-manager .tm-item code {font-size: 12px; user-select:text}
+.tm-manager .tm-item .rd-line > code {min-width:0;flex:1}
+.tm-manager [data-ready] {color:#b46618}
+.tm-manager [data-ready=true], .tm-manager b {color:var(--accent)}
+.tm-manager .tm-review {background:var(--bg);border-radius:8px;padding:12px}
+.tm-manager .tm-review .rd-actions {margin-bottom:0}
+.tm-manager .tm-feedback:not(:empty) {position:sticky;bottom:0;background:var(--surface);padding:10px;border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow)}

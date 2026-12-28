@@ -36,6 +36,36 @@ scenario('automatic routing falls back within scope and requires both background
   }
 })
 
+scenario('project approval alone does not grant background access and a later approval restores routing', async () => {
+  const { c, db, issue, place, close } = await fixture()
+  try {
+    const { runnerId, agentId, bindingId } = await place(10)
+    const choose = () => automaticRoute(c, issue)
+    const denied = { bindingId: null, reason: 'BACKGROUND_DENIED' }
+    await db.query(`update routing_devices set report=report-'backgroundAgents' where id=$1`, [runnerId])
+    expect(await choose()).toEqual(denied)
+    const reportBlocks = (id: string) =>
+      db.query(`update routing_devices set report=report || $2::jsonb where id=$1`, [
+        runnerId,
+        { backgroundBlocks: [{ agentId: id, reason: 'BACKGROUND_PERMISSION_REQUIRED' }] },
+      ])
+    await reportBlocks(randomUUID())
+    expect(await choose()).toEqual(denied)
+    await reportBlocks(agentId)
+    expect(await choose()).toEqual({ bindingId: null, reason: 'BACKGROUND_PERMISSION_REQUIRED' })
+    await db.query(`update agent_placements set background=false where agent_id=$1`, [agentId])
+    expect(await choose()).toEqual(denied)
+    await db.query(`update agent_placements set background=true where agent_id=$1`, [agentId])
+    await db.query(`update routing_devices set report=(report-'backgroundBlocks') || $2::jsonb where id=$1`, [
+      runnerId,
+      { backgroundAgents: [agentId] },
+    ])
+    expect(await choose()).toEqual({ bindingId, reason: null })
+  } finally {
+    await close()
+  }
+})
+
 scenario(
   'only coordinator-authorized automatic pickup accepts, with background approval and daily budget',
   async () => {

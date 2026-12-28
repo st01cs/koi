@@ -96,6 +96,7 @@ async function fixture() {
         ...extra,
       })
       if (!('assignments' in value)) throw Error('Expected assignments')
+      expect(value.supportsBackgroundBlocks).toBe(true)
       return value.assignments
     }
     await report()
@@ -147,6 +148,8 @@ scenario(
         bindings: [{ approved: false }, { approved: true }],
         capabilities: { work: true, autonomous: false },
       })
+      await report({ ...approval, backgroundBlocks: [{ agentId, reason: 'BACKGROUND_QUOTA_ZERO' }] })
+      expect((await read()).devices[0]?.report).not.toHaveProperty('backgroundBlocks')
       await report({ ...approval, backgroundAgents: [agentId] })
       const snapshot = await read()
       expect(snapshot.agents[0]?.capabilities.autonomous).toBe(true)

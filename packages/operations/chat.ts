@@ -16,9 +16,20 @@ export const openChat = z.strictObject({
   temporary: z.boolean().optional(),
 })
 const content = z.unknown().optional()
+const testFailureReason = z.enum([
+  'network',
+  'startup',
+  'response',
+  'changed',
+  'runtime',
+  'timeout',
+  'denied',
+  'failed',
+])
+export type TestFailureReason = z.infer<typeof testFailureReason>
 export const chatResultSchema = z.union([
   z.strictObject({ id, text: text.trim().min(1), content }),
-  z.strictObject({ id, error: z.enum(['denied', 'failed', 'timeout']) }),
+  z.strictObject({ id, error: z.enum(['denied', 'failed', 'timeout']), reason: testFailureReason.optional() }),
 ])
 export type ChatResult = z.infer<typeof chatResultSchema>
 export type ChatJob = {

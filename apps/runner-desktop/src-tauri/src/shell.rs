@@ -351,6 +351,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .invoke_handler(tauri::generate_handler![
             open_view,
             control::control,
+            crate::picker::pick,
             offline_report
         ])
         .on_window_event(|w, e| match e {

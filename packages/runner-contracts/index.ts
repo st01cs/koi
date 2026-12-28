@@ -72,6 +72,10 @@ export const auditEvent = z.strictObject({
   ]),
 })
 export const snapshot = z.object({
+  buildId: z
+    .string()
+    .regex(/^[0-9a-f]{6}\.\d{6}$/)
+    .optional(),
   data: z.unknown().optional(),
   lifecycle: z
     .object({

@@ -29,10 +29,13 @@ import { Distribution } from './Distribution.tsx'
 import { Resources } from './Resources.tsx'
 import { Runtime } from './Runtime.tsx'
 import { Setup } from './Setup.tsx'
+import { ToolManager } from './ToolManager.tsx'
 import { Workspaces } from './Workspaces.tsx'
 
 type Props = {
+  pick?: ((directory: boolean) => Promise<string | null>) | undefined
   offline?: () => Promise<unknown>
+  version: string
   panel: boolean
   request: (command: string, input?: unknown) => Promise<Snapshot>
   openWindow: () => void
@@ -184,7 +187,7 @@ function Recovery({ read, zh }: { read: () => Promise<unknown>; zh: boolean }) {
     </section>
   )
 }
-export function Desktop({ panel, request, openWindow, offline }: Props) {
+export function Desktop({ version, pick, panel, request, openWindow, offline }: Props) {
   const [language, setLanguage] = usePreference(
     'runner.desktop.language',
     navigator.language.startsWith('zh') ? 'zh' : 'en',
@@ -482,38 +485,49 @@ export function Desktop({ panel, request, openWindow, offline }: Props) {
       </header>
       <div className="rd-layout">
         {!hidden && !panel && !collapsed && (
-          <nav aria-label={t('导航', 'Navigation')}>
-            {destinations.map((id, i) => {
-              const Icon = pageIcons[id]
-              return (
-                <button
-                  type="button"
-                  key={id}
-                  data-group-start={id === 'tools' || id === 'spaces' || id === 'resources' || undefined}
-                  aria-current={page === id ? 'page' : undefined}
-                  onClick={() => go(id)}
-                  onKeyDown={(e) => {
-                    const index = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: destinations.length - 1 }[e.key]
-                    if (index !== undefined) {
-                      e.preventDefault()
-                      e.currentTarget.parentElement
-                        ?.querySelectorAll('button')
-                        [(index + destinations.length) % destinations.length]?.focus()
-                    }
-                  }}
-                >
-                  <Icon size={16} aria-hidden="true" />
-                  {pages[id][zh ? 0 : 1]}
-                </button>
-              )
-            })}
-          </nav>
+          <div className="rd-rail">
+            <nav aria-label={t('导航', 'Navigation')}>
+              {destinations.map((id, i) => {
+                const Icon = pageIcons[id]
+                return (
+                  <button
+                    type="button"
+                    key={id}
+                    data-group-start={id === 'tools' || id === 'spaces' || id === 'resources' || undefined}
+                    aria-current={page === id ? 'page' : undefined}
+                    onClick={() => go(id)}
+                    onKeyDown={(e) => {
+                      const index = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: destinations.length - 1 }[e.key]
+                      if (index !== undefined) {
+                        e.preventDefault()
+                        e.currentTarget.parentElement
+                          ?.querySelectorAll('button')
+                          [(index + destinations.length) % destinations.length]?.focus()
+                      }
+                    }}
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    {pages[id][zh ? 0 : 1]}
+                  </button>
+                )
+              })}
+            </nav>
+            <small className="rd-version">{version}</small>
+          </div>
         )}
         <main>
           {!panel && (
             <h1 ref={heading} tabIndex={-1}>
               {pages[page][zh ? 0 : 1]}
             </h1>
+          )}
+          {status && status.buildId !== version && (
+            <p role="status">
+              {t(
+                `界面版本 ${version} 与本机服务版本 ${status.buildId ?? '未知'} 不一致。请等待任务结束，退出界面并停止服务，再打开新版应用。`,
+                `App ${version} and local service ${status.buildId ?? 'unknown'} do not match. Wait for jobs to finish, quit the app and stop the service, then open the new app.`,
+              )}
+            </p>
           )}
           {failed && !status && !panel && !hidden && offline && <Recovery read={offline} zh={zh} />}
           {failed && (
@@ -558,7 +572,12 @@ export function Desktop({ panel, request, openWindow, offline }: Props) {
               />
             </>
           ) : page === 'resources' ? (
-            <Resources zh={zh} call={api.resources} />
+            <>
+              <button type="button" onClick={() => go('agents')}>
+                {t('前往 Agents 调整本机后台额度与授权', 'Manage local background quota and approvals in Agents')}
+              </button>
+              <Resources zh={zh} call={api.resources} />
+            </>
           ) : page === 'logs' ? (
             <section>
               <div className="rd-actions">
@@ -640,13 +659,14 @@ export function Desktop({ panel, request, openWindow, offline }: Props) {
             </section>
           ) : (
             <>
-              {page === 'tools' && discovery}
+              {page === 'tools' && <ToolManager zh={zh} call={api.runtime} pick={pick} />}
               <Runtime
                 selected={hint?.page === 'history' ? hint.run : undefined}
                 key={page}
                 page={page}
                 zh={zh}
                 call={api.runtime}
+                saveLimit={api.resources}
               />
             </>
           )}
@@ -659,6 +679,7 @@ export function Desktop({ panel, request, openWindow, offline }: Props) {
               )}
         </main>
       </div>
+      {panel && <small className="rd-version">{version}</small>}
     </div>
   )
 }

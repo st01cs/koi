@@ -1,15 +1,17 @@
+import { desktopTransport } from './desktop-tls.ts'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { product } from '../../packages/contracts/index.ts'
 import { type ChatResult, chatResultSchema } from '../../packages/operations/chat.ts'
-import { report } from '../../packages/operations/routing.ts'
+import { type backgroundBlock, report } from '../../packages/operations/routing.ts'
 import { type Assignment, assignment, requestedProjects, selection } from './approval.ts'
 import { type Accounts, accountAction, linkId } from './desktop-accounts.ts'
 import type { desktopCore } from './desktop-core.ts'
 import { deliveryKey, openDelivery, sealDelivery } from './desktop-delivery.ts'
 import type { Repositories, Share } from './desktop-repositories.ts'
-import { answer, discover, type Installation, identity, selectedModel, validate } from './desktop-runtime-tools.ts'
+import { desktopCatalog } from './desktop-catalog.ts'
+import { answer, describeTools, type Installation, identity, selectedModel, validate } from './desktop-runtime-tools.ts'
 import type { DesktopConnection, DesktopStore } from './desktop-store.ts'
 import { publication } from './desktop-workspace-home.ts'
 import { isolationAvailable } from './engine-sandbox.ts'
@@ -26,7 +28,7 @@ const command = z.union([
     receipt: z.enum(['failed', 'expired', 'detached']),
   }),
   z.strictObject({ action: z.enum(['status', 'scan', 'refresh']) }),
-  z.strictObject({ action: z.enum(['deny', 'revoke', 'request', 'cancel']), id: z.uuid() }),
+  z.strictObject({ action: z.enum(['deny', 'revoke', 'request', 'cancel', 'approveBackground']), id: z.uuid() }),
   z.strictObject({
     action: z.literal('approve'),
     id: z.uuid(),
@@ -47,6 +49,7 @@ const chat = selection.extend({
   expiresAt: z.iso.datetime(),
 })
 const response = z.object({
+  supportsBackgroundBlocks: z.boolean().optional(),
   chatReceipt: z.object({ id: z.uuid(), status: z.enum(['passed', 'failed', 'expired']) }).optional(),
   pendingBindings: z.array(z.uuid()).max(10000).default([]),
   runnerId: z.uuid(),
@@ -69,7 +72,9 @@ type Options = {
   canStart?: () => boolean
   pairing: { withCredential: <T>(connection: DesktopConnection, use: (credential: string) => Promise<T>) => Promise<T> }
 }
+type BackgroundBlock = z.infer<typeof backgroundBlock>
 type Target = {
+  reported?: BackgroundBlock['reason'] | 'eligible' | undefined
   share?: Share | undefined
   assignment: Assignment
   scope: LocalScope
@@ -78,6 +83,7 @@ type Target = {
   home?: z.infer<typeof home>
 }
 type Device = {
+  supportsBackgroundBlocks?: boolean
   connection: DesktopConnection
   verifiedAt?: number
   targets: Target[]
@@ -98,10 +104,17 @@ export function createRuntime({
   authenticate,
   canStart = () => true,
 }: Options) {
+  const send = desktopTransport(store)
   let repositories: Repositories | null | undefined
   const { policy } = core
   const stop = new AbortController()
   const devices = new Map<string, Device>()
+  const registry = desktopCatalog(root, locations, accounts, (path) =>
+    [...devices.values()].flatMap((d) =>
+      d.targets.filter((t) => t.tool.pin.path === path).map((t) => t.assignment.name ?? t.assignment.agentId),
+    ),
+  )
+  let editing = false
   let tools: Installation[] = [],
     scanned = 0,
     isolated = false
@@ -119,7 +132,7 @@ export function createRuntime({
   const visible = (c: DesktopConnection) => tools.filter((t) => !t.account || t.account.connection === linkId(c))
   function projects(a: Assignment, workspace: string) {
     if (
-      a.projectScope?.type !== 'selected' ||
+      (a.projectScope?.type !== 'selected' && a.projectScope?.type !== 'workspace') ||
       !((a.mode === 'scratch' && !a.repository) || (a.mode === 'worktree' && a.repository && a.engine === 'codex'))
     )
       return []
@@ -165,13 +178,16 @@ export function createRuntime({
     }
     const old = d.targets.find((t) => t.scope.basisId === scope.basisId)
     if (old) return old
-    const previous = policy.inspect().requests.findLast((r) => r.scope.basisId === scope.basisId)
+    const requested = wanted(a, c.workspace)
+    const previous = policy
+      .inspect()
+      .requests.findLast((r) => r.scope.basisId === scope.basisId && requested.every((p) => r.permissions.includes(p)))
     return {
       assignment: a,
       share,
       tool,
       scope,
-      approval: previous?.id ?? policy.submit(scope, wanted(a, c.workspace), scope.basisId),
+      approval: previous?.id ?? policy.submit(scope, requested, scope.basisId),
     }
   }
   function allowed(t: Target, epoch: string, id: string, phase: 'start' | 'continue') {
@@ -235,7 +251,26 @@ export function createRuntime({
           body: sealDelivery(key, { result, epoch, expires, approval: t.approval }),
         }),
       )
-      .catch((): ChatResult => ({ id, error: Date.now() >= deadline ? 'timeout' : 'failed' }))
+      .catch((e): ChatResult => {
+        const timeout = Date.now() >= deadline
+        const reason =
+          e?.message === 'RUNTIME_CHANGED'
+            ? 'runtime'
+            : e?.message === 'MODEL_NETWORK'
+              ? 'network'
+              : timeout
+                ? 'timeout'
+                : ['TOOL_CHANGED', 'PROFILE_CHANGED'].includes(e?.message)
+                  ? 'changed'
+                  : e?.message === 'UNSAFE_RESULT'
+                    ? 'response'
+                    : e?.message === 'ADAPTER_FAILED'
+                      ? 'startup'
+                      : e?.message === 'DENIED'
+                        ? 'denied'
+                        : 'failed'
+        return { id, error: timeout ? 'timeout' : 'failed', ...(job.test && { reason }) }
+      })
       .then((result) => {
         d.pending = { result, epoch, expires, approval: t.approval }
         running = undefined
@@ -264,20 +299,26 @@ export function createRuntime({
       }
       const { epoch, mode } = policy.inspect()
       const admitted = d.targets
-        .filter((t) => allowed(t, epoch, t.scope.basisId, 'start') && core.eligible(t.scope, false))
+        .filter((t) => allowed(t, epoch, t.scope.basisId, 'start') && core.foregroundEligible(t.scope))
         .slice(0, 200)
       const bindings = admitted.flatMap((t) =>
         policy.allows(t.approval, t.scope, ['work'], t.scope.basisId, epoch, 'start')
           ? projects(t.assignment, c.workspace).map((b) => ({ ...b, t }))
           : [],
       )
-      const background = admitted.filter(
-        (t) =>
-          t.assignment.background &&
-          core.eligible(t.scope, true) &&
-          policy.allows(t.approval, t.scope, ['work', 'background'], t.scope.basisId, epoch, 'start'),
-      )
-      const accepting = intake && !saved && canStart() && !running && !pending && admitted.length > 0
+      const backgroundBlocks: BackgroundBlock[] = []
+      const background = admitted.filter((t) => {
+        if (!t.assignment.background) return false
+        // A running lease may consume the last start. Keep its grant while refusing new work.
+        if (core.continuingBackground(t.approval)) return true
+        const permitted = policy.allows(t.approval, t.scope, ['work', 'background'], t.scope.basisId, epoch, 'start')
+        const reason = permitted ? core.backgroundStatus(t.scope).reason : 'BACKGROUND_PERMISSION_REQUIRED'
+        if (!reason) return true
+        backgroundBlocks.push({ agentId: t.assignment.agentId, reason })
+        return false
+      })
+      const accepting =
+        intake && !core.activeCount && !saved && canStart() && !running && !pending && admitted.length > 0
       let result = pending?.result
       if (pending && 'text' in pending.result) {
         const t = d.targets.find((t) => t.approval === pending.approval)
@@ -295,6 +336,7 @@ export function createRuntime({
         paused: mode !== 'ready',
         isolated,
         approvedAgents: admitted.map((t) => t.assignment.agentId),
+        ...(d.supportsBackgroundBlocks && backgroundBlocks.length && { backgroundBlocks }),
         backgroundAgents: background.map((t) => t.assignment.agentId),
         approved: bindings.map((b) => b.bindingId),
         slots: 1,
@@ -312,7 +354,7 @@ export function createRuntime({
         ...(result && { chatResult: result }),
       })
       const start = Date.now()
-      const res = await fetch(`${c.baseUrl}${product.apiV2}/devices/${c.deviceId}/report`, {
+      const res = await send(`${c.baseUrl}${product.apiV2}/devices/${c.deviceId}/report`, {
         method: 'POST',
         redirect: 'error',
         signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]),
@@ -324,7 +366,10 @@ export function createRuntime({
         },
         body: JSON.stringify(input),
       })
-      if (!res.ok) throw Error('REPORT_FAILED')
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 422) d.supportsBackgroundBlocks = false
+        throw Error('REPORT_FAILED')
+      }
       const reply = response.parse(await res.json())
       if (
         !connected(c) ||
@@ -332,6 +377,12 @@ export function createRuntime({
         new Set(reply.assignments.map((a) => a.agentId)).size !== reply.assignments.length
       )
         throw Error('DEVICE_CHANGED')
+      d.supportsBackgroundBlocks = reply.supportsBackgroundBlocks === true
+      for (const t of d.targets) {
+        t.reported = background.includes(t)
+          ? 'eligible'
+          : backgroundBlocks.find((b) => b.agentId === t.assignment.agentId)?.reason
+      }
       if (pending && !saved) delete d.pending
       else if (pending && reply.chatReceipt?.id === pending.result.id) {
         store.settle(c.secretRef, pending.result.id, reply.chatReceipt.status)
@@ -379,8 +430,8 @@ export function createRuntime({
           allowed(t, epoch, id, phase) &&
           policy.allows(t.approval, t.scope, required, id, epoch, phase)
         await validate(t.tool)
-        if (!canStart() || !valid(t.scope.basisId, 'start', ['work']) || !core.eligible(t.scope, false)) return
-        const leased = await fetch(`${c.baseUrl}${product.apiV2}/devices/${c.deviceId}/lease`, {
+        if (!canStart() || !valid(t.scope.basisId, 'start', ['work']) || !core.foregroundEligible(t.scope)) return
+        const leased = await send(`${c.baseUrl}${product.apiV2}/devices/${c.deviceId}/lease`, {
           method: 'POST',
           redirect: 'error',
           headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': c.workspace },
@@ -417,7 +468,7 @@ export function createRuntime({
                 if (!valid(id, 'continue', required)) throw Error('REVOKED')
               }
               const success = await executeLease(
-                { deviceId: c.deviceId, baseUrl: c.baseUrl, workspace: c.workspace, tools: [] },
+                { deviceId: c.deviceId, baseUrl: c.baseUrl, workspace: c.workspace, tools: [], transport: send },
                 { ...a, bindingId, timeoutSeconds: 3600 },
                 work,
                 credential,
@@ -490,9 +541,15 @@ export function createRuntime({
       }
       try {
         await validate(t.tool)
-      } catch {
+      } catch (error) {
         scanRequested = true
-        d.pending = { result: { id: job.id, error: 'denied' }, epoch, expires, approval: '' }
+        const reason = error instanceof Error && error.message === 'RUNTIME_CHANGED' ? 'runtime' : 'changed'
+        d.pending = {
+          result: { id: job.id, error: 'denied', ...(job.test && { reason }) },
+          epoch,
+          expires,
+          approval: '',
+        }
         return
       }
       if (running || !canStart() || !connected(c) || !allowed(t, epoch, job.id, 'start')) {
@@ -520,7 +577,8 @@ export function createRuntime({
     store.inspectGroups()
     if (!connections.length && !force) return
     if (force || scanRequested || Date.now() - scanned > 600000) {
-      const inventory = await discover(accounts, locations)
+      const { ready, bindings, defaults } = await registry()
+      const inventory = await describeTools(accounts, ready, bindings, defaults)
       if (!available()) return
       isolated = await isolationAvailable()
       scanRequested = false
@@ -562,6 +620,7 @@ export function createRuntime({
     )
   }
   function poll(force = false) {
+    if (editing) return Promise.resolve()
     polling ??= tick(force).finally(() => {
       polling = undefined
     })
@@ -584,7 +643,7 @@ export function createRuntime({
     const agents = [...devices.values()]
       .filter((d) => connected(d.connection))
       .flatMap((d) =>
-        d.targets.map(({ assignment: a, approval, scope, share, tool }) => ({
+        d.targets.map(({ assignment: a, approval, scope, share, tool, reported }) => ({
           id: approval,
           alias: d.connection.alias,
           state: d.state,
@@ -596,6 +655,13 @@ export function createRuntime({
           engine: a.engine,
           profile: a.profile,
           account: scope.accountId,
+          background: a.background
+            ? {
+                ...core.backgroundStatus(scope),
+                reported: d.state === 'online' ? reported : undefined,
+                platform: a.dailyRuns,
+              }
+            : undefined,
           repository: share && { alias: share.alias, base: share.base },
           projects: projects(a, d.connection.workspace).map((b) => b.projectKey),
           bindings: projects(a, d.connection.workspace),
@@ -636,6 +702,31 @@ export function createRuntime({
       },
     }
   }
+  async function catalog(input: unknown) {
+    if (
+      !input ||
+      typeof input !== 'object' ||
+      !('action' in input) ||
+      !['catalog', 'addTool', 'removeTool', 'preferTool', 'bindTool', 'setRuntime', 'checkTool', 'repairTool'].includes(
+        String(input.action),
+      )
+    )
+      return
+    if (input.action === 'catalog') return (await registry()).catalog
+    if (editing || running) return (await registry(input, true)).catalog
+    editing = true
+    try {
+      await polling
+      const result = await registry(input, !!running || stop.signal.aborted)
+      if (!result.catalog.problem || input.action === 'checkTool') {
+        tools = []
+        scanRequested = true
+      }
+      return result.catalog
+    } finally {
+      editing = false
+    }
+  }
   async function handle(input: unknown) {
     if (accounts && accountAction.safeParse(input).success) {
       if (stop.signal.aborted || running) throw Error('BUSY')
@@ -663,7 +754,7 @@ export function createRuntime({
       if (cmd.action === 'refresh' || cmd.action === 'scan') {
         if (cmd.action === 'scan' && polling) await polling
         await poll(cmd.action === 'scan')
-      } else if (cmd.action === 'approve' || cmd.action === 'request') {
+      } else if (cmd.action === 'approve' || cmd.action === 'approveBackground' || cmd.action === 'request') {
         const d = [...devices.values()].find((d) => d.targets.some((t) => t.approval === cmd.id))
         const t = d?.targets.find((t) => t.approval === cmd.id)
         if (!d || !t || d.state !== 'online' || !connected(d.connection)) throw Error('STALE')
@@ -673,12 +764,15 @@ export function createRuntime({
           const row = policy.inspect().requests.find((r) => r.id === cmd.id)
           if (!row || ['approved', 'pending'].includes(row.decision.status)) throw Error('DENIED')
           t.approval = policy.submit(t.scope, wanted(t.assignment, d.connection.workspace), randomUUID())
-        } else if (cmd.action === 'approve') {
-          const approved = await policy.approve(cmd.id, {
-            permissions: cmd.permissions,
-            expiresAt: Date.now() + cmd.minutes * 60000,
-            runId: null,
-          })
+        } else {
+          const approved =
+            cmd.action === 'approve'
+              ? await policy.approve(cmd.id, {
+                  permissions: cmd.permissions,
+                  expiresAt: Date.now() + cmd.minutes * 60000,
+                  runId: null,
+                })
+              : t.assignment.background && (await policy.approveBackground(cmd.id))
           if (!approved) throw Error('DENIED')
           if (!connected(d.connection) || d.state !== 'online' || !d.targets.includes(t)) {
             policy.close(cmd.id, 'revoked')
@@ -690,6 +784,8 @@ export function createRuntime({
     return view()
   }
   return {
+    catalog,
+    registry,
     handle,
     reconcile() {
       if (!running) return

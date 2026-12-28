@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { navigation, type Snapshot } from '../../packages/runner-contracts/index.ts'
 import { createAccounts } from './desktop-accounts.ts'
 import { audit } from './desktop-audit.ts'
+import { desktopBuild } from './desktop-build.ts'
 import { desktopCore } from './desktop-core.ts'
 import { createDistribution } from './desktop-distribution.ts'
 import { createLifecycle } from './desktop-lifecycle.ts'
@@ -18,7 +19,6 @@ import { serve } from './desktop-server.ts'
 import type { DesktopConnection } from './desktop-store.ts'
 import { openStore } from './desktop-store.ts'
 import { createWorkspaces, sweepExpired } from './desktop-workspaces.ts'
-import { scanTools } from './tool-catalog.ts'
 
 export async function startDesktop(root: string, identifyPeer: Parameters<typeof serve>[2]) {
   let finish: () => Promise<void>
@@ -153,7 +153,7 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
           }
         }
         if (method === 'drain') draining = z.boolean().parse(input)
-        if (method === 'runtime') data = await runtime.handle(input)
+        if (method === 'runtime') data = (await runtime.catalog(input)) ?? (await runtime.handle(input))
         if (method === 'lifecycle') data = lifecycle.handle(input)
         if (method === 'workspace') {
           const repo = await shares
@@ -182,7 +182,7 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
                 confirmed: true,
               }),
             ).revocationConfirmed
-          } else data = await pairing.handle(input)
+          } else data = await pairing.gui(input)
         }
         if ((method === 'pause' || method === 'resume') && input != null) {
           const connection = unique(input)
@@ -197,10 +197,11 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
         }
         if (method === 'recover' && !(await policy.recover())) throw Error('NOT_CONFIRMED')
         if (['workspace', 'lifecycle', 'pair', 'pause'].includes(method)) runtime.reconcile()
-        const tools = method === 'tools' ? await scanTools() : undefined
+        const tools = method === 'tools' ? (await runtime.registry()).ready : undefined
         const { mode, requests } = policy.inspect()
         const result: Snapshot = {
           pid: process.pid,
+          buildId: desktopBuild,
           data,
           lifecycle: {
             step: lifecycle.step(),

@@ -8,6 +8,28 @@
 
 ## Runner 桌面集成
 
+2026-12-28，D3、D12 / AC-DESK-02、33 打包回归。`.audit/pkgcheck/old.log` 记录从 b3247a.448179 原包内嵌页面复现仅工作项获批时有补充按钮、两项均获批时没有。`wrong-version.log`、`stale.log` 分别记录错误版本和旧服务被拒绝。`build.log` 对应 `preview-7o7c5qad` 的 b3247a.449530：候选 ZIP 解压后校验签名、前端及服务、版本和六种合成状态，原生暂停、重启及 CLI 恢复通过；doctor、intake、offline 均 PASS CLEAN。按钮点击仅验证合成 IPC，不证明真实设备授权或工作项执行。
+
+2026-12-28，D12 / AC-DESK-33、R3 / AC-RUN-09、14、21 后台资格专项。`.audit/bg2/` 的 `red.log`、`active-red.log` 记录缺失诊断和最后一次额度在运行中消失的复现；`focus.log` 记录 44 项通过，`check.log` 记录 517/517。桌面合成 IPC 验证单独补充后台批准，`gui-approved.png` 为构建前端合成场景。`build.log` 对应 `preview-qsggsc_h`，原生预览、doctor、intake、offline 通过。首次 `run-TqBgOJ` 撤销共享时服务端取消超时，独立复跑 `run-AohI4U` 接入与自动指派通过，含旧心跳、额度为零、恢复自动领取。未向真实设备授权或调用外部模型，不代表实际工作项已执行。
+
+2026-12-28，AC-DESK-33、AC-RUN-09、14、21 相关回归。`.audit/koi2/probe.mjs` 对两版前端构建产物注入合成 IPC，`before.log`、`after.log` 记录待批准、已过期、已批准时的额度入口数从 0/0/1 变为 1/1/1。`client/verify.mjs` 验证额度保存不代替批准；`desktop-runtime.test.ts` 验证额度为正但未批准时无后台资格、无租约。`build.log` 对应 `preview-rf8jppw0`，原生预览及 doctor、intake、offline 通过。隔离实例 `run-XqGwQg` 的 Runner 接入和自动接单专项通过，`check.log` 记录 510/510 通过。未验证真实设备授权或调用外部模型。
+
+2026-12-28，D3 / AC-DESK-02 相关显示专项。`client/verify.mjs` 检查版本号前导零和底部位置。Chromium 载入构建产物并使用合成 IPC，确认导航栏与预览面板左下角均为 `b3247a.445907`，与 `preview-eadrmpf8` 的 ZIP 文件名一致。`.audit/version/` 下 `main.png`、`panel.png` 为合成截图；`build.log` 记录原生预览通过，doctor、intake、offline 均 PASS CLEAN。非 AC-DESK-02 全项验收。
+
+2026-12-28，AC-DESK-33、AC-RUN-09、14、21 后台准入专项。`desktop-runtime.test.ts` 用合成账号验证项目获批时本机额度为零、资源受限和用尽均不报告后台资格，条件满足后请求租约。Chromium 合成界面验证按账号调整额度，不改变平台上限，未实际通过系统授权。`.audit/atlas-bg/` 的 `final.log` 记录 510/510 通过，`package.log` 记录 preview-u89p93vx 开发包检查。并行专项在撤销共享后等待服务端取消超时，独立复跑 `run-7ufN9H` 的 runner 和自动指派通过。不代表任何真实账号已获后台授权。
+
+2026-12-28，R0、R5 / AC-RUN-02、14 局部回归。桌面端错误丢弃全空间 scratch 绑定。`desktop-runtime.test.ts` 修复前同空间项目列表为空，修复后允许显式批准工作项及后台执行，验证领取请求、撤权和跨空间拒绝。`.audit/atlas/` 记录 `before`、`after`、`check.log`（509/509）、`build.log`（preview-pduup_s_）。隔离平台首次专项在撤销共享后等待服务端取消超时，复跑 `run-OrOfBl` 的 runner 和自动指派通过。未登录真实空间，无法确定特定任务的阻塞原因。
+
+2026-12-28，D5 / AC-DESK-10 界面回归。`client/verify.mjs` 在 Chromium 连接临时本地服务，确认浏览器配对入口可见，配对码默认折叠，点击展开、收起后按 Enter 重开仍保留合成输入。未提交配对码。
+
+2026-12-28，工具安装 T01–T14（D6、D10 / AC-DESK-13–16 相关子项，R3 / AC-RUN-08 失败诊断）。`desktop-catalog.test.ts`、`tool-catalog.test.ts`、`desktop-launch.test.ts` 验证自定义目录、安装实例持久化、账号选择、运行时固定、禁网版本检查、变更阻断与修复。Chromium 经临时服务 IPC 添加合成工具并确认版本 9.8.7。`preview-bbv40oil` 通过原生包预览、doctor、intake、offline 和 ZIP 校验。包内 Node 配合源码探针禁网检查本机 Codex 0.179.0。隔离 PostgreSQL 迁移与 `pnpm check` 重跑 508/508 通过（并行构建时曾有一项合成 Claude 超时）。见 `.audit/tools/` 内 `ui`、`regression.log`、`build.log`、`verify.log`。`manager.png` 是合成组件图。未手动验证原生选择面板，未接真实平台、密钥或模型，不代表四工具真实调用、并发隔离或模型策略全项通过。
+
+2026-12-28，R3 / AC-RUN-08 诊断启动专项。macOS 上 npm 安装的 Codex 通过 `/usr/bin/env node` 启动，原桌面端子进程找不到 Homebrew Node。`apps/runner/desktop-launch.test.ts` 在真实系统沙箱中运行合成 Node 入口，拒绝继承用户 PATH。旧实现返回 `ADAPTER_FAILED`，修复后收到 `OK`。开发包 `preview-t3oimprf` 的 Node 和 guard 配合源码启动器通过本机 Codex `--version` 探针。见 `.audit/live-test/` 中 `before.log`、`after.log`、`version.log`、`build.log`。未发起计费模型调用，不能反推历史失败实例或宣告真实模型测试通过。
+
+2026-12-28，D5 / AC-DESK-10 私有 CA 配对专项（非整项验收）。开发包 `preview-pjhkna12` 使用本地库版本 10。`desktop-tls.test.ts` 使用合成 HTTPS 服务验证错误根不覆盖、指纹确认、端口隔离、核对/确认、重启后 SDK 提交、拒绝重定向及移除后拒绝访问。`.audit/private-ca/` 下 `final-focused.log` 记录 38 项通过；`ui-YJmgf7Xn/ui.log` 记录 Chromium 通过临时服务 IPC 验证导入前拒绝、导入后可生成验证值、取消与移除；`final-build.log`、`doctor.log` 记录原生包和隔离服务验证。`handshake.log` 仅验证目标服务默认证书链不受信、指定根后 TLS 握手成功；未使用真实身份配对，未向该服务领取或回传任务。
+
+2026-12-28，D3 / AC-DESK-01 显示复查。`preview-wf9giu5_` 固定 28 点状态栏宽度，显式使用纯图像按钮。AppKit 项、窗口可见性和图像布局检查通过，人工查看 `tray-button.png` 按钮缓存确认锦鲤轮廓。`.audit/tray/build.log` 记录原生暂停摆尾、重启保护和离线检查。按钮缓存不是整屏截图，不证明系统菜单栏未被隐藏或挤占。
+
 2026-12-28，D3 / AC-DESK-01 图标微调。`preview-2jb1yrsi` 加宽锦鲤前身，保留原眼睛、尾鳍路径和摆尾时序。原生 8 帧首尾一致，每帧轮廓连通，仅右上尾鳍区域变化。`verify-koi-runner` 就绪、急停重启和离线检查通过，见 `.audit/round/` 的 `measure.log`、`final.log`、`verify.log`。
 
 2026-12-28，D3 / Q13 / AC-DESK-01 图标调整。开发包 `preview-k_jothy_` 改用 20 × 18 点俯视回游锦鲤。原生暂停探针捕获的 8 帧首尾一致，160 × 144 模板中变化仅在右上尾鳍区域（x 91–153、y 3–64），每帧轮廓连通且上下未裁切。见 `.audit/curve/final.log` 和 `measure.log`。
