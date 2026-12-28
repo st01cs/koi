@@ -1,3 +1,24 @@
+import {
+  Activity,
+  ArrowUpRight,
+  Bot,
+  Eye,
+  EyeOff,
+  FolderKanban,
+  Gauge,
+  HardDrive,
+  History,
+  Inbox,
+  LayoutDashboard,
+  type LucideIcon,
+  Network,
+  NotebookText,
+  PanelLeft,
+  RefreshCw,
+  Settings2,
+  ShieldCheck,
+  Wrench,
+} from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { product } from '../../../packages/contracts/index.ts'
 import './desktop.css'
@@ -49,6 +70,21 @@ const pages = {
 } as const
 type Page = keyof typeof pages
 const destinations = Object.keys(pages) as Page[]
+const pageIcons: Record<Page, LucideIcon> = {
+  overview: LayoutDashboard,
+  pending: Inbox,
+  running: Activity,
+  history: History,
+  tools: Wrench,
+  workspace: FolderKanban,
+  storage: HardDrive,
+  spaces: Network,
+  agents: Bot,
+  permissions: ShieldCheck,
+  resources: Gauge,
+  logs: NotebookText,
+  settings: Settings2,
+}
 
 function usePreference(key: string, fallback: string) {
   const [value, setValue] = useState(() => localStorage.getItem(key) ?? fallback)
@@ -264,13 +300,22 @@ export function Desktop({ panel, request, openWindow, offline }: Props) {
       </select>
     </div>
   )
+  const privacyLabel = hidden ? t('退出隐私模式', 'Exit privacy mode') : t('隐私模式', 'Privacy mode')
+  const refreshLabel = busy
+    ? t('请求中…', 'Working…')
+    : status
+      ? t('刷新状态', 'Refresh status')
+      : t('重试连接', 'Retry connection')
   const service = (
     <section>
       <div className="rd-line">
         <strong>{t('本机服务', 'Local service')}</strong>
         <code>{status && `PID ${status.pid}`}</code>
       </div>
-      <h2 role="status" data-state={!status ? 'unknown' : status.paused ? 'paused' : 'ready'}>
+      <h2
+        role="status"
+        data-state={!status ? 'unknown' : status.mode === 'stopped' ? 'stopped' : status.paused ? 'paused' : 'ready'}
+      >
         {!status
           ? failed
             ? t('状态未知', 'Status unknown')
@@ -304,16 +349,20 @@ export function Desktop({ panel, request, openWindow, offline }: Props) {
               {t('验证身份并解除急停', 'Authenticate to recover')}
             </button>
           ) : (
-            <button type="button" disabled={!!busy} onClick={() => run('emergency-stop')}>
+            <button className="rd-danger" type="button" disabled={!!busy} onClick={() => run('emergency-stop')}>
               {t('紧急停止', 'Emergency stop')}
             </button>
           ))}
-        <button type="button" disabled={!!busy} onClick={() => run('status')}>
-          {busy
-            ? t('请求中…', 'Working…')
-            : status
-              ? t('刷新状态', 'Refresh status')
-              : t('重试连接', 'Retry connection')}
+        <button
+          className="rd-flat"
+          type="button"
+          title={refreshLabel}
+          aria-label={refreshLabel}
+          disabled={!!busy}
+          onClick={() => run('status')}
+        >
+          <RefreshCw size={15} aria-hidden="true" />
+          {(!panel || !status) && refreshLabel}
         </button>
       </div>
     </section>
@@ -362,12 +411,14 @@ export function Desktop({ panel, request, openWindow, offline }: Props) {
       {service}
       {status?.lifecycle && !panel && (status.lifecycle.step < 6 || status.lifecycle.blocked) && setup}
       {status && (
-        <div className="rd-actions">
+        <div className="rd-actions rd-counts">
           <button type="button" onClick={() => (panel ? openWindow() : go('pending'))}>
-            {t('待授权', 'Approvals')} · {status.pending ?? 0}
+            <Inbox size={16} aria-hidden="true" />
+            {t('待授权', 'Approvals')} <b>{status.pending ?? 0}</b>
           </button>
           <button type="button" onClick={() => (panel ? openWindow() : go('running'))}>
-            {t('查看全部运行', 'All runs')} · {active.length}
+            <Activity size={16} aria-hidden="true" />
+            {t('查看全部运行', 'All runs')} <b>{active.length}</b>
           </button>
         </div>
       )}
@@ -393,16 +444,38 @@ export function Desktop({ panel, request, openWindow, offline }: Props) {
   return (
     <div className="rd" data-panel={panel} data-theme={theme} lang={language}>
       <header>
-        <strong>{product.name} Runner</strong>
-        <button type="button" aria-pressed={hidden} onClick={() => changePrivacy(hidden ? 'off' : 'on')}>
-          {hidden ? t('退出隐私模式', 'Exit privacy mode') : t('隐私模式', 'Privacy mode')}
+        <strong className="rd-brand">
+          <svg width="32" height="32" viewBox="0 0 128 128" aria-hidden="true">
+            <path
+              fill="#06377d"
+              d="M13 68V18a5 5 0 0 1 5-5h4c12 0 21 9 21 21v3a5 5 0 0 1-1.465 3.535L22 60c-3.5 3.5-6 6.5-9 11.5ZM54 90C59 83 68 78 79 74l34.17 34.17A4 4 0 0 1 110.34 115H95c-10.5 0-19-3-26.5-10.5Z"
+            />
+            <path
+              fill="#0969da"
+              fillRule="evenodd"
+              d="M13 110V98c0-12 4.5-22 13-30.5L60 33C73 19.8 89 13 108 13c4.5 0 7 2.5 7 7 0 16.8-7 31.4-20.5 40C85 58.2 77.4 52.3 72 43.4c-.85-1.4-2.95-.7-2.6.95C71.2 53.1 76 60.2 83 65c-24.8 10-36.5 23.5-40 45.3-.45 2.8-2.4 4.7-5.3 4.7H18a5 5 0 0 1-5-5Z M101.5 32a5.5 5.5 0 1 0-11 0 5.5 5.5 0 1 0 11 0Z"
+            />
+          </svg>
+          {product.name} Runner
+        </strong>
+        <button
+          className="rd-flat"
+          type="button"
+          title={privacyLabel}
+          aria-label={privacyLabel}
+          aria-pressed={hidden}
+          onClick={() => changePrivacy(hidden ? 'off' : 'on')}
+        >
+          {hidden ? <Eye size={16} aria-hidden="true" /> : <EyeOff size={16} aria-hidden="true" />}
+          {!panel && privacyLabel}
         </button>
         {panel ? (
           <button type="button" onClick={openWindow}>
-            {t('打开管理窗口', 'Open window')} ↗
+            {t('打开管理窗口', 'Open window')} <ArrowUpRight size={15} aria-hidden="true" />
           </button>
         ) : (
-          <button type="button" aria-expanded={!collapsed} onClick={() => collapse(!collapsed)}>
+          <button className="rd-flat" type="button" aria-expanded={!collapsed} onClick={() => collapse(!collapsed)}>
+            <PanelLeft size={16} aria-hidden="true" />
             {collapsed ? t('展开导航', 'Show navigation') : t('收起导航', 'Hide navigation')}
           </button>
         )}
@@ -410,25 +483,30 @@ export function Desktop({ panel, request, openWindow, offline }: Props) {
       <div className="rd-layout">
         {!hidden && !panel && !collapsed && (
           <nav aria-label={t('导航', 'Navigation')}>
-            {destinations.map((id, i) => (
-              <button
-                type="button"
-                key={id}
-                aria-current={page === id ? 'page' : undefined}
-                onClick={() => go(id)}
-                onKeyDown={(e) => {
-                  const index = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: destinations.length - 1 }[e.key]
-                  if (index !== undefined) {
-                    e.preventDefault()
-                    e.currentTarget.parentElement
-                      ?.querySelectorAll('button')
-                      [(index + destinations.length) % destinations.length]?.focus()
-                  }
-                }}
-              >
-                {pages[id][zh ? 0 : 1]}
-              </button>
-            ))}
+            {destinations.map((id, i) => {
+              const Icon = pageIcons[id]
+              return (
+                <button
+                  type="button"
+                  key={id}
+                  data-group-start={id === 'tools' || id === 'spaces' || id === 'resources' || undefined}
+                  aria-current={page === id ? 'page' : undefined}
+                  onClick={() => go(id)}
+                  onKeyDown={(e) => {
+                    const index = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: destinations.length - 1 }[e.key]
+                    if (index !== undefined) {
+                      e.preventDefault()
+                      e.currentTarget.parentElement
+                        ?.querySelectorAll('button')
+                        [(index + destinations.length) % destinations.length]?.focus()
+                    }
+                  }}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                  {pages[id][zh ? 0 : 1]}
+                </button>
+              )
+            })}
           </nav>
         )}
         <main>
