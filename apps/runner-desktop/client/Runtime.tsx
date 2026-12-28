@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RuntimeView } from '../../runner/desktop-runtime.ts'
+import { resourceStatus, type Status } from '../../runner/desktop-resource-schema.ts'
+import { ResourceReasons } from './Resources.tsx'
 
+type Limit = { action: 'limit'; account: string; limit: number }
 type Props = {
   selected?: string | undefined
   page: 'agents' | 'pending' | 'permissions' | 'tools' | 'running' | 'history'
   zh: boolean
-  saveLimit: (input: { action: 'limit'; account: string; limit: number }) => Promise<unknown>
+  resources: (input: { action: 'status' } | Limit) => Promise<unknown>
   call: (input: unknown) => Promise<unknown>
 }
 const labels = {
@@ -47,11 +50,12 @@ const labels = {
   login: ['未找到可用的本机配置', 'No usable local configuration'],
   unsupported: ['不支持自定义地址', 'Custom endpoint unsupported'],
 }
-export function Runtime({ page, zh, call, selected, saveLimit }: Props) {
+export function Runtime({ page, zh, call, selected, resources }: Props) {
   const t = (cn: string, en: string) => (zh ? cn : en)
   const label = (key: string) => (Object.hasOwn(labels, key) ? labels[key as keyof typeof labels][zh ? 0 : 1] : key)
   const [query, search] = useState('')
   const [held, hold] = useState<RuntimeView['running']>()
+  const [health, setHealth] = useState<Status>()
   const [view, setView] = useState<RuntimeView>()
   const [error, setError] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -61,14 +65,14 @@ export function Runtime({ page, zh, call, selected, saveLimit }: Props) {
   useEffect(() => {
     request.current = call
   }, [call])
-  async function act(input: unknown, quota?: Parameters<Props['saveLimit']>[0]) {
+  async function act(input: unknown, quota?: Limit) {
     if (changing.current) return
     changing.current = true
     setBusy(true)
     setError(false)
     const id = ++sequence.current
     try {
-      if (quota) await saveLimit(quota)
+      if (quota) await resources(quota)
       const data = (await request.current(input)) as RuntimeView
       if (sequence.current === id) setView(data)
     } catch {
@@ -86,7 +90,14 @@ export function Runtime({ page, zh, call, selected, saveLimit }: Props) {
       const id = ++sequence.current
       try {
         const data = (await request.current({ action: 'status' })) as RuntimeView
-        if (id === sequence.current) setView(data)
+        if (id !== sequence.current) return
+        setView(data)
+        if (page === 'agents' && data.agents.some((a) => a.background?.resources === false)) {
+          const result = await resources({ action: 'status' })
+            .then((v) => resourceStatus.safeParse(v).data)
+            .catch(() => undefined)
+          if (id === sequence.current) setHealth(result)
+        } else setHealth(undefined)
       } catch {
         if (id === sequence.current) setView(undefined)
       } finally {
@@ -99,7 +110,7 @@ export function Runtime({ page, zh, call, selected, saveLimit }: Props) {
       clearInterval(timer)
       sequence.current++
     }
-  }, [])
+  }, [page, resources])
   const selectedRow = useRef<HTMLDivElement>(null)
   const loaded = !!view
   useEffect(() => {
@@ -347,13 +358,17 @@ export function Runtime({ page, zh, call, selected, saveLimit }: Props) {
                                 <p>{t('本机今日后台额度已用尽。', 'Local daily quota exhausted.')}</p>
                               )
                             )}
-                            {!a.background.resources && (
-                              <p>
-                                {t(
-                                  '本机暂不接收后台任务，请查看「资源与策略」及服务状态。',
-                                  'Background work is paused. Check Resources and policies and the service status.',
-                                )}
-                              </p>
+                            {!a.background.resources && health?.reasons.length ? (
+                              <ResourceReasons status={health} zh={zh} />
+                            ) : (
+                              !a.background.resources && (
+                                <p>
+                                  {t(
+                                    '本机暂不接收后台任务，请查看「资源与策略」及服务状态。',
+                                    'Background work is paused. Check Resources and policies and the service status.',
+                                  )}
+                                </p>
+                              )
                             )}
                             <strong>{t('调整本机后台额度', 'Adjust local background quota')}</strong>
                             <p>

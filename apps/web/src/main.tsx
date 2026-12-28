@@ -184,8 +184,9 @@ function App() {
     </Language.Provider>
   )
 }
+const koiIcon = new URL('../../../packages/brand/koi.svg?no-inline', import.meta.url).href
 function Logo() {
-  return <img className="w-logo" src="/koi.svg" alt="" width={32} height={32} />
+  return <img className="w-logo" src={koiIcon} alt="" width={32} height={32} />
 }
 function Auth() {
   const [signup, set] = useState(false),
@@ -851,6 +852,7 @@ function WorkspaceView({
 }
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={cache}>
+    <link rel="icon" type="image/svg+xml" href={koiIcon} />
     <RouterProvider router={router} />
   </QueryClientProvider>,
 )

@@ -110,7 +110,7 @@
   border-bottom: 1px solid var(--line);
 }
 .rd-brand { margin-right: auto; gap: 10px; font-size: 15px; white-space: nowrap }
-.rd-brand svg { background: light-dark(transparent, #fff); border-radius: 8px }
+.rd-brand img { background: light-dark(transparent, #fff); border-radius: 8px }
 .rd-layout { display: flex; flex: 1; min-height: 0 }
 .rd-rail {
   flex: none;
@@ -230,7 +230,7 @@
 .rd dt { color: var(--muted); font-size: 12px }
 .rd[data-panel=true] header { padding: 8px 12px; gap: 6px }
 .rd[data-panel=true] .rd-brand { gap: 6px }
-.rd[data-panel=true] .rd-brand svg { width: 26px; height: 26px }
+.rd[data-panel=true] .rd-brand img { width: 26px; height: 26px }
 .rd[data-panel=true] main { padding: 14px }
 .rd[data-panel=true] section { padding-bottom: 12px; margin-bottom: 12px }
 .rd[data-panel=true] h2 { font-size: 14px }

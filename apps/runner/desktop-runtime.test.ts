@@ -232,9 +232,7 @@ it.for(['codex', 'claude', 'gemini', 'opencode'])(
   },
 )
 
-it('AC-RUN-02 requests a lease for workspace scratch work only after explicit work and background approval', async ({
-  onTestFinished,
-}) => {
+it.for(['policy', 'visual'])('AC-RUN-02 AC-VIS-14 %s', async (scenario, { onTestFinished }) => {
   const root = mkdtempSync('/tmp/koi-work-scope-')
   const store = openStore(root)
   const c = {
@@ -284,13 +282,80 @@ it('AC-RUN-02 requests a lease for workspace scratch work only after explicit wo
     projectId = uuid()
   let workspaceId = uuid()
   let supportsBackgroundBlocks = false
+  const issueId = uuid()
+  const now = new Date().toISOString()
+  const workRun = {
+    id: uuid(),
+    issueId,
+    actorId: botId,
+    status: 'running',
+    revision: 1,
+    leaseUntil: new Date(Date.now() + 60000).toISOString(),
+  }
+  const content = { blocks: [{ type: 'visual', summary: '18 done', source: 'root = Metric("Done", 18)' }] }
+  const submissions: unknown[] = []
   const leases: string[] = []
   const reports: ReturnType<typeof report.parse>[] = []
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
     if (url.endsWith('/lease')) {
       leases.push(body.bindingId)
+      if (scenario === 'visual')
+        return Response.json({
+          job: {
+            token: uuid(),
+            visual: true,
+            visualDisabled: ['FollowUp'],
+            directives: [],
+            memories: [],
+            issue: {
+              id: issueId,
+              key: 'TEST-2',
+              title: 'OpenUI',
+              description: '迭代报告',
+              projectId,
+              type: 'Task',
+              status: 'Doing',
+              priority: 'medium',
+              assigneeId: botId,
+              assignment: 'accepted',
+              revision: 1,
+              version: 1,
+              parentId: null,
+              labels: [],
+              blockedBy: [],
+              sprintId: null,
+              rank: 1,
+              createdAt: now,
+              updatedAt: now,
+              criteria: [],
+              fields: {},
+              ready: true,
+            },
+            run: {
+              ...workRun,
+              data: {
+                background: true,
+                agentId,
+                runnerId: c.deviceId,
+                bindingId,
+                engine: 'codex',
+                mode: 'scratch',
+                connectionAuth: 'apiKey',
+                customEndpoint: false,
+                model: 'synthetic',
+                scope: 'write',
+                tools: [],
+                timeoutMinutes: 5,
+              },
+            },
+          },
+        })
       return Response.json({ job: null })
+    }
+    if (url.includes(`/runs/${workRun.id}/`)) {
+      if (url.endsWith('/submit')) submissions.push(body.content)
+      return Response.json({ ...workRun, currentRevision: 1 })
     }
     const input = report.parse(body)
     reports.push(input)
@@ -378,11 +443,22 @@ it('AC-RUN-02 requests a lease for workspace scratch work only after explicit wo
   expect((await refresh()).agents[0]?.background).toMatchObject({ limit: 1, resources: false })
   expect(reports.at(-1)?.backgroundAgents).toEqual([])
   expect(reports.at(-1)?.backgroundBlocks).toEqual([{ agentId, reason: 'BACKGROUND_RESOURCE_BLOCKED' }])
+  if (scenario === 'visual')
+    vi.mocked(runProcess).mockImplementationOnce(
+      async (_command, _cwd, prompt, _signal, _secrets, _expected, onContent) => {
+        if (prompt.includes('koi-visualize') && !prompt.includes('FollowUp')) onContent?.(content)
+        return '18 done'
+      },
+    )
   resources = true
   expect((await refresh()).agents[0]?.background?.reported).toBe('eligible')
   expect(reports.at(-1)?.backgroundBlocks).toBeUndefined()
   expect(reports.at(-1)?.backgroundAgents).toEqual([agentId])
   expect(leases).toEqual([bindingId])
+  if (scenario === 'visual') {
+    await vi.waitFor(() => expect(submissions).toEqual([content]))
+    return
+  }
   const run = uuid()
   const scope = core.policy.inspect().requests.find((r) => r.id === request.id)!.scope
   await core.execute(

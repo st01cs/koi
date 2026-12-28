@@ -129,6 +129,10 @@ async function verify() {
     const local = createWorkspaces(desktop)
     const shares = await repositories(desktop, store, local, async () => fixture)
     const sourceFile = `${repo}/note.txt`
+    const reportContent = {
+      blocks: [{ type: 'visual', summary: '18 done', source: 'root = BarChart("Done", "days", "day", "done")' }],
+      datasets: { days: [{ day: 'Friday', done: 18 }] },
+    }
     let original = ''
     if (fixture) {
       phase = 'desktop pinned repository'
@@ -155,7 +159,8 @@ async function verify() {
         `${desktop}/codex`,
         `#!/bin/sh
 set -eu
-if grep -q 'Synthetic active writer'; then
+input=$(cat)
+if printf '%s' "$input" | grep -q 'Synthetic active writer'; then
   echo "$$" > writer.pid
   i=0
   while [ "$i" -lt 150 ]; do
@@ -168,6 +173,10 @@ fi
 if [ -f note.txt ]; then
   [ "$(cat note.txt)" = 'base' ]
   printf 'isolated change' >note.txt
+  if printf '%s' "$input" | grep -q 'koi-visualize'; then
+    printf '%s' '${JSON.stringify({ summary: 'Synthetic desktop review', content: reportContent })}'
+    exit 0
+  fi
 fi
 printf '{"summary":"Synthetic desktop review"}'
 `,
@@ -232,7 +241,7 @@ printf '{"summary":"Synthetic desktop review"}'
         phase = 'desktop work dispatch'
         const issue = await admin.post<Issue>('/issues', {
           projectId: project.id,
-          title: 'Synthetic desktop task',
+          title: 'Synthetic desktop task: show an OpenUI chart',
           assigneeId: bot.id,
         })
         await admin.post(`/issues/${issue.id}/dispatch`, {
@@ -253,7 +262,15 @@ printf '{"summary":"Synthetic desktop review"}'
         const runs = await admin.get<{ items: Run[] }>(`/runs?issueId=${issue.id}`)
         assert.equal(runs.items.length, 1)
         assert.equal(runs.items[0]?.status, 'succeeded')
-        assert.equal((await admin.get<{ total: number }>(`/records?kind=submission&issueId=${issue.id}`)).total, 1)
+        phase = 'desktop OpenUI readback'
+        const deliveries = await admin.get<{ total: number; items: { id: string }[] }>(
+          `/records?kind=submission&issueId=${issue.id}`,
+        )
+        assert.equal(deliveries.total, 1)
+        const document = await admin.get<typeof reportContent>(`/records/${deliveries.items[0]!.id}/content`)
+        assert.deepEqual(document.datasets, reportContent.datasets)
+        assert.equal(document.blocks[0]?.source, reportContent.blocks[0]!.source)
+        console.log('AC-VIS-14 Desktop OpenUI submission: chart and dataset read back')
         phase = 'desktop code readback'
         const item = (await local({ action: 'list' })).items[0]!
         assert.equal(item.name, runs.items[0]?.id)

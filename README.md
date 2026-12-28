@@ -1,4 +1,4 @@
-# <img src="apps/web/public/koi.svg" width="36" height="36" alt="" align="center"> koi
+# <img src="packages/brand/koi.svg" width="36" height="36" alt="" align="center"> koi
 
 面向人类与 Bot 共同工作的自托管项目管理平台。人类和 Bot 可以承担、拆分、交接和评审工作。一个 Bot 可有多个 Agent 执行配置，切换执行配置不改变负责人。平台管理责任、权限、调度与交付记录，实际代码修改和测试在外部运行环境中完成。
 

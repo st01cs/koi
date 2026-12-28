@@ -12,6 +12,9 @@ serde_json = "1"
 
 [profile.release]
 opt-level = 1
+# Stripping debuginfo can misalign the Mach-O LINKEDIT string pool on macOS 27,
+# causing dyld to reject proc-macro dylibs during release builds.
+strip = "none"
 
 [features]
 preview = []

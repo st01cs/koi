@@ -12,6 +12,21 @@ const reasons: Record<string, [string, string]> = {
   low: ['电量不足', 'Low battery'],
   heavy: ['低于 30%，暂停重型及未分类后台任务', 'Below 30%. Heavy and unclassified background jobs paused.'],
 }
+export function ResourceReasons({ status, zh }: { status: Status; zh: boolean }) {
+  const { reading } = status
+  return status.reasons.map((reason) => {
+    const pressure = reading && (reason === 'pressure' || reason === 'critical')
+    return (
+      <p key={reason}>
+        {reasons[reason]?.[zh ? 0 : 1]}
+        {pressure &&
+          (zh
+            ? ` · 一分钟负载 ${reading.load}% · 可用磁盘 ${reading.diskMiB} MiB · 内存压力${reading.memory === 1 ? '正常' : '升高'}`
+            : ` · One-minute load ${reading.load}% · Free disk ${reading.diskMiB} MiB · Memory pressure ${reading.memory === 1 ? 'normal' : 'elevated'}`)}
+      </p>
+    )
+  })
+}
 const lines = (value: FormDataEntryValue | null) =>
   String(value ?? '')
     .split('\n')
@@ -88,9 +103,12 @@ export function Resources({ zh, call }: { zh: boolean; call: (input: unknown) =>
           {t('继续执行', 'Continue')} · {yes(status.continue)}
         </p>
         <p>{t('仍需账号额度、授权与租约。', 'Account quota, permissions and lease still apply.')}</p>
-        {status.reasons.map((reason) => (
-          <p key={reason}>{reasons[reason]?.[zh ? 0 : 1]}</p>
-        ))}
+        {reading?.memory === 2 && (
+          <p>
+            {t('内存压力警告，最多同时执行 1 个任务。', 'Memory pressure warning. At most one task can run at a time.')}
+          </p>
+        )}
+        <ResourceReasons status={status} zh={zh} />
         <details>
           <summary>{t('本机诊断', 'Local diagnostics')}</summary>
           <p>

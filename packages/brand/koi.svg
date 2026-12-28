@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">koi</title>
+  <desc id="desc">饰有青海波纹的蓝色锦鲤鱼嘴微张，弯身向右回游，深蓝色双叶尾鳍向上舒展。</desc>
+  <defs>
+    <path id="body" d="M83 19C45 8 8 32 10 66C12 100 48 116 84 108Q104 104 116 90C121 85 121 79 116 74Q112 69 105 67C90 63 75 69 60 64C32 55 47 20 83 26Q79 22 83 19Z"/>
+    <g id="wave" fill="#0969da" stroke="#fff" stroke-width="1.5">
+      <path d="M-12 0a12 12 0 0 1 24 0M-8 0a8 8 0 0 1 16 0M-4 0a4 4 0 0 1 8 0"/>
+    </g>
+    <clipPath id="outline"><use href="#body"/></clipPath>
+    <g id="row">
+      <use href="#wave" x="14" transform="scale(1 .55)"/>
+      <use href="#wave" x="38"/>
+      <use href="#wave" x="62" transform="scale(1 1.53)"/>
+    </g>
+    <g id="offset-row">
+      <use href="#wave" x="26" transform="scale(1 .72)"/>
+      <use href="#wave" x="50" transform="scale(1 1.28)"/>
+    </g>
+    <radialGradient id="fade" gradientUnits="userSpaceOnUse" cx="43" cy="78" r="43">
+      <stop stop-color="white" stop-opacity=".8"/>
+      <stop offset=".65" stop-color="white" stop-opacity=".55"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="flank"><rect width="128" height="128" fill="url(#fade)"/></mask>
+  </defs>
+  <g fill="#06377d">
+    <path d="M76 17.4C91 16 95 3 114 8C105 11 105 19 95 22C107 23 115 32 119 43C105 34 95 42 79 25.5L76 23Z"/>
+    <path d="M74 70Q63 62 62 46Q84 47 89 69ZM70 99Q59 123 31 120Q34 104 51 98Z"/>
+  </g>
+  <use href="#body" fill="#0969da"/>
+  <g clip-path="url(#outline)" mask="url(#flank)">
+    <g transform="translate(63 50) scale(-1 1)">
+      <use href="#row" transform="rotate(-30)"/>
+      <use href="#offset-row" transform="rotate(-18)"/>
+      <use href="#row" transform="rotate(-6)"/>
+      <use href="#offset-row" transform="rotate(6)"/>
+      <use href="#row" transform="rotate(18)"/>
+      <use href="#offset-row" transform="rotate(30)"/>
+      <use href="#row" transform="rotate(42)"/>
+      <use href="#offset-row" transform="rotate(54)"/>
+      <use href="#row" transform="rotate(66)"/>
+      <use href="#offset-row" transform="rotate(78)"/>
+      <use href="#row" transform="rotate(90)"/>
+      <use href="#offset-row" transform="rotate(102)"/>
+      <use href="#row" transform="rotate(114)"/>
+      <use href="#offset-row" transform="rotate(126)"/>
+    </g>
+  </g>
+  <g fill="#fff">
+    <path d="M89 69Q83 81 96 94Q78 85 89 69Z"/>
+    <circle cx="102" cy="79" r="5"/>
+  </g>
+  <path fill="#06377d" d="M115 78.5C117.9 79.6 118 84.4 115 86Q115.8 82.4 115 78.5Z"/>
+</svg>

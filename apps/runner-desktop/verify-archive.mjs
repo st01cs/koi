@@ -53,7 +53,7 @@ try {
     if (!body) return route.abort()
     return route.fulfill({
       body,
-      contentType: path.endsWith('.js') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : 'text/html',
+      contentType: path.endsWith('.svg') ? 'image/svg+xml' : path.endsWith('.js') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : 'text/html',
     })
   })
   await page.addInitScript((version) => {
@@ -75,6 +75,7 @@ try {
       projects: ['TEST'],
     }
     if (state !== 'disabled') agent.background = { limit: 5, used: 0, platform: 20, resources: true }
+    if (state === 'blocked') agent.background = { ...agent.background, resources: false, reported: 'BACKGROUND_RESOURCE_BLOCKED' }
     const request = {
       id: 'sample',
       status: ['pending', 'expired'].includes(state) ? state : 'approved',
@@ -90,6 +91,14 @@ try {
             pid: 42,
             tools: [],
           }
+          if (args.method === 'resources' && args.input.action === 'status') {
+            result.data = {
+              schedule: { zone: 'UTC', windows: [], excluded: [], strict: false, acOnly: false },
+              until: 0, quiet: null, muteUntil: 0, muted: false, level: 1,
+              reading: { battery: null, load: 125, diskMiB: 5000, memory: 1 },
+              reasons: ['pressure'], background: false, foreground: true, continue: true, rssMiB: 42,
+            }
+          }
           if (args.method === 'runtime') {
             if (args.input.action !== 'status') window.actions.push(args.input)
             if (args.input.action === 'approveBackground') request.permissions.push('background')
@@ -100,8 +109,9 @@ try {
       },
     }
   }, version)
-  for (const state of ['panel', 'work', 'both', 'pending', 'expired', 'disabled', 'legacy']) {
+  for (const state of ['panel', 'work', 'both', 'blocked', 'pending', 'expired', 'disabled', 'legacy']) {
     await page.goto(`https://desktop.test/index.html?${state}`)
+    await page.locator('.rd-brand img').evaluate((img) => img.decode())
     assert.equal(await page.locator('.rd-version').innerText(), version, 'Archived UI version mismatch')
     if (state === 'panel') continue
     await page.locator('nav button').filter({ hasText: 'Agents' }).click()
@@ -110,6 +120,10 @@ try {
     if (state === 'legacy') await mismatch.waitFor()
     else assert.equal(await mismatch.count(), 0)
     if (state === 'disabled') await page.getByText(/后台执行未启用或本地服务版本过旧/).waitFor()
+    if (state === 'blocked') {
+      await page.getByText(/资源策略受限/).waitFor()
+      await page.getByText(/一分钟负载 125%/).waitFor()
+    }
     if (state === 'both') {
       await page.getByText(/工作项和后台执行均已授权/).waitFor()
       await page.screenshot({ path: join(out, 'background-both.png') })

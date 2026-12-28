@@ -1,5 +1,13 @@
 # Thread 可视化验收记录
 
+## 2026-12-28 桌面 Runner 工单交付回归
+
+V3，AC-VIS-11、13、14 部分行为。桌面执行入口原先只接收摘要，未传递租约的可视化选项。`apps/runner/desktop-runtime-tools.test.ts` 用临时合成程序验证授权工单能返回结构化块，关闭生成或要求仅文字时仍只返回摘要。`apps/runner/desktop-runtime.test.ts` 用合成租约检查禁用组件和 `/submit` 请求体。两组与 Web `Content.test.tsx` 联跑通过。不是原生安装包、真实模型或完整端到端验收。旧交付只有摘要时，须更新执行端后按评审返工流程重新交付。
+
+隔离验证 `verify.mjs run runner bot visual` 三项 PASS、CLEAN。证据 `.audit/verify-koi/run-hBNMW6/`。`runner-flow.ts` 使用桌面运行时和合成执行器，经 API 从唯一交付回读图表源码与数据集。另在 `auto-result.png` 核对合成设备交付的五根柱形。`pnpm check` 未通过，缺少测试库环境变量、执行超时及心跳序列差异，心跳用例单独复跑通过。
+
+## 2026-12-25 合成基线
+
 2026-12-25，本地合成验证，未整体放行。[切片](../roadmap/implementation-plan.md#可视化内容切片) · [逐项断言](../prd/visual-acceptance.md) · [分层取证](../../.agents/skills/verify-koi/features/visual.md)。
 
 运行 `pnpm install --frozen-lockfile`、专库 `pnpm db:migrate`、`pnpm check`。Node 26.15.1、PostgreSQL 18.7。49 个测试文件、331 项通过，0 跳过。执行 `verify.mjs run visual runner bot`，三项 PASS，CLEAN 确认清理。构建 `8b2a1cb9354bb96c1a1c3002cb09beba6c86b769a48c9a39065f42b9e22bc52a`。仅合成数据，未接触真实 Jira 或外部模型。
@@ -58,3 +66,7 @@ T4 `verify.mjs run runner bot` 的 `auto-result.png` 显示合成 Bot 交付的�
 ### 旧服务端与新版设备混用（AC-VIS-11、13、14）
 
 同一合成引擎输出含 `summary` 和 `content`。旧工单租约不下发 `visual`，1.4.0 的严格解析拒绝额外字段，报 `UNSAFE_RESULT`。启用可视化后同一输出能传递给提交回调。1.4.1 对未启用通道的额外 `content` 明确报 `VISUAL_NOT_ENABLED`，不放宽解析。`engine.test.ts` 和 `device.test.ts` 覆盖分类、未知错误脱敏、失租及提交响应丢失不重放。旧版通用中断日志不能反推出模型实际输出。
+
+2026-12-28，D3 / AC-DESK-01 品牌图标子项：Chromium 检查 Web 开发及构建版登录页图标与 favicon 同源，Runner 预览前端面板和主窗口 7 个合成场景均可解码同一 SVG。由共享图生成的 PNG 已转换并解包检查 ICNS。原生预览受 Rust `zerofrom_derive` 加载失败阻塞，未验证实际应用包。Q13 菜单栏模板不变。
+
+2026-12-28，D3 / AC-DESK-01 原生复验：macOS 27.2.1 arm64、Rust 1.96.0，release 禁用 strip 后标准 `pnpm runner:preview` 通过。开发包 `.audit/desktop/preview-lsd11857/Runner-efa058.454548.zip`（SHA-256 `77dd4f9cd01f3efa6673ffc3b48d4796db36e8043c8dc1dc5d09b9d57353c9c6`）。解包后严格签名检查、面板和主窗口图标解码、菜单栏可见及摆尾复位通过；`koi.icns` 解出 1024 图与输入像素一致，人工检查 128 图为蓝色锦鲤，不代表所有尺寸逐像素一致。`.audit/runner-rebuild.log` 记录 GUI 暂停、服务重启、恢复、急停及离线诊断通过；`verify-koi-runner` 隔离空实例 doctor、intake、offline 分别 PASS CLEAN（`run-vzpztv7p`、`run-y22z9ju_`、`run-3erthz1o`）。未安装或发布。

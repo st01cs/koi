@@ -22,6 +22,14 @@ mac = app / "Contents/MacOS"
 mac.mkdir(parents=True)
 res = app / "Contents/Resources"
 res.mkdir()
+icon = Path(__file__).parent / "src-tauri/icons/icon.png"
+iconset = out / "koi.iconset"
+iconset.mkdir()
+for size in (16, 32, 128, 256, 512):
+    for scale, suffix in ((1, ""), (2, "@2x")):
+        png = iconset / f"icon_{size}x{size}{suffix}.png"
+        sp.run(["sips", "-Z", str(size * scale), icon, "--out", png], check=True, stdout=sp.DEVNULL)
+sp.run(["iconutil", "-c", "icns", iconset, "-o", res / "koi.icns"], check=True)
 gui, node, service = mac / "runner", mac / "node", res / "service.mjs"
 shutil.copy2(Path(os.environ["CARGO_TARGET_DIR"]) / "release/runner-d0", gui)
 shutil.copy2(shutil.which("node"), node)
@@ -65,6 +73,7 @@ identifier = "io.koi.runner.development"
     plistlib.dumps(
         dict(
             CFBundleExecutable="runner",
+            CFBundleIconFile="koi.icns",
             CFBundleIdentifier=identifier,
             CFBundleName="koi Runner Development",
             CFBundlePackageType="APPL",

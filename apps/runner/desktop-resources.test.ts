@@ -33,6 +33,17 @@ it('expires focus without clearing power restrictions or interrupting runs', () 
     decision({ ...schedule, acOnly: true }, 0, now, { reading: { ...normal, battery: 80 }, level: 0 }).background,
   ).toBe(false)
 })
+it('admits single-slot background work on memory warning without overriding other limits', () => {
+  const warning = { memory: 2, battery: null, diskMiB: 24193, load: 95 }
+  const check = (patch: Partial<typeof normal> | { battery: number } = {}, until = 0) =>
+    decision(schedule, until, now, resourceMonitor(() => ({ ...warning, ...patch }))(now))
+  expect(check()).toMatchObject({ foreground: true, background: true, continue: true })
+  expect(check({ load: 100 }).background).toBe(false)
+  expect(check({ diskMiB: 2047 }).background).toBe(false)
+  expect(check({ memory: 4 })).toMatchObject({ foreground: false, background: false, continue: true })
+  expect(check({ battery: 19 }).background).toBe(false)
+  expect(check({}, now + 1).background).toBe(false)
+})
 it('throttles load, blocks critical readings and recovers in stages', () => {
   let sample = { ...normal, load: 110 }
   const monitor = resourceMonitor(() => sample)

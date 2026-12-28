@@ -481,6 +481,7 @@ export function createRuntime({
                   await check()
                   const tree = t.share ? await repositories!.prepare(c, t.share, id) : undefined
                   await check()
+                  let content: unknown
                   const summary = await answer(
                     t.tool,
                     {
@@ -492,6 +493,14 @@ export function createRuntime({
                       directives: work.directives,
                       memories: work.memories,
                       rework: work.rework,
+                      visual: work.visual
+                        ? {
+                            disabled: work.visualDisabled ?? [],
+                            onContent(value) {
+                              content = value
+                            },
+                          }
+                        : undefined,
                     },
                     signal,
                     () => canStart() && valid(id, 'start', required),
@@ -508,7 +517,7 @@ export function createRuntime({
                     artifacts.push(`workspace:${tree.id}`, `diff:${diff.digest}`)
                   }
                   await check()
-                  return { summary, artifacts }
+                  return { summary, artifacts, content }
                 },
               )
               if (!success) throw Error('WORK_INCOMPLETE')

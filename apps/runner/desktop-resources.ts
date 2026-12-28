@@ -94,10 +94,11 @@ export function resourceMonitor(sample: () => Reading) {
       } catch {
         reading = null
       }
+      // A memory warning caps concurrency at one, already enforced by the desktop single slot.
       const target =
         !reading || reading.memory === 4 || reading.diskMiB < 512
           ? 2
-          : reading.memory === 2 || reading.diskMiB < 2048 || reading.load >= 100
+          : reading.diskMiB < 2048 || reading.load >= 100
             ? 1
             : 0
       if (target >= level || now < recoverAt - 30000) {

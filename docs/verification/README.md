@@ -329,3 +329,11 @@ Apple M2、24 GiB、macOS arm64、Node 26.15.1、PostgreSQL 18.7、本机回环�
 [D0 验证记录](runner-d0.md)与原接入专项分列。
 
 [开发预览验证](runner-desktop-preview.md)记录 D1–D14 的部分实现、复核方法和未通过项。
+
+2026-12-28，D12 / R3、R5，AC-DESK-35 与 AC-RUN-09、14、21 子项。开发包 `preview-b9cvft1e` 的内嵌 Agents 页以合成心跳和本机读数验证资源受限时显示负载，不出现重复授权按钮。`.audit/koi3-preview.log` 记录原生 GUI、CLI、重启和离线诊断通过。doctor、intake、offline 分别 PASS CLEAN（`run-ai1oum_l`、`run-f8hesf5n`、`run-0srsnvv1`）。未测持续系统压力。
+
+隔离实例 `.audit/verify-koi/run-0T0LH4` 单独运行 `tooling/auto-assignment.ts` 通过。真实 Worker 和浏览器核对合成心跳的通用拒绝、额度为零、资源受限三种等待原因，恢复后原指派仅执行一次。完整 runner 专项 `run-ykX520`、`run-KGqE73` 在撤销仓库共享后服务端仍为 running，未通过。未连接外部模型或验证用户设备资源读数。
+
+2026-12-28，D12 / Q162–Q166 / AC-DESK-35 子项。单槽 Runner 在内存警告时继续允许后台启动。`desktop-resources.test.ts` 新用例改前失败，改后资源、核心和运行时共 14 项通过。对旧包 `preview-b9cvft1e` 和新包 `preview-iy8g58dn` 的 `service.mjs` 准入函数回放内存警告、负载 95%、可用磁盘 24193 MiB、接电，后台结果由 false 变 true。严重压力仍阻止新任务，降级后分阶段恢复，负载 100% 仍阻止后台启动。未对真实设备施加内存压力。
+
+`.audit/koi3-memory-preview.log` 记录 `Runner-efa058.456521.zip` 原生开发包验证通过，SHA-256 `f18cff0a2f97fa9e297ebfcb7a8b3d21dd33db839a77f264450238cc136932cb`。doctor、intake、offline 分别 PASS CLEAN（`run-sg3urynl`、`run-sqxqdcjb`、`run-m_ib4mlp`）。未安装或接入真实模型。

@@ -69,7 +69,12 @@ async function verify() {
   }
   let supportsRework = true
   let supportsExactRestore = false
-  function heartbeat(grant?: { agentId: string; bindingId: string; background: boolean; quotaZero?: boolean }) {
+  function heartbeat(grant?: {
+    agentId: string
+    bindingId: string
+    background: boolean
+    blockReason?: 'BACKGROUND_QUOTA_ZERO' | 'BACKGROUND_RESOURCE_BLOCKED'
+  }) {
     return runner.post<{ assignments: unknown[]; pendingBindings: string[] }>(
       device + '/report',
       report.parse({
@@ -90,7 +95,7 @@ async function verify() {
         accepting: true,
         approvedAgents: grant ? [grant.agentId] : [],
         approved: grant ? [grant.bindingId] : [],
-        ...(grant?.quotaZero && { backgroundBlocks: [{ agentId: grant.agentId, reason: 'BACKGROUND_QUOTA_ZERO' }] }),
+        ...(grant?.blockReason && { backgroundBlocks: [{ agentId: grant.agentId, reason: grant.blockReason }] }),
         backgroundAgents: grant?.background ? [grant.agentId] : [],
       }),
     )
@@ -219,11 +224,17 @@ async function verify() {
     assert.deepEqual((await approve(false)).pendingBindings, [])
     await shot(screenshotPath('auto-waiting'), banner)
 
-    phase = 'approved project with zero local quota'
-    await heartbeat({ agentId, bindingId, background: false, quotaZero: true })
-    await until(status, (s) => s.status === 'waiting' && s.reason === 'BACKGROUND_QUOTA_ZERO')
-    await banner.filter({ hasText: /本机后台额度为 0|Local background quota is zero/i }).waitFor()
-    assert.equal((await runs(issue)).total, 0)
+    for (const [blockReason, hasText] of [
+      ['BACKGROUND_QUOTA_ZERO', /本机后台额度为 0|Local background quota is zero/i],
+      ['BACKGROUND_RESOURCE_BLOCKED', /本机资源策略暂停后台执行|Local resource policy is blocking background work/i],
+    ] as const) {
+      phase = blockReason
+      await heartbeat({ agentId, bindingId, background: false, blockReason })
+      await until(status, (s) => s.status === 'waiting' && s.reason === blockReason)
+      await banner.filter({ hasText }).waitFor()
+      assert.equal(await banner.getAttribute('data-reason'), blockReason)
+      assert.equal((await runs(issue)).total, 0)
+    }
     phase = 'background approval and automatic retry'
     await until(
       () => approve(true),

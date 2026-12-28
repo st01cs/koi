@@ -448,17 +448,12 @@ export function Desktop({ version, pick, panel, request, openWindow, offline }: 
     <div className="rd" data-panel={panel} data-theme={theme} lang={language}>
       <header>
         <strong className="rd-brand">
-          <svg width="32" height="32" viewBox="0 0 128 128" aria-hidden="true">
-            <path
-              fill="#06377d"
-              d="M13 68V18a5 5 0 0 1 5-5h4c12 0 21 9 21 21v3a5 5 0 0 1-1.465 3.535L22 60c-3.5 3.5-6 6.5-9 11.5ZM54 90C59 83 68 78 79 74l34.17 34.17A4 4 0 0 1 110.34 115H95c-10.5 0-19-3-26.5-10.5Z"
-            />
-            <path
-              fill="#0969da"
-              fillRule="evenodd"
-              d="M13 110V98c0-12 4.5-22 13-30.5L60 33C73 19.8 89 13 108 13c4.5 0 7 2.5 7 7 0 16.8-7 31.4-20.5 40C85 58.2 77.4 52.3 72 43.4c-.85-1.4-2.95-.7-2.6.95C71.2 53.1 76 60.2 83 65c-24.8 10-36.5 23.5-40 45.3-.45 2.8-2.4 4.7-5.3 4.7H18a5 5 0 0 1-5-5Z M101.5 32a5.5 5.5 0 1 0-11 0 5.5 5.5 0 1 0 11 0Z"
-            />
-          </svg>
+          <img
+            src={new URL('../../../packages/brand/koi.svg?no-inline', import.meta.url).href}
+            alt=""
+            width={32}
+            height={32}
+          />
           {product.name} Runner
         </strong>
         <button
@@ -666,7 +661,7 @@ export function Desktop({ version, pick, panel, request, openWindow, offline }: 
                 page={page}
                 zh={zh}
                 call={api.runtime}
-                saveLimit={api.resources}
+                resources={api.resources}
               />
             </>
           )}
