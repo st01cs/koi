@@ -8,6 +8,8 @@
 
 ## Runner 桌面集成
 
+2026-12-28，D3 / AC-DESK-01 图标微调。`preview-2jb1yrsi` 加宽锦鲤前身，保留原眼睛、尾鳍路径和摆尾时序。原生 8 帧首尾一致，每帧轮廓连通，仅右上尾鳍区域变化。`verify-koi-runner` 就绪、急停重启和离线检查通过，见 `.audit/round/` 的 `measure.log`、`final.log`、`verify.log`。
+
 2026-12-28，D3 / Q13 / AC-DESK-01 图标调整。开发包 `preview-k_jothy_` 改用 20 × 18 点俯视回游锦鲤。原生暂停探针捕获的 8 帧首尾一致，160 × 144 模板中变化仅在右上尾鳍区域（x 91–153、y 3–64），每帧轮廓连通且上下未裁切。见 `.audit/curve/final.log` 和 `measure.log`。
 
 2026-12-28，D3 / Q13 / AC-DESK-01 图标调整。开发包 `preview-hpl34tws` 取消鱼鳞，鱼身纵向缩放 1.30 倍，保持 29 × 18 点画布，不缩放眼睛和尾鳍。与前版的 8 倍模板比较，中央鳞片区域透明像素从 588 降至 0；8 帧首尾一致，仅第 0–57 列变化。原生暂停探针和 `verify-koi-runner` 的 doctor、intake、offline 通过，见 `.audit/plump/` 下 `final.log`、`measure.log`、`verify.log`。

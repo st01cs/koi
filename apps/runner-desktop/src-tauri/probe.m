@@ -181,13 +181,13 @@ static NSImage *koiImage(CGFloat angle) {
         // Overhead silhouette: sweep from the tail around the back to the rounded snout.
         CGContextMoveToPoint(c, 12.6, 2.1);
         CGContextAddCurveToPoint(c, 6.5, -0.6, 0.9, 2.8, 1.1, 8);
-        CGContextAddCurveToPoint(c, 1.2, 11.1, 3.3, 13.4, 6.6, 14.6);
+        CGContextAddCurveToPoint(c, 1.2, 11.1, 3.1, 14.0, 6.6, 14.6);
         CGContextAddCurveToPoint(c, 4.3, 17.8, 6.6, 18.6, 9.1, 15.3);
-        CGContextAddCurveToPoint(c, 11.1, 15.9, 14.4, 16.3, 15.5, 15.6);
-        CGContextAddCurveToPoint(c, 17.2, 14.3, 15.6, 12.7, 12.1, 11.2);
-        CGContextAddQuadCurveToPoint(c, 11.7, 9.2, 9.4, 9.1);
-        CGContextAddLineToPoint(c, 9.9, 10.3);
-        CGContextAddCurveToPoint(c, 3.1, 8.3, 4.3, 2.2, 12.6, 2.7);
+        CGContextAddCurveToPoint(c, 11.3, 16.9, 14.6, 17.2, 15.9, 15.7);
+        CGContextAddCurveToPoint(c, 17.9, 13.5, 15.2, 10.1, 12.1, 10.4);
+        CGContextAddQuadCurveToPoint(c, 11.7, 8.4, 9.4, 8.3);
+        CGContextAddLineToPoint(c, 9.9, 9.5);
+        CGContextAddCurveToPoint(c, 3.9, 8.2, 4.3, 2.2, 12.6, 2.7);
         CGContextClosePath(c);
         CGContextAddEllipseInRect(c, CGRectMake(13, 13.3, 1.35, 1.35));
         CGContextEOFillPath(c);
