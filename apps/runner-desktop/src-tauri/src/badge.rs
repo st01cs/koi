@@ -100,18 +100,18 @@ impl Badge {
             Self::Ready
         }
     }
-    pub fn label(self) -> (&'static str, &'static str) {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Offline => ("?", "服务不可用 / Service unavailable"),
-            Self::Fault => ("!!", "需要检查 / Check Runner"),
-            Self::Stopped => ("■", "紧急停止 / Emergency stop"),
-            Self::Disconnected => ("×", "连接失败 / Connections failed"),
-            Self::Partial => ("△", "部分连接异常 / Some connections failed"),
-            Self::Pending => ("!", "待处理 / Needs attention"),
-            Self::Paused => ("Ⅱ", "暂停接单 / Not accepting work"),
-            Self::Running => ("▶", "执行中 / Running"),
-            Self::Unpaired => ("○", "未连接 / Not paired"),
-            Self::Ready => ("✓", "待命 / Ready"),
+            Self::Offline => "服务不可用 / Service unavailable",
+            Self::Fault => "需要检查 / Check Runner",
+            Self::Stopped => "紧急停止 / Emergency stop",
+            Self::Disconnected => "连接失败 / Connections failed",
+            Self::Partial => "部分连接异常 / Some connections failed",
+            Self::Pending => "待处理 / Needs attention",
+            Self::Paused => "暂停接单 / Not accepting work",
+            Self::Running => "执行中 / Running",
+            Self::Unpaired => "未连接 / Not paired",
+            Self::Ready => "待命 / Ready",
         }
     }
     pub fn alert(self) -> bool {

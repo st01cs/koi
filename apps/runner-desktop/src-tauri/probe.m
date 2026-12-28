@@ -164,7 +164,7 @@ void runner_alert(const char *text) {
 }
 // Coordinates are in menu-bar points. Only the forked tail pivots at the peduncle.
 static NSImage *koiImage(CGFloat angle) {
-    NSImage *image = [NSImage imageWithSize:NSMakeSize(22,18) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(29,18) flipped:NO drawingHandler:^BOOL(NSRect rect) {
         CGContextRef c = NSGraphicsContext.currentContext.CGContext;
         CGContextSetGrayFillColor(c, 0, 1);
         CGContextSaveGState(c);
@@ -178,17 +178,31 @@ static NSImage *koiImage(CGFloat angle) {
         CGContextFillPath(c);
         CGContextRestoreGState(c);
         CGContextMoveToPoint(c, 5.5, 8);
-        CGContextAddCurveToPoint(c, 9, 10, 8, 14, 11, 16);
-        CGContextAddLineToPoint(c, 14, 14);
-        CGContextAddCurveToPoint(c, 17, 15, 21, 13, 21, 11);
-        CGContextAddCurveToPoint(c, 20, 9, 19, 8, 17, 7.5);
-        CGContextAddCurveToPoint(c, 15, 8, 14.5, 10, 14.5, 11.5);
-        CGContextAddCurveToPoint(c, 13, 10, 14, 8, 15, 7);
-        CGContextAddLineToPoint(c, 12, 4);
-        CGContextAddLineToPoint(c, 11, 6.5);
-        CGContextAddQuadCurveToPoint(c, 8, 6.5, 5.5, 8);
-        CGContextAddEllipseInRect(c, CGRectMake(17, 10.5, 1.9, 1.9));
+        CGContextAddCurveToPoint(c, 9, 9, 11, 12, 14, 13);
+        CGContextAddQuadCurveToPoint(c, 15, 15, 17, 16);
+        CGContextAddLineToPoint(c, 20, 14);
+        CGContextAddCurveToPoint(c, 24, 14.5, 27, 12.5, 28, 10);
+        CGContextAddQuadCurveToPoint(c, 26, 7.5, 23, 7);
+        CGContextAddQuadCurveToPoint(c, 21, 8, 21, 11.5);
+        CGContextAddQuadCurveToPoint(c, 19.5, 9, 21, 6.5);
+        CGContextAddLineToPoint(c, 17, 3.5);
+        CGContextAddLineToPoint(c, 16, 5.5);
+        CGContextAddQuadCurveToPoint(c, 10, 5.5, 5.5, 8);
+        CGContextClosePath(c);
+        CGContextAddEllipseInRect(c, CGRectMake(23.5, 9.8, 1.9, 1.9));
         CGContextEOFillPath(c);
+
+        // Cut staggered scales out of the template so they adapt to either menu bar tint.
+        CGContextSetBlendMode(c, kCGBlendModeClear);
+        CGContextSetLineWidth(c, 0.9);
+        CGContextSetLineCap(c, kCGLineCapRound);
+        const CGPoint scales[] = {{14.8,10.6}, {18.2,10.6}, {13.1,8}, {16.5,8}};
+        for (size_t i = 0; i < sizeof(scales) / sizeof(scales[0]); i++) {
+            CGPoint p = scales[i];
+            CGContextMoveToPoint(c, p.x, p.y + 0.95);
+            CGContextAddQuadCurveToPoint(c, p.x - 1.9, p.y, p.x, p.y - 0.95);
+        }
+        CGContextStrokePath(c);
         return YES;
     }];
     image.template = YES;
@@ -199,6 +213,7 @@ static void showKoi(NSStatusBarButton *button, CGFloat angle) {
     button.image = koiImage(angle);
     if (getenv("KOI_PREVIEW_SMOKE")) {
         // Render the status item's vector template at 8x without capturing the user's menu bar.
+        if (button.title.length) fprintf(stderr, "unexpected-tray-title\n");
         NSImage *image = button.image;
         NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
             pixelsWide:image.size.width * 8 pixelsHigh:image.size.height * 8 bitsPerSample:8

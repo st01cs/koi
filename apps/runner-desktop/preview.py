@@ -164,6 +164,7 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="koi-preview-") as home:
                     time.sleep(6.6)
                     assert proc.poll() is None
                     lines = (out / "gui.log").read_text().splitlines()
+                    assert "unexpected-tray-title" not in lines
                     frames = [
                         base64.b64decode(line.split()[1], validate=True)
                         for line in lines

@@ -14,7 +14,7 @@
 
 ### 原生状态栏鲤鱼
 
-按 [Launch](../SKILL.md#launch) 在 Mac 跑 `pnpm runner:preview`。首个状态是静态图，原生 GUI 点击暂停后，检查 `Native tray: one tail flick on pause, resting frame restored: PASS`，同一目录 `koi-0.png` 至 `koi-7.png` 是从状态栏按钮图像放大 8 倍的模板帧，不是整屏录制。核对仅尾鳍变化、末帧恢复、下轮未重复。系统开启减少动态效果时只应有一张静止帧和 `Reduced motion: static koi only`；不替用户更改系统设置。静音期间普通事件不摆尾，急停和故障仍提示。按轮询观察变化，不对同一批变化逐条重播。
+按 [Launch](../SKILL.md#launch) 在 Mac 跑 `pnpm runner:preview`。首个状态是静态图，原生 GUI 点击暂停后，检查 `Native tray: one tail flick on pause, resting frame restored: PASS`，同一目录 `koi-0.png` 至 `koi-7.png` 是从状态栏按钮图像放大 8 倍的模板帧，不是整屏录制。确认状态栏按钮没有附加文字或暂停等符号，悬停提示仍显示状态。核对仅尾鳍变化、末帧恢复、下轮未重复。系统开启减少动态效果时只应有一张静止帧和 `Reduced motion: static koi only`；不替用户更改系统设置。静音期间普通事件不摆尾，急停和故障仍提示。按轮询观察变化，不对同一批变化逐条重播。
 
 ## Gotchas
 

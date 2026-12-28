@@ -202,7 +202,7 @@ fn monitor(app: AppHandle, rx: mpsc::Receiver<Action>) {
         }
         let badge = current.badge;
         if previous != Some(current) {
-            let (symbol, text) = badge.label();
+            let text = badge.label();
             if let Some(tray) = app.tray_by_id("runner") {
                 if current.flick(previous) {
                     let _ = tray.with_inner_tray_icon(move |icon| {
@@ -211,7 +211,6 @@ fn monitor(app: AppHandle, rx: mpsc::Receiver<Action>) {
                         }
                     });
                 }
-                let _ = tray.set_title(Some(symbol));
                 let _ = tray.set_tooltip(Some(format!("koi Runner · {text}")));
             }
             if previous.map(TrayState::notification) != Some(current.notification()) {
