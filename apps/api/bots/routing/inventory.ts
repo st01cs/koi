@@ -1,9 +1,10 @@
-import { runnerPaths } from '../../../../packages/operations/home.ts'
 import type { PoolClient } from 'pg'
-import type { Context } from '../../core.ts'
-import { localBlock, placementFields, type Placement } from './availability.ts'
-import { requestFields, requestVisible } from './grants.ts'
+import { runnerPaths } from '../../../../packages/operations/home.ts'
 import type { ProjectScope } from '../../../../packages/operations/onboarding.ts'
+import { backgroundBlock } from '../../../../packages/operations/routing.ts'
+import type { Context } from '../../core.ts'
+import { localBlock, type Placement, placementFields } from './availability.ts'
+import { requestFields, requestVisible } from './grants.ts'
 import { materialize, projectAllowed } from './scope.ts'
 
 export async function devices(c: Context, botId?: string) {
@@ -60,6 +61,7 @@ type Entry = Placement & {
   model: string
   name: string
   state: string
+  personalCreated?: Date | null
   version: number
   policy: string
   isDefault: boolean
@@ -83,6 +85,7 @@ export async function inventory(db: PoolClient, filter: { botId?: string; runner
   const { rows } = await db.query<Entry>(
     `select ${placementFields},p.agent_id as "agentId",p.bot_id as "botId",p.runner_id as "runnerId",p.state,p.background,p.daily_runs as "dailyRuns",p.paused_until as "pausedUntil",coalesce(p.paused_until>now(),false) as "ownPause",
  coalesce(p.background and p.daily_runs<=(select daily from profile_load(p.runner_id,p.fingerprint)),false) as "dailyExceeded",
+ case when d.purpose='personal' and r.version=1 and r.author_id=d.owner_id then r.created_at end as "personalCreated",
  r.version,r.config->>'name' as name, (r.config->>'enabled')::boolean enabled, m.state='active' connected, b.state='active' active, m.spec->>'engine' engine,
  case when p.policy='fixed' then r.config->>'model' else coalesce(local.item->>'model','local') end model,
  bm.name as "botName", p.scope_id as "scopeId", case when p.workspace_scope_until>now() then p.workspace_id end as "workspaceScope",
@@ -119,6 +122,12 @@ export function reason(r: Entry, existing = false) {
 export function overview(r: Entry) {
   const block = reason(r)
   const ready = !block
+  const backgroundApproved = r.report?.backgroundAgents?.includes(r.agentId) === true
+  const backgroundReason =
+    r.online && !r.manual && r.background && !backgroundApproved
+      ? backgroundBlock.shape.reason.safeParse(r.report?.backgroundBlocks?.find((b) => b.agentId === r.agentId)?.reason)
+          .data
+      : null
   const approved = new Set(r.report?.approved)
   const bindings = r.bindings.map((b) => ({ ...b, approved: approved.has(b.bindingId) }))
   const work =
@@ -152,17 +161,14 @@ export function overview(r: Entry) {
     background: r.background,
     dailyRuns: r.dailyRuns,
     dailyExceeded: r.dailyExceeded,
+    backgroundReason: backgroundReason ?? null,
     capabilities: {
       chat: ready && !r.manual && !!r.report?.isolated && r.report.modes.includes('scratch'),
       work,
       code: work && !!r.repository,
       test: work && !!r.report?.tools.includes('test'),
       push: false,
-      autonomous:
-        work &&
-        r.background &&
-        !r.dailyExceeded &&
-        (r.manual || r.report?.backgroundAgents?.includes(r.agentId) === true),
+      autonomous: work && r.background && !r.dailyExceeded && (r.manual || backgroundApproved),
     },
   }
 }
@@ -227,7 +233,10 @@ export async function assignments(db: PoolClient, runnerId: string) {
       projectId: r.bindings[0]?.projectId,
       repository: r.repository ?? undefined,
     }))
-  return { assignments, homes }
+  const personalAgents = Object.fromEntries(
+    rows.flatMap((r) => (r.personalCreated ? [[r.agentId, r.personalCreated.toISOString()]] : [])),
+  )
+  return { assignments, homes, personalAgents }
 }
 export async function eligibleChat(db: PoolClient, runnerId: string, existing = false) {
   return (await inventory(db, { runnerId }))

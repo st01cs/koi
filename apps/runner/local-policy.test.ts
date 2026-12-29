@@ -159,3 +159,87 @@ it('revocation wins during background confirmation', async () => {
   expect(await policy.approveBackground(id)).toBe(false)
   expect(policy.inspect().requests.at(-1)?.decision.status).toBe('revoked')
 })
+
+it('AC-DESK-17/19/33 commits a pending grant and initial account cap together or neither', async () => {
+  const { policy, open, env } = fixture()
+  const id = policy.submit(scope, ['work', 'background'], uuid())
+  const approve = (current = () => true) =>
+    policy.approve(id, { ...grant, permissions: ['work', 'background'] }, 4, current)
+  const checkPending = () => {
+    for (const p of [policy, open()]) {
+      expect(p.backgroundLimit(scope.accountId)).toBe(0)
+      expect(p.inspect().requests.find((r) => r.id === id)?.decision.status).toBe('pending')
+    }
+  }
+  env.confirm = async () => null
+  expect(await approve()).toBe(false)
+  checkPending()
+  let connected = true
+  env.confirm = async (nonce) => {
+    connected = false
+    return nonce
+  }
+  expect(await approve(() => connected)).toBe(false)
+  checkPending()
+  env.confirm = async (nonce) => nonce
+  env.fail = true
+  await expect(approve()).rejects.toThrow('offline')
+  checkPending()
+  env.fail = false
+  expect(await approve()).toBe(true)
+  const restarted = open()
+  expect(restarted.backgroundLimit(scope.accountId)).toBe(4)
+  expect(restarted.backgroundLimit(uuid())).toBe(0)
+  expect(restarted.inspect().requests.find((r) => r.id === id)?.decision.status).toBe('approved')
+})
+
+it('keeps a concurrent account limit edit instead of overwriting it after authentication', async () => {
+  const { policy, open, env } = fixture()
+  const id = policy.submit(scope, ['work', 'background'], uuid())
+  env.confirm = async (nonce) => {
+    policy.setLimit(scope.accountId, 2)
+    return nonce
+  }
+  expect(await policy.approve(id, { ...grant, permissions: ['work', 'background'] }, 9)).toBe(false)
+  expect(open().backgroundLimit(scope.accountId)).toBe(2)
+  expect(
+    open()
+      .inspect()
+      .requests.find((r) => r.id === id)?.decision.status,
+  ).toBe('pending')
+})
+
+it('AC-RUN-02 trust is prospective, exact, atomic and cannot revive prior decisions', async () => {
+  const { policy: p, open, env, id, epoch } = fixture()
+  const input = { connection: uuid(), tool: uuid(), account: scope.accountId, work: true, background: true }
+  expect(await p.trustPersonal(input, 3, async () => false)).toBe(false)
+  expect(p.backgroundLimit(input.account)).toBe(0)
+  expect(p.close(id, 'denied')).toBe(true)
+  expect(await p.trustPersonal(input, 3, async () => true)).toBe(true)
+  env.at = 4
+  const q = open()
+  const origin = { connection: input.connection, tool: input.tool, created: 3 }
+  const fresh = () => ({ ...scope, agentId: uuid(), basisId: uuid() })
+  for (const source of [
+    undefined,
+    { ...origin, created: 1 },
+    { ...origin, tool: uuid() },
+    { ...origin, connection: uuid() },
+  ])
+    q.submit(fresh(), ['read'], uuid(), source)
+  q.submit({ ...scope, basisId: uuid() }, ['read'], uuid(), origin)
+  q.submit(fresh(), ['originalWrite'], uuid(), origin)
+  expect(q.inspect().requests.some((r) => r.decision.status === 'approved')).toBe(false)
+  const target = fresh()
+  const inherited = q.submit(target, ['work', 'background'], uuid(), origin)
+  expect(q.allows(inherited, target, ['background'], run, epoch, 'start')).toBe(true)
+  const second = fresh()
+  const another = q.submit(second, ['read'], uuid(), origin)
+  expect(q.allows(another, second, ['read'], run, epoch, 'start')).toBe(true)
+  expect(q.close(inherited, 'revoked')).toBe(true)
+  expect(q.allows(another, second, ['read'], run, epoch, 'start')).toBe(true)
+  q.emergencyStop()
+  expect(await q.recover()).toBe(true)
+  expect(open().inspect().personal).toEqual([])
+  expect(open().inspect().requests.at(-1)?.decision.status).toBe('revoked')
+})

@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import type { PoolClient } from 'pg'
-import { agentAction, linkAction } from '../../../../packages/operations/onboarding.ts'
+import { agentAction, enableBackground, linkAction } from '../../../../packages/operations/onboarding.ts'
 import { fail, type Context } from '../../core.ts'
 import { manage, pauseUntil } from './access.ts'
+import { inventory } from './inventory.ts'
 import { grantProject, mapping } from './scope.ts'
 
 // Called after an explicit detach and on subsequent reports. A paused or suspended Run still owns its slot.
@@ -27,7 +28,7 @@ export async function finishDraining(db: PoolClient, runnerId: string) {
 export async function updateScope(c: Context) {
   const botId = await manage(c)
   const agentId = c.params.agentId ? z.uuid().parse(c.params.agentId) : null
-  const input = agentId ? agentAction.parse(c.body) : linkAction.parse(c.body)
+  const input = agentId ? agentAction.or(enableBackground).parse(c.body) : linkAction.parse(c.body)
   const action = input.action
   const target = agentId ? 'agent' : 'link'
   const runnerId: string = agentId
@@ -46,6 +47,43 @@ export async function updateScope(c: Context) {
     )
   ).rows[0]
   if (!device) fail(404, agentId ? 'AGENT_NOT_FOUND' : 'LINK_NOT_FOUND')
+  if (input.action === 'enableBackground') {
+    if (!agentId || !c.admin || !device.owned) fail(403, 'GRANT_DENIED')
+    if (!device.online) fail(409, 'DEVICE_OFFLINE')
+    const entry = (await inventory(c.db, { botId, runnerId })).find((a) => a.agentId === agentId)
+    if (
+      !entry ||
+      entry.manual ||
+      entry.state !== 'active' ||
+      device.state !== 'active' ||
+      !entry.connected ||
+      !entry.enabled ||
+      entry.activeRuns ||
+      entry.background ||
+      entry.version !== input.version
+    )
+      fail(409, 'AGENT_UNAVAILABLE')
+    if (!entry.bindings.length) fail(422, 'PROJECT_REQUIRED')
+    const profile = entry.report?.profiles?.find((p) => p.key === entry.profile)
+    if (!profile || profile.fingerprint !== entry.fingerprint || profile.status !== 'ready')
+      fail(409, 'PROFILE_CHANGED')
+    await c.db.query(`update agent_placements set background=true,daily_runs=$2 where agent_id=$1`, [
+      agentId,
+      input.dailyRuns,
+    ])
+    // A previous grant's heartbeat cannot authorize the new background request.
+    await c.db.query(
+      `update routing_devices set report=jsonb_set(report,'{backgroundAgents}',(report->'backgroundAgents') - $2::text) where id=$1 and report->'backgroundAgents' ? $2::text`,
+      [runnerId, agentId],
+    )
+    await c.db.query(
+      `insert into agent_config_revisions(bot_id,agent_id,version,connection_id,config) select bot_id,agent_id,version+1,connection_id,config from agent_config_revisions where bot_id=$1 and agent_id=$2 and version=$3`,
+      [botId, agentId, input.version],
+    )
+    const result = { runnerId, botId, agentId, action, dailyRuns: input.dailyRuns }
+    await c.event('agent.background_enabled', null, result)
+    return result
+  }
   if (action === 'pause' || action === 'resume') {
     const until = action === 'pause' ? pauseUntil(input.minutes) : null
     if (agentId) await c.db.query(`update agent_placements set paused_until=$2 where agent_id=$1`, [agentId, until])

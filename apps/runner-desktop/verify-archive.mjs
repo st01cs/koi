@@ -12,6 +12,7 @@ const contents = join(out, 'Runner.app/Contents')
 const binary = readFileSync(join(contents, 'MacOS/runner'))
 const service = readFileSync(join(contents, 'Resources/service.mjs'))
 assert(service.equals(readFileSync('.audit/desktop/service.mjs')), 'Archived service differs from esbuild output')
+assert(service.includes('initialLimit'), 'Archived service missing combined approval')
 assert(service.includes('approveBackground'), 'Archived service missing background approval')
 
 // Tauri caches old builds too. Use the cache only to locate compressed ranges;
@@ -74,11 +75,11 @@ try {
       account: '00000000-0000-4000-8000-000000000001',
       projects: ['TEST'],
     }
-    if (state !== 'disabled') agent.background = { limit: 5, used: 0, platform: 20, resources: true }
+    if (state !== 'disabled') agent.background = { limit: state === 'pending' ? 0 : 5, used: 0, platform: 20, resources: true }
     if (state === 'blocked') agent.background = { ...agent.background, resources: false, reported: 'BACKGROUND_RESOURCE_BLOCKED' }
     const request = {
       id: 'sample',
-      status: ['pending', 'expired'].includes(state) ? state : 'approved',
+      status: state === 'capped' ? 'pending' : ['pending', 'expired'].includes(state) ? state : 'approved',
       permissions: state === 'work' ? ['work'] : ['work', 'background'],
     }
     window.__TAURI__ = {
@@ -91,6 +92,7 @@ try {
             pid: 42,
             tools: [],
           }
+          if (args.method === 'resources' && args.input.action === 'limit') window.actions.push(args.input)
           if (args.method === 'resources' && args.input.action === 'status') {
             result.data = {
               schedule: { zone: 'UTC', windows: [], excluded: [], strict: false, acOnly: false },
@@ -109,7 +111,7 @@ try {
       },
     }
   }, version)
-  for (const state of ['panel', 'work', 'both', 'blocked', 'pending', 'expired', 'disabled', 'legacy']) {
+  for (const state of ['panel', 'work', 'both', 'blocked', 'pending', 'capped', 'expired', 'disabled', 'legacy']) {
     await page.goto(`https://desktop.test/index.html?${state}`)
     await page.locator('.rd-brand img').evaluate((img) => img.decode())
     assert.equal(await page.locator('.rd-version').innerText(), version, 'Archived UI version mismatch')
@@ -133,6 +135,22 @@ try {
     console.log(`ZIP ${version} ${state} approveBackground buttons=${count}`)
     assert.equal(count, Number(state === 'work'))
     assert.deepEqual(await page.evaluate(() => window.actions), [])
+    if (state === 'pending' || state === 'capped') {
+      const limit = page.locator('input[name=initialLimit]')
+      await page.locator('input[value=work]').check()
+      assert.equal(await limit.count(), 0)
+      await page.locator('input[value=background]').check()
+      const expected = { action: 'approve', id: 'sample', permissions: ['work', 'background'], minutes: 15 }
+      if (state === 'pending') {
+        assert.equal(await limit.inputValue(), '')
+        await limit.fill('3')
+        expected.initialLimit = 3
+        await page.screenshot({path: join(out, 'background-combined.png')})
+      } else assert.equal(await limit.count(), 0)
+      await page.getByRole('button', {name:'验证并批准', exact:true}).click()
+      await page.waitForFunction(() => window.actions.length > 0)
+      assert.deepEqual(await page.evaluate(() => window.actions), [expected])
+    }
     if (state === 'work') {
       await button.scrollIntoViewIfNeeded()
       await page.screenshot({ path: join(out, 'background-work.png') })

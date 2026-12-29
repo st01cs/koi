@@ -212,7 +212,37 @@ async function verify() {
 
     phase = 'include existing assignment without background approval'
     await approve(false)
+    await admin.patch(`${device}/agents/${agentId}/grants`, { revoke: 'background' })
     const selected = await save('execute')
+    phase = 'platform background disabled'
+    await until(status, (s) => s.status === 'waiting' && s.reason === 'BACKGROUND_PLATFORM_DISABLED')
+    await page.goto(`${location}&view=board&issue=${issue.id}`)
+    await id('issue-detail')
+      .getByTestId('assignment-status')
+      .filter({ hasText: /平台未开启后台执行|Platform background runs are off/ })
+      .waitFor()
+    assert.equal((await runs(issue)).total, 0)
+    await page.goto(`${location}&view=bots&bot=${bot.id}`)
+    await id('bot-tab-routing').click()
+    await id('agent-details').click()
+    page.once('dialog', (dialog) => void dialog.dismiss())
+    await id('agent-enable-background').click()
+    assert.equal((await admin.onboarding(bot.id)).agents[0]?.background, false)
+    page.once('dialog', (dialog) => void dialog.accept())
+    const enabled = page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && r.url().endsWith(`/onboarding/${agentId}`),
+    )
+    await id('agent-enable-background').click()
+    assert((await enabled).ok())
+    const updated = (await admin.onboarding(bot.id)).agents[0]!
+    assert.equal(updated.agentId, agentId)
+    assert.equal(updated.background, true)
+    assert.equal(updated.dailyRuns, 20)
+    assert.equal(updated.capabilities.autonomous, false)
+    assert.equal((await overview()).assignmentMode, 'execute')
+    assert.deepEqual((await approve(false)).pendingBindings, [])
+    console.log('BACKGROUND_PLATFORM_DISABLED -> owner enabled -> awaiting Runner approval')
+    phase = 'missing local background approval'
     const waiting = await until(status, (s) => s.status === 'waiting' && s.reason === 'BACKGROUND_DENIED')
     assert.equal(waiting.botId, bot.id)
     await page.goto(`${location}&view=board&issue=${issue.id}`)

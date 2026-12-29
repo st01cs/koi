@@ -5,19 +5,19 @@ type Admission = { id: string; approval: string; scope: LocalScope; permissions:
 export function desktopCore(
   store: DesktopStore,
   verify: Parameters<typeof createLocalPolicy>[1],
-  backgroundLimit: (account: string) => number = () => 0,
+  backgroundLimit: (account: string) => number | null = () => 0,
   admit: (background: boolean, phase: 'start' | 'continue', scope: LocalScope) => boolean = () => true,
 ) {
   store.recoverRuns()
   store.inspectGroups()
-  const policy = createLocalPolicy(store.policy, verify)
+  const policy = createLocalPolicy(store.policy, verify, Date.now, backgroundLimit)
   if (store.paused()) policy.pause()
   const active = new Map<string, { controller: AbortController; continuingBackground: (approval: string) => boolean }>()
   function cancel(id: string) {
     active.get(id)?.controller.abort()
   }
   function backgroundStatus(scope: LocalScope) {
-    const limit = backgroundLimit(scope.accountId),
+    const limit = policy.backgroundLimit(scope.accountId),
       used = store.usage(scope.accountId),
       resources = admit(true, 'start', scope)
     const reason =
@@ -66,7 +66,7 @@ export function desktopCore(
       if (!allowed('start')) throw Error('DENIED')
       if (active.size >= 1) throw Error('BUSY')
       const background = permissions.includes('background')
-        ? { account: scope.accountId, limit: backgroundLimit(scope.accountId) }
+        ? { account: scope.accountId, limit: policy.backgroundLimit(scope.accountId) }
         : undefined
       if (!store.beginRun(id, background)) throw Error('REPLAY')
       const controller = new AbortController()

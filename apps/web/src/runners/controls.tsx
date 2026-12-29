@@ -182,6 +182,12 @@ export function Connect({ client, reload, devices, admin }: { admin: boolean; de
               'Isolated environments only. One slot. Pairing grants no execution rights.',
             )}
           </p>
+          <small>
+            {t(
+              '在新设备上打开 Runner 桌面端，选择浏览器配对并复制验证值。使用命令行时，无需勾选下方选项。',
+              'Open the Runner desktop app on the new device, start browser pairing and copy the challenge. For CLI setup, leave the box unchecked.',
+            )}
+          </small>
           <label>
             <input
               type="checkbox"

@@ -169,7 +169,8 @@ export function createResources(root: string) {
       return from < to ? local >= from && local < to : local >= from || local < to
     },
     backgroundLimit(account: string) {
-      return !broken && z.uuid().safeParse(account).success ? (state.limits[key(account)] ?? 0) : 0
+      if (broken) return null
+      return z.uuid().safeParse(account).success ? (state.limits[key(account)] ?? 0) : 0
     },
     check(background: boolean, phase: 'start' | 'continue') {
       if (broken) return false
@@ -177,13 +178,14 @@ export function createResources(root: string) {
       const d = decision(state.schedule, state.until, now, monitor(now))
       return phase === 'continue' ? d.continue : background ? d.background : d.foreground
     },
-    async handle(input: unknown) {
+    async handle(input: unknown, setLimit?: (account: string, limit: number) => void) {
       if (broken) throw Error('RESOURCE_STORAGE')
       const parsed = command.safeParse(input)
       if (!parsed.success) throw Error('RESOURCE_INPUT')
       const c = parsed.data,
         now = Date.now()
-      if (c.action !== 'status') {
+      if (c.action === 'limit' && setLimit) setLimit(c.account, c.limit)
+      else if (c.action !== 'status') {
         const next = { ...state }
         if (c.action === 'schedule') next.schedule = c.schedule
         if (c.action === 'quiet') next.quiet = c.hours

@@ -64,7 +64,7 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
           const prompt =
             review.action === 'recover'
               ? 'recover'
-              : `approve:${review.request.scope.agentId} · ${review.grant.permissions.join(', ')} · ${review.grant.runId ?? 'all runs'} · ${review.grant.expiresAt === null ? 'no expiry' : new Date(review.grant.expiresAt).toISOString()}`
+              : `approve:${review.request.scope.agentId}${review.initialLimit === undefined ? '' : ` · 共享账号 / Shared account ${review.request.scope.accountId} · ${review.initialLimit} 次/天 / starts per day`} · ${review.grant.permissions.join(', ')} · ${review.grant.runId ?? 'all runs'} · ${review.grant.expiresAt === null ? 'no expiry' : new Date(review.grant.expiresAt).toISOString()}`
           return (await authenticate(prompt)) ? challenge : null
         },
         resources.backgroundLimit,
@@ -164,7 +164,7 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
         if (method === 'resources') {
           if (z.object({ action: z.literal('limit') }).safeParse(input).success && !(await authenticate('limit')))
             throw Error('DENIED')
-          data = await resources.handle(input)
+          data = await resources.handle(input, policy.setLimit)
         }
         if (method === 'pair') {
           if (peer === 'cli') {
@@ -182,7 +182,9 @@ export async function startDesktop(root: string, identifyPeer: Parameters<typeof
                 confirmed: true,
               }),
             ).revocationConfirmed
-          } else data = await pairing.gui(input)
+          } else if (peer === 'gui' && z.object({ action: z.literal('personal') }).safeParse(input).success)
+            data = await runtime.personal(input)
+          else data = await pairing.gui(input)
         }
         if ((method === 'pause' || method === 'resume') && input != null) {
           const connection = unique(input)

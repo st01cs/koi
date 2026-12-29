@@ -1,4 +1,3 @@
-import { desktopTransport } from './desktop-tls.ts'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -7,12 +6,13 @@ import { type ChatResult, chatResultSchema } from '../../packages/operations/cha
 import { type backgroundBlock, report } from '../../packages/operations/routing.ts'
 import { type Assignment, assignment, requestedProjects, selection } from './approval.ts'
 import { type Accounts, accountAction, linkId } from './desktop-accounts.ts'
+import { desktopCatalog } from './desktop-catalog.ts'
 import type { desktopCore } from './desktop-core.ts'
 import { deliveryKey, openDelivery, sealDelivery } from './desktop-delivery.ts'
 import type { Repositories, Share } from './desktop-repositories.ts'
-import { desktopCatalog } from './desktop-catalog.ts'
 import { answer, describeTools, type Installation, identity, selectedModel, validate } from './desktop-runtime-tools.ts'
 import type { DesktopConnection, DesktopStore } from './desktop-store.ts'
+import { desktopTransport } from './desktop-tls.ts'
 import { publication } from './desktop-workspace-home.ts'
 import { isolationAvailable } from './engine-sandbox.ts'
 import { executeLease, lease } from './lease.ts'
@@ -31,6 +31,7 @@ const command = z.union([
   z.strictObject({ action: z.enum(['deny', 'revoke', 'request', 'cancel', 'approveBackground']), id: z.uuid() }),
   z.strictObject({
     action: z.literal('approve'),
+    initialLimit: z.int().min(1).max(10000).optional(),
     id: z.uuid(),
     minutes: z.int().min(1).max(1440),
     permissions: z.array(z.enum([...permissions, 'work', 'background'])).nonempty(),
@@ -48,7 +49,37 @@ const chat = selection.extend({
   test: z.boolean(),
   expiresAt: z.iso.datetime(),
 })
+const personalCommand = z.strictObject({
+  action: z.literal('personal'),
+  baseUrl: z.string(),
+  workspace: z.uuid(),
+  deviceId: z.uuid(),
+  change: z
+    .discriminatedUnion('type', [
+      z.strictObject({
+        type: z.literal('enable'),
+        tool: z.uuid(),
+        work: z.boolean(),
+        background: z.boolean(),
+        limit: z.int().min(0).max(10000),
+      }),
+      z.strictObject({ type: z.literal('revoke'), id: z.uuid() }),
+    ])
+    .optional(),
+})
+const connectionKey = (c: DesktopConnection) =>
+  identity(c.baseUrl, c.workspace, c.deviceId, c.ownerId, c.purpose, c.secretRef)
+const toolKey = (c: DesktopConnection, t: Installation) =>
+  identity(
+    connectionKey(c),
+    t.profile.key,
+    t.profile.engine,
+    t.profile.fingerprint,
+    t.accountId,
+    t.profile.model ?? 'local',
+  )
 const response = z.object({
+  personalAgents: z.record(z.uuid(), z.iso.datetime()).optional(),
   supportsBackgroundBlocks: z.boolean().optional(),
   chatReceipt: z.object({ id: z.uuid(), status: z.enum(['passed', 'failed', 'expired']) }).optional(),
   pendingBindings: z.array(z.uuid()).max(10000).default([]),
@@ -126,10 +157,12 @@ export function createRuntime({
     | { id: string; device: Device; approval: string; activity: Activity[]; started: number; done: Promise<void> }
     | undefined
   const available = () => !stop.signal.aborted && enabled()
-  const connected = (c: DesktopConnection) =>
-    available() && enabled(c) && store.connections().some((row) => JSON.stringify(row) === JSON.stringify(c))
+  const paired = (c: DesktopConnection) =>
+    !stop.signal.aborted && store.connections().some((row) => JSON.stringify(row) === JSON.stringify(c))
+  const connected = (c: DesktopConnection) => enabled() && enabled(c) && paired(c)
   const workRoot = (c: DesktopConnection) => join(root, 'desktop-chat', identity(c.baseUrl, c.workspace, c.deviceId))
-  const visible = (c: DesktopConnection) => tools.filter((t) => !t.account || t.account.connection === linkId(c))
+  const visible = (c: DesktopConnection, inventory = tools) =>
+    inventory.filter((t) => !t.account || t.account.connection === linkId(c))
   function projects(a: Assignment, workspace: string) {
     if (
       (a.projectScope?.type !== 'selected' && a.projectScope?.type !== 'workspace') ||
@@ -146,7 +179,7 @@ export function createRuntime({
     }
     return list
   }
-  function targetFor(d: Device, a: Assignment): Target | undefined {
+  function targetFor(d: Device, a: Assignment, created: number): Target | undefined {
     const c = d.connection
     const tool = visible(c).find(
       ({ profile: p }) =>
@@ -176,18 +209,43 @@ export function createRuntime({
         share?.generation,
       ),
     }
-    const old = d.targets.find((t) => t.scope.basisId === scope.basisId)
-    if (old) return old
+    const old = d.targets.find((t) => t.scope.basisId === scope.basisId && t.scope.accountId === scope.accountId)
+    const eligible =
+      c.purpose === 'personal' &&
+      isolated &&
+      a.mode === 'scratch' &&
+      !a.repository &&
+      selectedModel(tool, a.model) === (tool.profile.model ?? 'local') &&
+      Number.isFinite(created) &&
+      requestedProjects(a, c.workspace) !== undefined &&
+      (!a.background || projects(a, c.workspace).length > 0)
+    if (old) {
+      if (!eligible && policy.inherited(old.approval)) policy.close(old.approval, 'revoked')
+      return old
+    }
     const requested = wanted(a, c.workspace)
     const previous = policy
       .inspect()
-      .requests.findLast((r) => r.scope.basisId === scope.basisId && requested.every((p) => r.permissions.includes(p)))
+      .requests.findLast(
+        (r) =>
+          r.scope.basisId === scope.basisId &&
+          r.scope.accountId === scope.accountId &&
+          requested.every((p) => r.permissions.includes(p)),
+      )
+    if (!eligible && previous?.inheritedFrom) policy.close(previous.id, 'revoked')
     return {
       assignment: a,
       share,
       tool,
       scope,
-      approval: previous?.id ?? policy.submit(scope, requested, scope.basisId),
+      approval:
+        previous?.id ??
+        policy.submit(
+          scope,
+          requested,
+          scope.basisId,
+          eligible ? { connection: connectionKey(c), tool: toolKey(c, tool), created } : undefined,
+        ),
     }
   }
   function allowed(t: Target, epoch: string, id: string, phase: 'start' | 'continue') {
@@ -391,7 +449,11 @@ export function createRuntime({
       if (reply.scanRequested) scanRequested = true
       d.verifiedAt = start
       d.state = reply.paused ? 'paused' : 'online'
-      const next = reply.assignments.flatMap((a) => targetFor(d, a) ?? [])
+      const next = reply.assignments.flatMap((a) => {
+        // Use server age, not absolute clocks. Request start is a conservative lower bound.
+        const age = Date.parse(reply.lastSeen) - Date.parse(reply.personalAgents?.[a.agentId] ?? '')
+        return targetFor(d, a, age >= 0 ? start - age : Number.NaN) ?? []
+      })
       for (const old of d.targets)
         if (!next.includes(old)) {
           if (!policy.close(old.approval, 'withdrawn')) policy.close(old.approval, 'revoked')
@@ -776,11 +838,21 @@ export function createRuntime({
         } else {
           const approved =
             cmd.action === 'approve'
-              ? await policy.approve(cmd.id, {
-                  permissions: cmd.permissions,
-                  expiresAt: Date.now() + cmd.minutes * 60000,
-                  runId: null,
-                })
+              ? await policy.approve(
+                  cmd.id,
+                  {
+                    permissions: cmd.permissions,
+                    expiresAt: Date.now() + cmd.minutes * 60000,
+                    runId: null,
+                  },
+                  cmd.initialLimit,
+                  () =>
+                    connected(d.connection) &&
+                    d.state === 'online' &&
+                    d.targets.includes(t) &&
+                    t.approval === cmd.id &&
+                    (cmd.initialLimit === undefined || !!t.assignment.background),
+                )
               : t.assignment.background && (await policy.approveBackground(cmd.id))
           if (!approved) throw Error('DENIED')
           if (!connected(d.connection) || d.state !== 'online' || !d.targets.includes(t)) {
@@ -793,6 +865,63 @@ export function createRuntime({
     return view()
   }
   return {
+    async personal(input: unknown) {
+      const cmd = personalCommand.parse(input)
+      const c = store
+        .connections()
+        .find(
+          (row) =>
+            row.baseUrl === cmd.baseUrl &&
+            row.workspace === cmd.workspace &&
+            row.deviceId === cmd.deviceId &&
+            row.purpose === 'personal',
+        )
+      if (!c) throw Error('MISSING')
+      const connection = connectionKey(c)
+      const current = () => policy.inspect().personal?.find((t) => t.connection === connection)
+      // Pairing is setup step 3. Discover locally without starting intake or posting a heartbeat.
+      const discoverOptions = async () => {
+        const { ready, bindings, defaults } = await registry()
+        const inventory = await describeTools(accounts, ready, bindings, defaults)
+        if (!paired(c) || editing || !(await isolationAvailable())) return []
+        return visible(c, inventory)
+          .filter((t) => t.profile.status === 'ready')
+          .map((t) => ({
+            tool: toolKey(c, t),
+            account: t.accountId,
+            label: `${t.profile.engine} · ${t.profile.name} · ${t.profile.model ?? 'local'} · ${t.accountId}`,
+            limit: policy.backgroundLimit(t.accountId),
+          }))
+      }
+      const change = cmd.change
+      if (change?.type === 'revoke') {
+        if (current()?.id !== change.id) throw Error('STALE')
+        policy.revokePersonal(change.id)
+        if (
+          running &&
+          policy.inspect().requests.some((r) => r.id === running?.approval && r.inheritedFrom === change.id)
+        )
+          core.cancel(running.id)
+      }
+      const options = await discoverOptions().catch(() => [])
+      if (change?.type === 'enable') {
+        const { tool, work, background, limit } = change
+        const option = options.find((o) => o.tool === tool)
+        if (!option || !paired(c) || !authenticate) throw Error('STALE')
+        const ok = await policy.trustPersonal(
+          { connection, tool, account: option.account, work, background },
+          limit,
+          async () =>
+            (await authenticate(
+              `approve:个人可信设备 / Future owner Agents · ${c.baseUrl} · ${c.workspace} · ${c.ownerId} · ${option.label} · scratch, command, network${work ? ', all authorized projects' : ''}${background ? `, background ${limit}/day` : ''} · until revoked`,
+            )) &&
+            (await discoverOptions()).some((o) => o.tool === tool) &&
+            paired(c),
+        )
+        if (!ok) throw Error('DENIED')
+      }
+      return { options, active: current(), ready: paired(c) && options.length > 0 }
+    },
     catalog,
     registry,
     handle,

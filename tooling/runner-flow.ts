@@ -459,7 +459,7 @@ printf '{"summary":"Synthetic desktop review"}'
   const second = await admin.post<{ id: string }>('/projects', { key: 'OPS', name: '运营协作' })
   const bot = await admin.post<Bot>('/bots', { name: 'Orion', username: 'orion', template: 'engineer' })
   const root = `/bots/${bot.id}`
-  await admin.patch(root, { version: bot.version, state: 'active' })
+  assert.equal(bot.state, 'draft')
   const onboarding = root + '/onboarding'
   const snapshot = () => admin.get<Snapshot>(onboarding)
   const runner = new Client({ baseUrl, workspace: workspace.id, version: 'v2' })
@@ -480,14 +480,26 @@ printf '{"summary":"Synthetic desktop review"}'
     const { credential } = await pair()
     secrets.push(credential, pairCode)
     await assert.rejects(pair(), { code: 'PAIR_DENIED' })
-    const report = (approvedAgents: string[] = [], inventory = profiles, paused = false, approved: string[] = []) =>
-      runner.post<{ scanRequested: boolean; assignments: Assignment[]; pendingBindings: string[] }>(path + '/report', {
+    const report = (
+      approvedAgents: string[] = [],
+      inventory = profiles,
+      paused = false,
+      approved: string[] = [],
+      chatResult?: { id: string; text: string },
+    ) =>
+      runner.post<{
+        chat: { id: string; agentId: string; test: boolean } | null
+        scanRequested: boolean
+        assignments: Assignment[]
+        pendingBindings: string[]
+      }>(path + '/report', {
         credential,
         engines: ['codex'],
         profiles: inventory,
         scannedAt: new Date().toISOString(),
         paused,
         runnerVersion: 'synthetic',
+        chatResult,
         repositories: [],
         modes: ['scratch', 'worktree'],
         approvedAgents,
@@ -550,6 +562,52 @@ printf '{"summary":"Synthetic desktop review"}'
     const mobile = await open(true)
     const narrow = (key: string) => mobile.getByTestId(key)
     const choice = { runnerId: workshop.id, profile: primary.key, fingerprint: primary.fingerprint }
+    async function draftTest() {
+      await assert.rejects(admin.post(onboarding, choice), { code: 'LINK_REQUIRED' })
+      await narrow('agent-add').click()
+      await narrow('agent-intent-chat').check()
+      await narrow('agent-consent').check()
+      await narrow('agent-confirm').click()
+      await narrow('agent-complete').getByTestId('capability-chat').waitFor()
+      const first = (await snapshot()).agents[0]!
+      phase = 'draft Bot live test'
+      assert.equal(first.reason, 'BOT_UNAVAILABLE')
+      assert.equal((await workshop.report()).assignments.length, 0)
+      const testPath = `${onboarding}/${first.agentId}/test`
+      const status = async () => (await admin.get<{ status: string }>(testPath)).status
+      assert(await narrow('agent-test').isDisabled())
+      await assert.rejects(admin.post(testPath, { confirm: true }), { code: 'CHAT_AGENT_UNAVAILABLE' })
+      phase = 'draft Bot blocked, no assignments, missing inline activation'
+      await narrow('agent-enable-bot').click()
+      phase = 'enabled Bot awaiting local approval'
+      await narrow('agent-enable-bot').waitFor({ state: 'hidden' })
+      assert.equal((await snapshot()).agents[0]?.reason, 'LOCAL_APPROVAL_REQUIRED')
+      assert.equal(await status(), 'untested')
+      assert(await narrow('agent-test').isDisabled())
+      assert.equal((await workshop.report()).assignments.length, 1)
+      await workshop.report([first.agentId])
+      phase = 'explicit live test with synthetic reply'
+      mobile.once('dialog', (d) => void d.dismiss())
+      await narrow('agent-test').click()
+      assert.equal(await status(), 'untested')
+      mobile.once('dialog', (d) => void d.accept())
+      const queued = mobile.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith(testPath))
+      await narrow('agent-test').click()
+      assert((await queued).ok())
+      assert.equal(await status(), 'queued')
+      const { chat } = await workshop.report([first.agentId])
+      assert(chat?.test && chat.agentId === first.agentId)
+      await workshop.report([first.agentId], undefined, false, [], { id: chat.id, text: 'OK' })
+      assert.equal(await status(), 'passed')
+      await narrow('agent-test-status')
+        .filter({ hasText: /通过|Passed/ })
+        .waitFor()
+      console.log('Draft -> enabled -> locally approved -> confirmed -> passed (synthetic)')
+      await narrow('agent-done').click()
+      await admin.patch(`${onboarding}/${first.agentId}`, { action: 'detach' })
+      await mobile.reload()
+    }
+    await draftTest()
     async function singleCandidate() {
       phase = 'mobile single candidate'
       await narrow('agent-add').click()
@@ -561,13 +619,14 @@ printf '{"summary":"Synthetic desktop review"}'
       assert(!(await narrow('agent-background').isChecked()))
       await narrow('agent-consent').check()
       await narrow('agent-scope-workspace').check()
+      assert(await narrow('agent-automatic').isDisabled())
+      assert(await narrow('agent-manual').isChecked())
       assert(!(await narrow('agent-consent').isChecked()))
       await narrow('agent-scope-selected').check()
       await narrow(`agent-project-${second.id}`).check()
       await narrow('wizard-step-3').evaluate((el) => el.scrollIntoView({ block: 'start' }))
       await shot(mobile, 'mobile')
       assert(await narrow('agent-confirm').isDisabled())
-      await assert.rejects(admin.post(onboarding, choice), { code: 'LINK_REQUIRED' })
       await narrow('agent-consent').check()
       await narrow('agent-confirm').click()
       await narrow('agent-complete').getByTestId('capability-chat').waitFor()
@@ -599,6 +658,38 @@ printf '{"summary":"Synthetic desktop review"}'
       return first
     }
     const first = await singleCandidate()
+    phase = 'automatic project onboarding'
+    await mobile.reload()
+    await narrow('agent-add').click()
+    await narrow('agent-consent').check()
+    await narrow('agent-automatic').check()
+    assert(!(await narrow('agent-consent').isChecked()))
+    assert(!(await narrow('agent-include-pending').isChecked()))
+    await narrow('agent-include-pending').check()
+    await narrow('agent-consent').check()
+    await narrow('agent-scope-workspace').check()
+    assert(!(await narrow('agent-consent').isChecked()))
+    await narrow('agent-scope-selected').check()
+    await narrow('agent-automatic').check()
+    assert(!(await narrow('agent-include-pending').isChecked()))
+    await narrow('agent-consent').check()
+    await narrow('agent-confirm').click()
+    await narrow('agent-complete').waitFor()
+    const automatic = (await snapshot()).agents[0]!
+    assert.equal(automatic.reason, 'LOCAL_APPROVAL_REQUIRED')
+    const activity = await admin.get<{ assignmentMode: string; level: number }>(
+      `${root}/activity?projectId=${project.id}`,
+    )
+    assert.equal(activity.assignmentMode, 'execute')
+    assert.equal(activity.level, 2)
+    await narrow('agent-done').click()
+    await admin.patch(`${onboarding}/${automatic.agentId}`, { action: 'detach' })
+    await admin.request(
+      'PUT',
+      root + '/activity/policy',
+      { projectId: project.id, level: 1, dailyCreates: 0, assignmentMode: 'notify', includePending: false },
+      crypto.randomUUID(),
+    )
     phase = 'read inventory'
     const device = await station('Studio', [primary, alternate])
     const selected = async () => {
@@ -612,15 +703,13 @@ printf '{"summary":"Synthetic desktop review"}'
     const id = (key: string) => page.getByTestId(key)
     async function onboard() {
       await id('agent-add').click()
-      await id(`runner-pick-${device.id}`).waitFor()
-      await id(`runner-pick-${workshop.id}`).waitFor()
+      await id(`environment-pick-${device.id}-${primary.key}`).waitFor()
+      await id(`environment-pick-${workshop.id}-${primary.key}`).waitFor()
       await shot(page, 'select')
-      await id(`runner-pick-${device.id}`).click()
-      phase = 'select profile'
-      await id('profile-pick-' + primary.key).waitFor()
-      await id('profile-pick-' + alternate.key).waitFor()
+      const environment = id(`environment-pick-${device.id}-${alternate.key}`)
+      await environment.scrollIntoViewIfNeeded()
       await shot(page, 'profiles')
-      await id('profile-pick-' + alternate.key).click()
+      await environment.click()
       await id('wizard-step-3').waitFor()
       phase = 'retain draft'
       await id('wizard-close').click()
@@ -638,7 +727,7 @@ printf '{"summary":"Synthetic desktop review"}'
       await id('agent-background').check()
       await id('agent-consent').check()
       await shot(page, 'workspace-scope')
-      await id('agent-background').uncheck()
+      await id('agent-manual').check()
       assert(!(await id('agent-consent').isChecked()))
       await id('agent-intent-chat').check()
       await id('agent-consent').check()

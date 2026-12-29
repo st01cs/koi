@@ -5,11 +5,11 @@ import type { Profile } from '../../../../packages/operations/onboarding.ts'
 import { type Actor, Client } from '../../../../packages/sdk/index.ts'
 import { routingReasons } from '../bots/routingReasons.ts'
 import { type Lang, Language } from '../ui.tsx'
-import { Checks, WorkStatus } from './diagnostics.tsx'
+import { Checks, Readiness, WorkStatus } from './diagnostics.tsx'
 import { canMap, Environment, ScopeSummary } from './Environment.tsx'
-import { allowsProject, type Choice, initialChoice, mapping } from './scope.ts'
-import { firstStep, type Agent, type GrantRequest, type Onboarding, type Runner } from './model.ts'
+import { type Agent, firstStep, type GrantRequest, type Onboarding, type Runner } from './model.ts'
 import RunnerSettings from './RunnerSettings.tsx'
+import { allowsProject, type Choice, initialChoice, mapping } from './scope.ts'
 
 const profile: Profile = {
   key: 'local',
@@ -170,6 +170,32 @@ const agent: Agent = {
   ],
   capabilities: { chat: true, work: true, code: false, test: false, push: false, autonomous: false },
 }
+
+it('AC-RUN-21 verifies only the current project, agent version and approved route', () => {
+  const selected = { agentId: agent.agentId, name: agent.name, bindingId: 'approved', configVersion: 1 }
+  const props = { agent, d: runner, project, workspace: 'test', preview: { selected } }
+  const status = (changes: Partial<Parameters<typeof Readiness>[0]>) =>
+    renderToStaticMarkup(
+      <Language.Provider value="en">
+        <Readiness {...props} {...changes} />
+      </Language.Provider>,
+    )
+  expect(status({})).toContain('WEB · Work items · Ready')
+  expect(status({ project: other })).toContain('Check project access')
+  expect(status({ project: undefined })).toContain('Select a project')
+  expect(status({ preview: undefined })).toContain('Unverified')
+  expect(status({ preview: { selected: null } })).toContain('Check permissions')
+  expect(status({ preview: { selected: { ...selected, configVersion: 2 } } })).toContain('Unverified')
+  expect(status({ d: undefined })).toContain('Unverified')
+  expect(status({ d: { ...runner, online: false } })).toContain('Runner offline')
+  expect(status({ d: { ...runner, report: { ...report, scannedAt: '2020-01-01T00:00:00Z' } } })).toContain('Stale scan')
+  const background = (changes: Partial<Agent>) => status({ agent: { ...agent, background: true, ...changes } })
+  expect(background({})).toContain('Background · Unverified')
+  expect(background({ dailyExceeded: true })).toContain('Platform daily limit reached')
+  expect(background({ backgroundReason: 'BACKGROUND_PERMISSION_REQUIRED' })).toContain('Background permission missing')
+  expect(background({ backgroundReason: 'BACKGROUND_QUOTA_ZERO' })).toContain('Local background quota is zero')
+  expect(background({ capabilities: { ...agent.capabilities, autonomous: true } })).toContain('Background · Ready')
+})
 
 it('AC-RUN-09 remaps to chat without modifying background grants or limits', () => {
   const choice = initialChoice(project, { ...agent, projectScope: { type: 'none' }, background: true, dailyRuns: 8 })

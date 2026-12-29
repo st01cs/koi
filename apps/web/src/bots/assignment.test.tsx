@@ -138,6 +138,11 @@ it.each([
   ['CAPABILITY_REQUIRED', '缺少工作项所需的能力', 'Missing a required capability'],
   ['NOT_READY', '尚未就绪', 'not ready'],
   ['NO_CONFIGURATION', '暂无执行配置', 'No execution configuration'],
+  [
+    'BACKGROUND_PLATFORM_DISABLED',
+    '开启后台执行，然后在 Runner Desktop 重新批准并核对本机额度',
+    'Enable background runs, then approve again and check the local quota in Runner Desktop',
+  ],
   ['BACKGROUND_DENIED', '后台执行条件未满足', 'Background execution unavailable'],
   ['BACKGROUND_PERMISSION_REQUIRED', '未批准后台执行', 'Background permission missing'],
   ['BACKGROUND_QUOTA_ZERO', '本机后台额度为 0', 'Local background quota is zero'],

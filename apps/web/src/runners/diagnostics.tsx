@@ -4,20 +4,20 @@ import type { ChatJobStatus, TestFailureReason } from '../../../../packages/oper
 import type { Home } from '../../../../packages/operations/home.ts'
 import type { Project } from '../../../../packages/sdk/index.ts'
 import type { BotPanelProps } from '../bots/panel.ts'
-import { backgroundGuidance } from '../bots/routingReasons.ts'
+import { backgroundGuidance, routingReasons } from '../bots/routingReasons.ts'
 import { idempotencyKey } from '../idempotency.ts'
 import { Notice, useAction, useGet, useText } from '../ui.tsx'
 import { ScopeSummary } from './Environment.tsx'
-import { projectScopeOf } from './scope.ts'
 import type { Agent, Runner } from './model.ts'
+import { allowsProject, projectScopeOf } from './scope.ts'
 
 function LocalApproval() {
   const t = useText()
   return (
     <div>
       {t(
-        '请设备所有者在 Runner 桌面端的 Agents 页核对账号和项目，授权已过期时先重新申请。如需自动执行，请分别批准工作项和后台执行，并确认本机后台额度未用尽。保存额度不等于批准。使用独立 CLI 时，请在本机运行：',
-        'In Runner desktop, open Agents and review the account and projects. Request approval again if expired. For automatic execution, approve work and background execution and check remaining local quota. Saving quota does not grant approval. For the standalone CLI, run locally:',
+        '请设备所有者在 Runner 桌面端的 Agents 页核对账号和项目，授权已过期时先重新申请。如需自动执行，可一次确认工作项和后台执行权限，并在额度为零时设置账号初始额度。保存额度不等于批准。使用独立 CLI 时，请在本机运行：',
+        'In Runner desktop, open Agents and review the account and projects. Request approval again if expired. For automatic execution, confirm work and background access together and optionally set an initial account quota when zero. Saving quota does not grant approval. For the standalone CLI, run locally:',
       )}
       <div>
         <code>koi-runner approve</code>
@@ -46,7 +46,7 @@ export function Repair({ agent }: { agent: Pick<Agent, 'ready' | 'reason'> }) {
     DRAINING: t('正在等待解除，如需继续请取消等待。', 'Draining. Cancel the drain to continue.'),
     DEVICE_REFUSED: t('请在设备上恢复接单。', 'Resume accepting work on the device.'),
     ISOLATION_REQUIRED: t('核对隔离能力与信任等级。', 'Review isolation support and trust level.'),
-    BOT_UNAVAILABLE: t('请在概览页检查并启用 Bot。', 'Review and enable the Bot in Overview.'),
+    BOT_UNAVAILABLE: t('Bot 尚未启用，需由空间管理员启用。', 'A workspace admin must enable this Bot.'),
     CONNECTION_UNAVAILABLE: t('检查账号授权及模型连接。', 'Check account access and the model connection.'),
     AGENT_DISABLED: t('请在高级配置中启用 Agent。', 'Enable the Agent in advanced settings.'),
   }
@@ -59,7 +59,9 @@ export function Repair({ agent }: { agent: Pick<Agent, 'ready' | 'reason'> }) {
 export function Checks({
   agent,
   d,
+  showRepair = true,
 }: {
+  showRepair?: boolean
   agent: Pick<Agent, 'profile' | 'ready' | 'reason' | 'homeSync'>
   d: Runner | undefined
 }) {
@@ -74,7 +76,7 @@ export function Checks({
   return (
     <div className="w-stack">
       <div className="r-fields">
-        <span>Runner · {d?.online ? t('在线', 'Online') : t('离线', 'Offline')}</span>
+        <span>Runner · {!d ? unknown : d.online ? t('在线', 'Online') : t('离线', 'Offline')}</span>
         <span>
           {t('基础检查', 'Local checks')} · {profile?.status === 'ready' ? t('通过', 'Passed') : unknown}
         </span>
@@ -83,7 +85,7 @@ export function Checks({
           {t('账号授权', 'Account access')} · {agent.ready ? t('已确认', 'Confirmed') : unknown}
         </span>
       </div>
-      <Repair agent={agent} />
+      {showRepair && <Repair agent={agent} />}
     </div>
   )
 }
@@ -148,26 +150,100 @@ export function Capabilities({ agent }: { agent: Agent }) {
     </div>
   )
 }
-export function Diagnostics({ agent, d, props }: { agent: Agent; d: Runner | undefined; props: BotPanelProps }) {
+type Preview = {
+  selected: { name: string; agentId: string; bindingId: string; configVersion: number } | null
+}
+
+export function Readiness({
+  agent,
+  d,
+  project,
+  workspace,
+  preview,
+}: {
+  agent: Agent
+  d: Runner | undefined
+  project: Project | undefined
+  workspace: string | undefined
+  preview: Preview | undefined
+}) {
+  const t = useText()
+  const unknown = t('待验证', 'Unverified')
+  const ready = t('已就绪', 'Ready')
+  const reasons = routingReasons(t)
+  const scanAge = d?.report?.scannedAt ? Date.now() - Date.parse(d.report.scannedAt) : undefined
+  function blocker() {
+    if (!d) return unknown
+    if (!d.online || agent.reason === 'DEVICE_OFFLINE') return reasons.DEVICE_OFFLINE ?? unknown
+    if (d.lastSeen && Date.now() - Date.parse(d.lastSeen) >= 120000)
+      return t('心跳已过期，请刷新。', 'Stale heartbeat. Refresh to check the Runner.')
+    if (scanAge !== undefined && !(scanAge >= -120000 && scanAge <= 7 * 86400000))
+      return t('扫描已过期，请重新扫描。', 'Stale scan. Rescan the Runner.')
+    if (!agent.ready) return reasons[agent.reason ?? ''] ?? unknown
+    if (!project) return t('请选择项目', 'Select a project')
+    if (!agent.bindings) return unknown
+    if (!allowsProject(agent, project.id, workspace))
+      return t('检查项目权限与本机批准', 'Check project access and local approval')
+    if (!agent.capabilities.work) return t('检查工作环境', 'Check work environment')
+    if (!preview) return unknown
+    const route = preview.selected
+    if (!route) return t('检查权限与容量', 'Check permissions and capacity')
+    if (
+      route.agentId !== agent.agentId ||
+      route.configVersion !== agent.version ||
+      !allowsProject(agent, project.id, workspace, route.bindingId)
+    )
+      return unknown
+    return null
+  }
+  function background() {
+    if (!agent.background || agent.manual) return t('未启用', 'Disabled')
+    if (agent.dailyExceeded) return t('已达平台每日上限', 'Platform daily limit reached')
+    if (agent.backgroundReason) return reasons[agent.backgroundReason] ?? unknown
+    return agent.capabilities.autonomous ? ready : unknown
+  }
+  const blocked = blocker()
+  return (
+    <div className="r-note" data-testid="agent-readiness" role="status">
+      {project?.key ?? t('当前项目', 'Current project')} · {t('工作项', 'Work items')} · {blocked ?? ready}
+      {!blocked && (
+        <div>
+          {t('后台执行', 'Background')} · {background()}
+        </div>
+      )}
+    </div>
+  )
+}
+
+type TestTarget = { agent: Agent; d: Runner | undefined; reload: () => void }
+
+export function Diagnostics({ agent, d, props, reload }: TestTarget & { props: BotPanelProps }) {
   const { t, client, bot, go, project } = props
   const [open, setOpen] = useState(false)
   const path = `/bots/${bot.id}`
   const home = useGet<Home>(client, open ? path + '/home' : '')
   const params = new URLSearchParams({ mode: 'Required', agentId: agent.agentId })
   if (project) params.set('projectId', project.id)
-  const preview = useGet<{ selected: { name: string } | null }>(client, open ? path + '/route?' + params : '')
+  const preview = useGet<Preview>(client, open ? path + '/route?' + params : '')
   return (
     <details className="r-card" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary data-testid="agent-diagnostics">{t('诊断', 'Diagnostics')}</summary>
       {open && (
         <div className="w-stack r-body">
+          <Readiness
+            agent={agent}
+            d={d}
+            project={project}
+            workspace={client.workspace}
+            preview={preview.error || preview.isFetching ? undefined : preview.data}
+          />
           <small>{t('前三项只读，不调用模型、不创建工作。', 'Checks 1 to 3 never run a model or create work.')}</small>
           <h3>1 · {t('静态检查', 'Static checks')}</h3>
           <div>
             Bot Home · {home.data?.items.length ?? '—'} {t('个文件', 'files')} · {bot.name} · v{agent.version}
           </div>
           <h3>2 · {t('环境', 'Environment')}</h3>
-          <Checks agent={agent} d={d} />
+          <Checks agent={agent} d={d} showRepair={false} />
           <h3>
             3 · {t('路由预览', 'Route preview')} · {project?.name ?? bot.name}
           </h3>
@@ -185,7 +261,7 @@ export function Diagnostics({ agent, d, props }: { agent: Agent; d: Runner | und
             }}
           />
           <h3>4 · {t('真实测试', 'Live test')}</h3>
-          <LiveTest agent={agent} d={d} bot={bot} client={client} />
+          <LiveTest {...props} {...{ agent, d, reload }} />
           <div className="w-row wrap">
             <button type="button" className="w-btn" onClick={() => go({ botTab: 'home' })}>
               {t('检查文件', 'Inspect files')}
@@ -210,7 +286,11 @@ export function LiveTest({
   d,
   bot,
   client,
-}: Pick<BotPanelProps, 'bot' | 'client'> & { agent: Agent; d: Runner | undefined }) {
+  admin,
+  refresh,
+  notify,
+  reload,
+}: TestTarget & Pick<BotPanelProps, 'bot' | 'client' | 'admin' | 'refresh' | 'notify'>) {
   const t = useText(),
     action = useAction()
   const path = `/bots/${bot.id}/onboarding/${agent.agentId}/test`
@@ -240,6 +320,23 @@ export function LiveTest({
     staleTime: 0,
   })
   const status = query.data?.status
+  function enableBot() {
+    if (!admin || bot.state !== 'draft') return
+    void action.run(async () => {
+      try {
+        await client.patch(`/bots/${bot.id}`, { version: bot.version, state: 'active' }, idempotencyKey())
+        notify(
+          t(
+            'Bot 已启用。请等待本机批准后手动测试。',
+            'Bot enabled. Wait for local approval, then run the test manually.',
+          ),
+        )
+      } finally {
+        refresh()
+        reload()
+      }
+    })
+  }
   function run() {
     if (
       !d ||
@@ -266,12 +363,29 @@ export function LiveTest({
           {t('真实测试', 'Live test')} · {status ? labels[status] : '…'}
           {status === 'failed' && query.data?.reason && ` · ${reasons[query.data.reason]}`}
         </span>
+        {admin && bot.state === 'draft' && (
+          <button
+            type="button"
+            className="w-btn"
+            data-testid="agent-enable-bot"
+            disabled={action.busy}
+            onClick={enableBot}
+          >
+            {t('启用 Bot', 'Enable Bot')}
+          </button>
+        )}
         <button
           className="w-btn"
           type="button"
           data-testid="agent-test"
           disabled={
-            !agent.capabilities.chat || !d?.online || !status || pending(status) || action.busy || !!query.error
+            bot.state !== 'active' ||
+            !agent.capabilities.chat ||
+            !d?.online ||
+            !status ||
+            pending(status) ||
+            action.busy ||
+            !!query.error
           }
           onClick={run}
         >

@@ -8,6 +8,7 @@ type Request = Target &
 type Props = { server?: string | undefined; zh: boolean; call: (input: unknown) => Promise<unknown> }
 export function Connections({ zh, call, server }: Props) {
   const t = (cn: string, en: string) => (zh ? cn : en)
+  const [paired, setPaired] = useState(false)
   const [rows, setRows] = useState<Entry[]>([])
   const [pending, setPending] = useState<Request[]>([])
   const [count, setCount] = useState(1)
@@ -56,6 +57,7 @@ export function Connections({ zh, call, server }: Props) {
           failed.push(req)
           continue
         }
+        if (req.action === 'connect') setPaired(true)
         setRows(result.connections)
         if (result.revocationConfirmed === false)
           setNotice(
@@ -142,7 +144,15 @@ export function Connections({ zh, call, server }: Props) {
         </section>
       ) : (
         <>
-          <BrowserPair server={server} zh={zh} call={call} connected={refresh} />
+          <BrowserPair
+            server={server}
+            zh={zh}
+            call={call}
+            connected={async () => {
+              setPaired(true)
+              await refresh()
+            }}
+          />
           <section>
             <div className="rd-line">
               <h2>{t('服务与空间', 'Services and spaces')}</h2>
@@ -170,6 +180,15 @@ export function Connections({ zh, call, server }: Props) {
                       ? t('已过期，请重新配对', 'Expired. Pair again.')
                       : `${t('凭证到期', 'Credential expires')} · ${new Date(r.validUntil).toLocaleString()}`}
                 </p>
+                {r.purpose === 'personal' && (
+                  <Personal
+                    key={`${r.deviceId}-${r.validUntil}-${paired}`}
+                    entry={r}
+                    zh={zh}
+                    call={call}
+                    paired={paired}
+                  />
+                )}
                 <div className="rd-actions">
                   {(['rotate', 'disconnect'] as const).map((action) => (
                     <button
@@ -441,5 +460,136 @@ function BrowserPair({ zh, call, connected, server }: Props & { connected: () =>
       </form>
       {!session && <PrivateCA key={url} url={url.trim()} call={call} zh={zh} onSaved={() => setError('')} />}
     </section>
+  )
+}
+
+type PersonalState = {
+  ready: boolean
+  options: { tool: string; label: string; limit: number }[]
+  active?: { id: string; tool: string; account: string; work: boolean; background: boolean }
+}
+function Personal({ entry, zh, call, paired }: Props & { entry: Entry; paired: boolean }) {
+  const t = (cn: string, en: string) => (zh ? cn : en)
+  const [state, setState] = useState<PersonalState>()
+  const [tool, select] = useState('')
+  const [work, setWork] = useState(false)
+  const [background, setBackground] = useState(false)
+  const [limit, setLimit] = useState(1)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  const { baseUrl, workspace, deviceId } = entry
+  async function send(change?: unknown) {
+    setBusy(true)
+    setError(false)
+    try {
+      setState((await call({ action: 'personal', baseUrl, workspace, deviceId, change })) as PersonalState)
+    } catch {
+      setError(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const active = state?.active
+  const option = state?.options.find((o) => o.tool === tool)
+  const cap = option?.limit || limit
+  return (
+    <details
+      open={paired}
+      onToggle={(e) => {
+        if (e.currentTarget.open && !state && !busy) void send()
+      }}
+    >
+      <summary>{t('个人可信设备（可选）', 'Trusted personal device (optional)')}</summary>
+      {error && <p role="alert">{t('未确认更改，请刷新后重试。', 'Change not confirmed. Refresh and retry.')}</p>}
+      <fieldset disabled={busy}>
+        <p>
+          {t(
+            '仅限此空间中你今后新建的 Agent，使用选定账号和默认模型。允许对话、隔离读写、命令和联网，可能产生费用。持续至撤销，不含仓库。',
+            'Only future Agents you create here, using the selected account and default model. Allows chat, isolated files, commands and network until revoked. Charges may apply. No repositories.',
+          )}
+        </p>
+        {active ? (
+          <>
+            <p>
+              {t('已开启', 'Enabled')} ·{' '}
+              {state?.options.find((o) => o.tool === active.tool)?.label ??
+                t('环境已变化，需重新授权', 'Environment changed. Authorize again.')}{' '}
+              · {active.work ? t('工作项', 'Work') : t('仅对话', 'Chat only')}{' '}
+              {active.background && t('含后台', 'including background')}
+            </p>
+            {active.background && (
+              <p>{t('撤销不会重置共享账号的每日额度。', 'Revoking does not reset the shared account limit.')}</p>
+            )}
+            <button type="button" onClick={() => send({ type: 'revoke', id: active.id })}>
+              {t('撤销并停止继承授权的 Agent', 'Revoke and stop inherited Agents')}
+            </button>
+          </>
+        ) : state?.ready && state.options.length ? (
+          <>
+            <label>
+              {t('工具与账号', 'Tool and account')}
+              <select style={{ maxWidth: '100%' }} value={tool} onChange={(e) => select(e.target.value)}>
+                <option value="">{t('请选择', 'Choose')}</option>
+                {state.options.map((o) => (
+                  <option key={o.tool} value={o.tool}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={work}
+                  onChange={(e) => {
+                    setWork(e.target.checked)
+                    setBackground(false)
+                  }}
+                />
+                {t(
+                  '允许本空间所有已获平台授权的项目工作项（含未来项目）',
+                  'Work in all platform-authorized projects here, including future projects',
+                )}
+              </label>
+            </p>
+            {work && (
+              <label>
+                <input type="checkbox" checked={background} onChange={(e) => setBackground(e.target.checked)} />
+                {t('允许后台执行', 'Allow background runs')}
+              </label>
+            )}
+            {background && (
+              <label>
+                {t('共享账号额度（次/天）', 'Shared account starts per day')}
+                <input
+                  type="number"
+                  min={1}
+                  max={10000}
+                  disabled={!!option?.limit}
+                  value={cap}
+                  onChange={(e) => setLimit(Number(e.target.value))}
+                />
+              </label>
+            )}
+            <p>
+              <button
+                className="rd-primary"
+                type="button"
+                disabled={!option || (background && (!Number.isInteger(cap) || cap < 1 || cap > 10000))}
+                onClick={() => send({ type: 'enable', tool, work, background, limit: background ? cap : 0 })}
+              >
+                {t('验证身份并开启', 'Authenticate and enable')}
+              </button>
+            </p>
+          </>
+        ) : (
+          <p>{t('请检查工具、账号和隔离环境，就绪后刷新。', 'Check tools, accounts and isolation, then refresh.')}</p>
+        )}
+        <button type="button" onClick={() => send()}>
+          {t('刷新授权状态', 'Refresh trust status')}
+        </button>
+      </fieldset>
+    </details>
   )
 }

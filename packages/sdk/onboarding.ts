@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 import type { draft, onboarding, ProjectScope } from '../operations/onboarding.ts'
-import type { report } from '../operations/routing.ts'
+import type { backgroundBlock, report } from '../operations/routing.ts'
 
 export type GrantRequest = {
   id: string
@@ -40,7 +40,7 @@ export type Runner = Pause & {
   scanRequested: boolean
   report: Omit<
     z.infer<typeof report>,
-    'credential' | 'approved' | 'approvedAgents' | 'backgroundAgents' | 'homeSync' | 'chatResult'
+    'credential' | 'approved' | 'approvedAgents' | 'backgroundAgents' | 'backgroundBlocks' | 'homeSync' | 'chatResult'
   > | null
   bots: { id: string; name: string }[]
   activeRuns: number
@@ -68,6 +68,7 @@ export type Agent = Link & {
   version: number
   background: boolean
   dailyRuns: number | null
+  backgroundReason?: z.infer<typeof backgroundBlock>['reason'] | null
   dailyExceeded?: boolean
   capabilities: Record<'chat' | 'work' | 'code' | 'test' | 'push' | 'autonomous', boolean>
 }

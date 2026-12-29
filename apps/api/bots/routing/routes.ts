@@ -89,7 +89,8 @@ async function candidates(
 }
 
 function backgroundBlock(r: Candidate) {
-  if (r.manual || !r.platformBackground) return 'BACKGROUND_DENIED'
+  if (r.manual) return 'BACKGROUND_DENIED'
+  if (!r.platformBackground) return 'BACKGROUND_PLATFORM_DISABLED'
   if (!r.background)
     return r.report?.backgroundBlocks?.find((block) => block.agentId === r.agentId)?.reason ?? 'BACKGROUND_DENIED'
   if (r.dailyExceeded) return 'BUDGET_EXHAUSTED'
@@ -253,6 +254,7 @@ export async function reserve(c: Context, issue: Issue): Promise<Record<string, 
   const background = c.automaticDispatch || (!c.manualDispatch && !r.manual)
   if (background) {
     const reason = backgroundBlock(r)
+    if (reason === 'BACKGROUND_PLATFORM_DISABLED') fail(403, 'BACKGROUND_DENIED')
     if (reason) fail(reason === 'BACKGROUND_DENIED' ? 403 : 409, reason)
   }
   return {

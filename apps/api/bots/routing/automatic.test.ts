@@ -19,7 +19,7 @@ scenario('automatic routing falls back within scope and requires both background
     await db.query(`update agent_placements set scope_id=uuidv7() where agent_id=$1`, [second.agentId])
     expect(await choose()).toEqual({ bindingId: null, reason: 'EXECUTION_STOPPED' })
     await db.query(`update delivery_stops set stopped=false; update agent_placements set background=false`)
-    expect(await choose()).toEqual({ bindingId: null, reason: 'BACKGROUND_DENIED' })
+    expect(await choose()).toEqual({ bindingId: null, reason: 'BACKGROUND_PLATFORM_DISABLED' })
     await db.query(`update agent_placements set scope_id=null,background=true`)
     await db.query(
       `update routing_devices set report=report-'backgroundAgents' where id=(select runner_id from agent_placements where agent_id=$1)`,
@@ -54,7 +54,7 @@ scenario('project approval alone does not grant background access and a later ap
     await reportBlocks(agentId)
     expect(await choose()).toEqual({ bindingId: null, reason: 'BACKGROUND_PERMISSION_REQUIRED' })
     await db.query(`update agent_placements set background=false where agent_id=$1`, [agentId])
-    expect(await choose()).toEqual(denied)
+    expect(await choose()).toEqual({ bindingId: null, reason: 'BACKGROUND_PLATFORM_DISABLED' })
     await db.query(`update agent_placements set background=true where agent_id=$1`, [agentId])
     await db.query(`update routing_devices set report=(report-'backgroundBlocks') || $2::jsonb where id=$1`, [
       runnerId,

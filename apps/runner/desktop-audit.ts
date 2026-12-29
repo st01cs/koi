@@ -57,7 +57,20 @@ export function audit(root: string) {
           ['workspace', 'pair', 'runtime', 'resources', 'lifecycle', 'distribution'].includes(method)
         )
           return handle(method, input, peer)
-        const action = auditEvent.shape.action.safeParse(op === 'approveBackground' ? 'approve' : op)
+        const personal =
+          method === 'pair' && op === 'personal' && input && typeof input === 'object' && 'change' in input
+            ? input.change
+            : undefined
+        if (method === 'pair' && op === 'personal' && !personal) return handle(method, input, peer)
+        const action = auditEvent.shape.action.safeParse(
+          personal && typeof personal === 'object' && 'type' in personal
+            ? personal.type === 'revoke'
+              ? 'revoke'
+              : 'approve'
+            : op === 'approveBackground'
+              ? 'approve'
+              : op,
+        )
         const label =
           action.success &&
           !['started', 'pause', 'resume', 'emergency-stop'].includes(action.data) &&

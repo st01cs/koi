@@ -67,6 +67,26 @@ async function overview(c: Context): Promise<Overview> {
     flows,
   }
 }
+// Onboarding already holds the Bot lock. Preserve unrelated project limits and higher autonomy levels.
+export async function enableAssignmentExecution(
+  c: Context,
+  { projectId, includePending }: { projectId: string; includePending: boolean },
+) {
+  const botId = await subject(c, 'admin')
+  const current = (
+    await c.db.query(`select level,daily_creates from activity_policies where bot_id=$1 and project_id=$2 for update`, [
+      botId,
+      projectId,
+    ])
+  ).rows[0]
+  return savePolicy(c, botId, {
+    projectId,
+    assignmentMode: 'execute',
+    includePending,
+    level: Math.max(2, current?.level ?? 1),
+    dailyCreates: current?.daily_creates ?? 0,
+  })
+}
 export function register(add: Register) {
   const root = '/bots/:botId/activity'
   add('GET', root, overview)

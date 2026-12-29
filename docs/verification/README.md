@@ -8,6 +8,14 @@
 
 ## Runner 桌面集成
 
+2026-12-29 · R0/R7、AC-RUN-02、AC-DESK-17：隔离 PostgreSQL 核对个人连接首版作者证明，桌面合成心跳核对首次设置未接单时预授权、后续项目与后台资格、撤销；策略测试覆盖拒绝、旧申请、不同连接与工具、原目录写入及急停恢复。Chromium 合成桥验证个人入口、范围选择与撤销。未使用真实系统身份验证或外部模型。
+
+2026-12-29，R3、R7 / AC-RUN-09、14、21 平台后台授权修复。`run-X5AY1x` 的 PostgreSQL 路由与授权测试 15 项通过，覆盖空间范围、过期版本、非管理员、旧心跳及撤销。`run-xl0oSe` 单独运行 `auto-assignment.ts`，Chromium 验证平台关闭提示、取消与显式补授权，等待本机批准期间不执行，恢复后自动领取一次。使用合成设备，未更改用户授权或调用外部模型。`run-OaYKVT` 隔离 `pnpm check` 531 通过、1 跳过。完整 runner 两次在 `runner-flow.ts:426` 撤销共享后等待服务端取消超时，未通过全项。
+
+2026-12-29，R7 / AC-RUN-21、AC-BOT-19 草稿 Bot 真实测试入口。旧界面 `run-sl0Bab` 复现 Agent 已接入但未下发、测试禁用且测试旁缺少启用入口。修复后 `run-EfbN1U` 的完整 Runner 专项 PASS CLEAN。移动 Chromium 验证管理员明确启用后等待本机批准，取消确认不入队，确认后指定 Agent 收到测试，合成 OK 回执在页面显示通过。未调用外部模型。隔离副本 `run-dDmPgh` 的 `pnpm check` 返回 0（529 通过、1 跳过），外围脚本在重建后检查旧构建指纹失败，不计作该脚本通过。
+
+2026-12-28，接入简化第一阶段，R7 / AC-RUN-09、10、14、20、21 和 D7 / AC-DESK-17、19、33 相关回归。隔离 PostgreSQL 与浏览器 `run-qqH4UJ` 的接入、自动指派通过：直接选择设备与工具、切换范围清空确认、单项目自动执行写入 L2 后仍待本机批准。之前两次撤销共享后服务端取消超时，完整复跑通过，未定位偶发原因。`.audit/phase1-finalcheck.log` 记录使用系统临时目录的 `pnpm check`，529 通过、1 跳过。`preview-dcujvnu4` 的 592335.468749 通过 ZIP 内嵌合成审批、原生暂停重启和 CLI 恢复，doctor、intake、offline 均 PASS CLEAN。未用真实账号验证系统审批或调用外部模型。
+
 2026-12-28，D3、D12 / AC-DESK-02、33 打包回归。`.audit/pkgcheck/old.log` 记录从 b3247a.448179 原包内嵌页面复现仅工作项获批时有补充按钮、两项均获批时没有。`wrong-version.log`、`stale.log` 分别记录错误版本和旧服务被拒绝。`build.log` 对应 `preview-7o7c5qad` 的 b3247a.449530：候选 ZIP 解压后校验签名、前端及服务、版本和六种合成状态，原生暂停、重启及 CLI 恢复通过；doctor、intake、offline 均 PASS CLEAN。按钮点击仅验证合成 IPC，不证明真实设备授权或工作项执行。
 
 2026-12-28，D12 / AC-DESK-33、R3 / AC-RUN-09、14、21 后台资格专项。`.audit/bg2/` 的 `red.log`、`active-red.log` 记录缺失诊断和最后一次额度在运行中消失的复现；`focus.log` 记录 44 项通过，`check.log` 记录 517/517。桌面合成 IPC 验证单独补充后台批准，`gui-approved.png` 为构建前端合成场景。`build.log` 对应 `preview-qsggsc_h`，原生预览、doctor、intake、offline 通过。首次 `run-TqBgOJ` 撤销共享时服务端取消超时，独立复跑 `run-AohI4U` 接入与自动指派通过，含旧心跳、额度为零、恢复自动领取。未向真实设备授权或调用外部模型，不代表实际工作项已执行。

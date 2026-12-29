@@ -232,7 +232,7 @@ it.for(['codex', 'claude', 'gemini', 'opencode'])(
   },
 )
 
-it.for(['policy', 'visual'])('AC-RUN-02 AC-VIS-14 %s', async (scenario, { onTestFinished }) => {
+it.for(['policy', 'visual', 'combined', 'personal'])('AC-RUN-02 AC-VIS-14 %s', async (scenario, { onTestFinished }) => {
   const root = mkdtempSync('/tmp/koi-work-scope-')
   const store = openStore(root)
   const c = {
@@ -245,21 +245,30 @@ it.for(['policy', 'visual'])('AC-RUN-02 AC-VIS-14 %s', async (scenario, { onTest
     secretRef: newSecretRef(),
   }
   store.saveConnection(c)
+  const reviews: unknown[] = []
   let quota = 0,
     resources = true
   const core = desktopCore(
     store,
-    async (_, nonce) => nonce,
+    async (review, nonce) => {
+      reviews.push(review)
+      return nonce
+    },
     () => quota,
     (background) => !background || resources,
   )
+  let enabled = scenario !== 'personal'
   const credential = uuid()
   const runtime = createRuntime({
     root,
     store,
     core,
     pairing: { withCredential: async (_, use) => use(credential) },
-    enabled: () => true,
+    enabled: () => enabled,
+    authenticate: async (prompt) => {
+      reviews.push(prompt)
+      return true
+    },
   })
   onTestFinished(async () => {
     await runtime.close()
@@ -280,6 +289,7 @@ it.for(['policy', 'visual'])('AC-RUN-02 AC-VIS-14 %s', async (scenario, { onTest
     scopeId = uuid(),
     bindingId = uuid(),
     projectId = uuid()
+  let created: string | undefined
   let workspaceId = uuid()
   let supportsBackgroundBlocks = false
   const issueId = uuid()
@@ -366,23 +376,27 @@ it.for(['policy', 'visual'])('AC-RUN-02 AC-VIS-14 %s', async (scenario, { onTest
       paused: false,
       scanRequested: false,
       lastSeen: new Date().toISOString(),
-      assignments: [
-        {
-          agentId,
-          botId,
-          model: 'synthetic',
-          engine: p.engine,
-          profile: p.key,
-          fingerprint: p.fingerprint,
-          mode: 'scratch',
-          bindingId,
-          projectId,
-          scopeId,
-          projectScope: { type: 'workspace', workspaceId },
-          bindings: [{ bindingId, projectId, projectKey: 'TEST' }],
-          background: true,
-        },
-      ],
+      personalAgents: created ? { [agentId]: created } : {},
+      assignments:
+        scenario === 'personal' && !created
+          ? []
+          : [
+              {
+                agentId,
+                botId,
+                model: scenario === 'personal' ? 'local' : 'synthetic',
+                engine: p.engine,
+                profile: p.key,
+                fingerprint: p.fingerprint,
+                mode: 'scratch',
+                bindingId,
+                projectId,
+                scopeId,
+                projectScope: { type: 'workspace', workspaceId },
+                bindings: [{ bindingId, projectId, projectKey: 'TEST' }],
+                background: true,
+              },
+            ],
       homes: input.accepting
         ? [
             {
@@ -399,6 +413,33 @@ it.for(['policy', 'visual'])('AC-RUN-02 AC-VIS-14 %s', async (scenario, { onTest
     })
   })
   const refresh = () => runtime.handle({ action: 'refresh' })
+  if (scenario === 'personal') {
+    await expect(refresh()).rejects.toThrow('DISABLED')
+    const cmd = { action: 'personal', baseUrl: c.baseUrl, workspace: c.workspace, deviceId: c.deviceId }
+    const { options, active } = await runtime.personal(cmd)
+    expect(active).toBeUndefined()
+    const trusted = await runtime.personal({
+      ...cmd,
+      change: { type: 'enable', tool: options[0]!.tool, work: true, background: true, limit: 3 },
+    })
+    expect(reports).toEqual([])
+    enabled = true
+    workspaceId = c.workspace
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(trusted.active!.since))
+    created = new Date().toISOString()
+    await refresh()
+    await refresh()
+    expect(reports.at(-1)).toMatchObject({
+      approvedAgents: [agentId],
+      approved: [bindingId],
+      backgroundAgents: [agentId],
+    })
+    expect(reviews).toHaveLength(1)
+    await runtime.personal({ ...cmd, change: { type: 'revoke', id: trusted.active!.id } })
+    await refresh()
+    expect(reports.at(-1)).toMatchObject({ approvedAgents: [], approved: [], backgroundAgents: [] })
+    return
+  }
   expect((await refresh()).agents[0]?.projects).toEqual([])
   workspaceId = c.workspace
   const view = await refresh()
@@ -406,6 +447,30 @@ it.for(['policy', 'visual'])('AC-RUN-02 AC-VIS-14 %s', async (scenario, { onTest
   const request = view.requests.find((r) => r.id === view.agents[0]?.id)!
   expect(request.status).toBe('pending')
   expect(request.permissions).toEqual(expect.arrayContaining(['work', 'background']))
+  if (scenario === 'combined') {
+    const cmd = { action: 'approve', id: request.id, permissions: request.permissions, minutes: 5, initialLimit: 3 }
+    quota = 1
+    await expect(runtime.handle(cmd)).rejects.toThrow('DENIED')
+    quota = 0
+    await expect(runtime.handle({ ...cmd, permissions: ['work'] })).rejects.toThrow('DENIED')
+    expect(reviews).toHaveLength(0)
+    const approved = await runtime.handle(cmd)
+    const account = view.agents[0]!.account
+    expect(reviews).toEqual([
+      expect.objectContaining({
+        initialLimit: 3,
+        request: expect.objectContaining({ id: request.id, scope: expect.objectContaining({ accountId: account }) }),
+        grant: expect.objectContaining({ permissions: request.permissions }),
+      }),
+    ])
+    expect(approved.agents[0]?.background?.limit).toBe(3)
+    expect(approved.requests.find((r) => r.id === request.id)?.status).toBe('approved')
+    await expect(runtime.handle(cmd)).rejects.toThrow('DENIED')
+    expect(reviews).toHaveLength(1)
+    core.policy.setLimit(account, 0)
+    expect((await runtime.handle({ action: 'status' })).agents[0]?.background?.limit).toBe(0)
+    return
+  }
   quota = 1
   expect((await refresh()).agents[0]?.background?.limit).toBe(1)
   expect(reports.at(-1)?.approvedAgents).toEqual([])

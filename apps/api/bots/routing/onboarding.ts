@@ -1,6 +1,8 @@
 import { runnerLink, onboarding, draft } from '../../../../packages/operations/onboarding.ts'
 import { agent } from '../../../../packages/operations/routing.ts'
 import { fail, type Register, type Context } from '../../core.ts'
+import { enableAssignmentExecution } from '../activity/index.ts'
+import { humanAdmin } from './devices.ts'
 import { manage } from './access.ts'
 import { authorize, decide, requestFields, requestVisible, withdraw } from './grants.ts'
 import { devices, inventory, overview } from './inventory.ts'
@@ -41,7 +43,8 @@ async function link(c: Context) {
 async function attach(c: Context) {
   const botId = await manage(c)
   const input = onboarding.parse(c.body)
-  const { runnerId, profile: key, fingerprint } = input
+  const { runnerId, profile: key, fingerprint, autoExecute } = input
+  if (autoExecute) humanAdmin(c)
   const device = (
     await c.db.query(
       `select d.report,d.name,d.generation, d.owner_id=principal() owned,
@@ -71,6 +74,15 @@ async function attach(c: Context) {
   const model = policy === 'fixed' ? input.model! : (profile.model ?? 'local')
   const grant = await mapping(c, input, report)
   if (input.background && grant.projectScope.type === 'none') fail(422, 'PROJECT_REQUIRED')
+  if (
+    autoExecute &&
+    (!input.consent ||
+      !input.background ||
+      grant.projectScope.type !== 'selected' ||
+      grant.projectScope.projectIds.length !== 1 ||
+      grant.projectId !== autoExecute.projectId)
+  )
+    fail(422, 'PROJECT_MISMATCH')
   const name = input.name ?? `${profile.name} · ${device.name}`.slice(0, 100)
   const authorization = await authorize(c, botId, { ...input, ...grant }, name, device.owned, device.generation)
   if (authorization.pending) return authorization
@@ -112,6 +124,7 @@ async function attach(c: Context) {
     [botId, agentId, connectionId, config],
   )
   await grantProject(c, runnerId, agentId, grant, authorization.approvedBy)
+  if (autoExecute) await enableAssignmentExecution(c, autoExecute)
   await c.db.query('delete from onboarding_drafts where bot_id=$1 and actor_id=principal()', [botId])
   await c.event('agent.attached', null, { botId, runnerId, agentId, policy, makeDefault })
   return { agentId, created: true }

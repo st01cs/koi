@@ -43,6 +43,12 @@ const mapping = {
   mode: z.enum(['scratch', 'worktree', 'checkout']).optional(),
   directWrite: z.boolean().optional(),
 }
+export const enableBackground = z.strictObject({
+  action: z.literal('enableBackground'),
+  version: z.int().positive(),
+  consent: z.literal(true),
+  dailyRuns: z.int().positive().max(100000),
+})
 export const agentAction = z.strictObject({
   action: z.enum([...linkAction.shape.action.options, 'default', 'unset', 'rename', 'map']),
   minutes,
@@ -66,6 +72,7 @@ export const onboarding = z.strictObject({
   model: modelName.optional(),
   makeDefault: z.boolean().optional(),
   consent: z.boolean().optional(),
+  autoExecute: z.strictObject({ projectId: z.uuid(), includePending: z.boolean() }).optional(),
   background: z.boolean().optional(),
   dailyRuns: z.int().positive().max(100000).optional(),
   ...mapping,

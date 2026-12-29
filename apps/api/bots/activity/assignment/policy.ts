@@ -3,8 +3,8 @@ import { fail, project, type Context } from '../../../core.ts'
 import { currentRework } from '../rework/index.ts'
 import { allowed } from '../schedules.ts'
 
-export async function savePolicy(c: Context, botId: string) {
-  const data = policy.parse(c.body)
+export async function savePolicy(c: Context, botId: string, input = c.body) {
+  const data = policy.parse(input)
   const { projectId, assignmentMode, includePending } = data
   await project(c, projectId)
   // Turning automatic work off must still be possible during a pause.

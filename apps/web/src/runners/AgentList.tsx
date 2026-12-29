@@ -1,3 +1,4 @@
+import type { Overview } from '../../../../packages/operations/activity.ts'
 import type { Page, Project } from '../../../../packages/sdk/index.ts'
 import type { Issue } from '../../../../packages/contracts/index.ts'
 import { useQuery } from '@tanstack/react-query'
@@ -24,7 +25,18 @@ export default function AgentList(props: BotPanelProps & { advanced: () => void 
     queryFn: () => client.onboarding(bot.id),
     refetchInterval: wizard ? 5000 : 15000,
   })
-  const reload = () => void query.refetch()
+  const activityPath = `/bots/${bot.id}/activity?projectId=${props.project?.id}`
+  const showPolicy = !!props.project && props.canManage && bot.kind === 'ordinary' && bot.state === 'active'
+  const activity = useQuery({
+    queryKey: [client.workspace, activityPath],
+    queryFn: () => client.v2<Overview>('GET', activityPath),
+    enabled: showPolicy,
+    refetchInterval: 15000,
+  })
+  const reload = () => {
+    void query.refetch()
+    if (showPolicy) void activity.refetch()
+  }
   const action = useAction()
   const data = query.data
   if (!data) return query.error ? <Notice error={query.error} retry={reload} /> : <p>{t('加载中…', 'Loading…')}</p>
@@ -99,6 +111,18 @@ export default function AgentList(props: BotPanelProps & { advanced: () => void 
         </button>
         {!!data.agents.length && add}
       </div>
+      {showPolicy && (
+        <div data-testid="agent-assignment-policy">
+          {props.project?.key} · {t('Bot 指派策略', 'Bot assignment policy')} ·{' '}
+          {activity.isError || !activity.data
+            ? t('待验证', 'Unverified')
+            : activity.data.assignmentMode === 'execute'
+              ? t('自动接单并执行', 'Accept and run automatically')
+              : activity.data.assignmentMode === 'accept'
+                ? t('自动接单', 'Accept automatically')
+                : t('仅通知', 'Notify only')}
+        </div>
+      )}
       <Notice error={query.error || action.error} retry={reload} />
       <Notice error={list.error} retry={() => void list.refetch()} />
       {data.draft && (
@@ -331,6 +355,32 @@ function AgentRow({
               {t('执行与交付', 'Runs & delivery')}
             </button>
           </form>
+          {d?.owned && props.admin && !agent.manual && !agent.background && projectScopeOf(agent).type !== 'none' && (
+            <form
+              className="w-row wrap"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const dailyRuns = Number(new FormData(e.currentTarget).get('dailyRuns'))
+                if (
+                  confirm(
+                    t(
+                      `为所有已授权项目开启后台执行（空间授权包含未来项目），平台每天最多 ${dailyRuns} 次。任务可能立即执行并产生费用。请在 Runner Desktop 重新批准并核对本机额度。继续？`,
+                      `Enable background runs for all authorized projects, including future projects for workspace grants? The platform limit is ${dailyRuns} runs per day. Tasks may run immediately and incur costs. You must approve again and check the local quota in Runner Desktop.`,
+                    ),
+                  )
+                )
+                  save({ action: 'enableBackground', version: agent.version, dailyRuns, consent: true })
+              }}
+            >
+              <label>
+                {t('平台每日后台执行上限', 'Daily platform background run limit')}
+                <input type="number" name="dailyRuns" required min={1} max={100000} defaultValue={20} />
+              </label>
+              <button type="submit" className="w-btn" data-testid="agent-enable-background" disabled={action.busy}>
+                {t('开启后台执行', 'Enable background runs')}
+              </button>
+            </form>
+          )}
           {d?.owned && props.admin && !agent.manual && profile && (
             <details className="r-card">
               <summary>{t('工作环境与仓库', 'Environment & repository')}</summary>
@@ -409,7 +459,7 @@ function AgentRow({
               </button>
             </form>
           )}
-          <Diagnostics {...{ agent, d, props }} />
+          <Diagnostics {...{ agent, d, props, reload }} />
           <Lifecycle scope="agent" target={agent} runs={agent.activeRuns} busy={action.busy} save={save} />
           <Notice error={action.error} retry={reload} />
         </div>

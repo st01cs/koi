@@ -160,7 +160,10 @@ export function Setup({ zh, call, pair, refresh, discovery, settings }: Props) {
                   {mode === 'app'
                     ? t('仅应用运行期间', 'Only while the app runs')
                     : mode === 'background'
-                      ? t('连接平台，未授予执行权限', 'Platform connections enabled. No execution granted.')
+                      ? t(
+                          '连接平台，仅执行本机已授权的任务',
+                          'Connect to the platform. Only locally authorized tasks can run.',
+                        )
                       : t('仅配置检查，不接单', 'Check only. No intake.')}{' '}
                   · {login ? t('登录启动', 'Start at login') : t('手动启动', 'Manual startup')}
                 </p>

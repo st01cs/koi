@@ -382,3 +382,12 @@
     min-height: 42px;
   }
 }
+.r-wizard .r-card[data-focused="true"] {
+  border-color: var(--accent);
+}
+.r-runner-options {
+  align-self: flex-start;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

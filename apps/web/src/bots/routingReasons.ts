@@ -36,6 +36,10 @@ export function routingReasons(t: ReturnType<typeof useText>): Record<string, st
       '暂无执行配置，请在 Bot 的 Agent 页添加。',
       'No execution configuration. Add an Agent to this Bot.',
     ),
+    BACKGROUND_PLATFORM_DISABLED: t(
+      '平台未开启后台执行。请同时拥有该 Runner 的管理员在 Bot 的 Agents 页展开对应 Agent，开启后台执行，然后在 Runner Desktop 重新批准并核对本机额度。',
+      'Platform background runs are off. An admin who owns the Runner must expand the Agent on the Bot’s Agents tab and select Enable background runs, then approve again and check the local quota in Runner Desktop.',
+    ),
     BACKGROUND_DENIED: `${t('后台执行条件未满足。请核对平台是否开启后台执行和 Runner 最近一次心跳。', 'Background execution unavailable. Check the platform setting and the latest Runner heartbeat.')} ${backgroundGuidance(t)}`,
     BACKGROUND_PERMISSION_REQUIRED: t(
       'Runner 未批准后台执行。请在桌面端 Agents 页核对账号并补充后台授权。',

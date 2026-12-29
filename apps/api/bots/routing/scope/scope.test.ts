@@ -4,7 +4,7 @@ import { afterAll, expect, test } from 'vitest'
 import type { GrantRequest, Onboarding, Runner } from '../../../../../packages/sdk/onboarding.ts'
 import { context, type Context, type Json } from '../../../core.ts'
 import { register, device } from '../index.ts'
-import type { assignments } from '../inventory.ts'
+import { assignments } from '../inventory.ts'
 
 const database = process.env.DATABASE_URL
 const local = database && ['localhost', '127.0.0.1'].includes(new URL(database).hostname)
@@ -14,7 +14,7 @@ const handlers = new Map<string, (c: Context) => Promise<unknown>>()
 register((method, path, fn) => handlers.set(`${method} ${path}`, fn))
 const root = '/bots/:botId/onboarding'
 
-async function fixture() {
+async function fixture(personal = false) {
   const db = await pool.connect()
   const close = async () => {
     await db.query('rollback')
@@ -64,7 +64,7 @@ async function fixture() {
     }
     const { id: runnerId, pairCode } = await call<{ id: string; pairCode: string }>('POST /devices', {
       name: 'Synthetic',
-      purpose: 'shared',
+      purpose: personal ? 'personal' : 'shared',
       trust: 1,
     })
     const pair = await device(db, space, runnerId, 'pair', { pairCode })
@@ -97,6 +97,7 @@ async function fixture() {
       })
       if (!('assignments' in value)) throw Error('Expected assignments')
       expect(value.supportsBackgroundBlocks).toBe(true)
+      if (!personal) expect(value.personalAgents).toEqual({})
       return value.assignments
     }
     await report()
@@ -107,7 +108,24 @@ async function fixture() {
       call('PATCH /devices/:id/agents/:agentId/grants', { revoke }, { id: runnerId, agentId })
     const read = (actor?: string) => call<Onboarding>(`GET ${root}`, {}, {}, actor)
     const workspace = { type: 'workspace', workspaceId: space }
-    return { close, db, admin, member, botId, project, hide, call, report, attach, map, revoke, read, workspace, input }
+    return {
+      runnerId,
+      close,
+      db,
+      admin,
+      member,
+      botId,
+      project,
+      hide,
+      call,
+      report,
+      attach,
+      map,
+      revoke,
+      read,
+      workspace,
+      input,
+    }
   } catch (e) {
     await close()
     throw e
@@ -356,6 +374,127 @@ scenario('AC-RUN-10 legacy bindings keep their exact ID and never gain a workspa
         bindings: [{ projectId, bindingId }],
       },
     ])
+  } finally {
+    await close()
+  }
+})
+
+scenario(
+  'automatic setup requires a human admin and matching consent; only changes the selected project on creation',
+  async () => {
+    const { close, db, botId, member, project, input, attach, call, read } = await fixture()
+    try {
+      const projectId = await project('AUTO')
+      const other = await project('OTHER')
+      const autoExecute = { projectId, includePending: false }
+      const args = { ...input, projectId, background: true, autoExecute }
+      await expect(call(`POST ${root}`, args, {}, member)).rejects.toMatchObject({ code: 'HUMAN_ADMIN_REQUIRED' })
+      for (const patch of [{ consent: false }, { background: false }, { projectId: other }])
+        await expect(attach({ ...args, ...patch })).rejects.toMatchObject({ code: 'PROJECT_MISMATCH' })
+      expect((await read()).agents).toHaveLength(0)
+      const policies = async () =>
+        (
+          await db.query(
+            `select project_id, assignment_mode,level,daily_creates,assignment_since='-infinity' as pending from activity_policies where bot_id=$1`,
+            [botId],
+          )
+        ).rows
+      expect(await policies()).toEqual([])
+      expect((await attach(args)).created).toBe(true)
+      const expected = [
+        { project_id: projectId, assignment_mode: 'execute', level: 2, daily_creates: 0, pending: false },
+      ]
+      expect(await policies()).toEqual(expected)
+      expect((await attach({ ...args, autoExecute: { projectId, includePending: true } })).created).toBe(false)
+      expect(await policies()).toEqual(expected)
+    } finally {
+      await close()
+    }
+  },
+)
+
+scenario('AC-RUN-20 explicit pending opt-in preserves higher autonomy and creation limits', async () => {
+  const { close, db, botId, project, attach } = await fixture()
+  try {
+    const projectId = await project('AUTO')
+    const other = await project('OTHER')
+    const autoExecute = { projectId, includePending: true }
+    await expect(
+      attach({ background: true, projectScope: { type: 'selected', projectIds: [projectId, other] }, autoExecute }),
+    ).rejects.toMatchObject({ code: 'PROJECT_MISMATCH' })
+    await db.query(
+      `insert into activity_policies(bot_id,project_id,level,daily_creates,assignment_mode,authorized_by) values($1,$2,4,7,'notify',principal())`,
+      [botId, projectId],
+    )
+    await attach({ projectId, background: true, autoExecute })
+    const { rows } = await db.query(
+      `select assignment_mode,level,daily_creates,assignment_since='-infinity' as pending from activity_policies where bot_id=$1`,
+      [botId],
+    )
+    expect(rows).toEqual([{ assignment_mode: 'execute', level: 4, daily_creates: 7, pending: true }])
+  } finally {
+    await close()
+  }
+})
+
+scenario(
+  'existing Agent needs explicit owner-admin consent and fresh local approval to enable background',
+  async () => {
+    const { close, project, attach, read, call, member, report, revoke, workspace } = await fixture()
+    try {
+      await project('KOI')
+      const { agentId } = await attach({ projectScope: workspace, background: false })
+      const original = (await read()).agents[0]!
+      const enable = { action: 'enableBackground', version: original.version, dailyRuns: 20, consent: true }
+      const patch = (body: Json, actor?: string) => call(`PATCH ${root}/:agentId`, body, { agentId }, actor)
+      await expect(patch(enable, member)).rejects.toMatchObject({ code: 'GRANT_DENIED' })
+      await expect(patch({ ...enable, consent: false })).rejects.toThrow()
+      await expect(patch({ ...enable, dailyRuns: 0 })).rejects.toThrow()
+      await expect(patch({ ...enable, version: original.version + 1 })).rejects.toThrow()
+      expect((await read()).agents[0]?.background).toBe(false)
+      const approved = original.bindings!.map((b) => b.bindingId)
+      expect(approved).toHaveLength(1)
+      const grants = { approved, approvedAgents: [agentId], backgroundAgents: [agentId] }
+      await report(grants)
+      await patch(enable)
+      const updated = (await read()).agents[0]!
+      expect(updated).toMatchObject({
+        agentId,
+        background: true,
+        dailyRuns: 20,
+        projectScope: original.projectScope,
+        capabilities: { autonomous: false },
+      })
+      expect(updated.bindings!.map((b) => b.bindingId)).toEqual(approved)
+      expect(await report({ ...grants, backgroundAgents: [] })).toMatchObject([
+        { agentId, background: true, dailyRuns: 20 },
+      ])
+      await report(grants)
+      expect((await read()).agents[0]?.capabilities.autonomous).toBe(true)
+      await revoke(agentId, 'background')
+      await expect(patch(enable)).rejects.toThrow()
+      expect((await read()).agents[0]?.background).toBe(false)
+    } finally {
+      await close()
+    }
+  },
+)
+
+scenario('AC-RUN-02 only original owner-created personal assignments carry creation proof', async () => {
+  const { db, close, attach, runnerId, member, admin } = await fixture(true)
+  try {
+    const { agentId } = await attach({})
+    const proof = async () => (await assignments(db, runnerId)).personalAgents[agentId]
+    expect(await proof()).toEqual(expect.any(String))
+    await db.query('update routing_devices set owner_id=$1 where id=$2', [member, runnerId])
+    expect(await proof()).toBeUndefined()
+    await db.query('update routing_devices set owner_id=$1 where id=$2', [admin, runnerId])
+    await db.query(
+      `insert into agent_config_revisions(bot_id,agent_id,version,connection_id,config)
+      select bot_id,agent_id,2,connection_id,config from agent_config_revisions where agent_id=$1`,
+      [agentId],
+    )
+    expect(await proof()).toBeUndefined()
   } finally {
     await close()
   }

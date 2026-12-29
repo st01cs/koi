@@ -18,15 +18,27 @@ import {createRoot} from 'react-dom/client'
 import {Desktop} from './Desktop.tsx'
 let paused=false,stopped=false
 window.calls=[]
+window.approvals=[]
 let quota=0
 async function request(command,input){
  if(location.pathname==='/service')return window.bridge(command,input)
+ if(command==='pair'&&window.showPersonal){
+   if(input.action==='connections')return {data:{connections:['personal','shared'].map(purpose=>({purpose,baseUrl:'https://synthetic.invalid',workspace:purpose,deviceId:purpose,ownerId:'owner',alias:purpose}))}}
+   if(input.action==='personal'){
+     if(input.change){window.personalChange=input.change;window.active=input.change.type==='enable'?{...input.change,id:'trusted'}:undefined}
+     return {data:{options:[{tool:'pin',label:'Synthetic account',limit:0}],ready:true,active:window.active}}
+   }
+ }
  if(command==='runtime'&&input?.action==='approveBackground'){
    if(input.id!=='sample')throw Error('wrong approval')
    window.supplemented=true
    input={action:'status'}
  }
- if(command==='runtime'&&input?.action==='approve')window.calls.push('runtime:approve')
+ if(command==='runtime'&&input?.action==='approve'){
+   window.calls.push('runtime:approve')
+   window.approvals.push(input)
+   throw Error('declined')
+ }
  if(command==='resources'&&input?.action==='limit'){
    if(input.account!=='synthetic-account')throw Error('wrong account')
    quota=input.limit
@@ -48,6 +60,7 @@ async function request(command,input){
 createRoot(document.body).render(<Desktop version="abc123.001234" panel={location.pathname==='/panel'} request={request} offline={()=>window.offline()} openWindow={()=>window.opened=true}/>)`,
   },
   bundle: true,
+  define: { 'import.meta.url': 'location.href' },
   jsx: 'automatic',
   write: false,
   outfile: 'desktop.js',
@@ -123,6 +136,21 @@ try {
   await buttons.first().press('End')
   await page.keyboard.press('Enter')
   await page.getByLabel('Theme').waitFor()
+  await page.evaluate(()=>{window.showPersonal=true})
+  await click('Services and spaces')
+  await page.getByText('Trusted personal device (optional)',{exact:true}).click()
+  const enable=page.getByRole('button',{name:'Authenticate and enable'})
+  await enable.waitFor()
+  assert(await enable.isDisabled())
+  await page.getByLabel('Tool and account',{exact:false}).filter({has:page.locator('option')}).selectOption('pin')
+  await page.getByLabel('Work in all platform-authorized').check()
+  await page.getByLabel('Allow background runs').check()
+  await page.getByLabel('Shared account starts per day').fill('3')
+  await enable.click()
+  await click('Revoke and stop inherited Agents')
+  await enable.waitFor()
+  assert.deepEqual(await page.evaluate(()=>window.personalChange),{type:'revoke',id:'trusted'})
+  console.log('Personal trust opt-in and revocation: PASS (synthetic IPC)')
   await page.evaluate(() => { window.showQuota = true; window.approvalState = 'expired' })
   await click('Resources and policies')
   await click('Manage local background quota and approvals in Agents')
@@ -135,14 +163,28 @@ try {
   await click('Agents')
   await page.getByText(/Local quota is zero/).waitFor()
   await page.getByText(/Platform daily limit 20/).waitFor()
-  await page.getByText('Adjust local background quota').waitFor()
+  await page.locator('input[value=work]').check()
+  await page.locator('input[value=background]').check()
+  const initial = page.getByLabel('Initial daily background quota (optional)')
+  assert.equal(await initial.inputValue(), '')
+  const submit = page.getByRole('button', { name: 'Verify and approve', exact: true })
+  await submit.click()
+  await initial.fill('3')
+  await submit.click()
+  const approval = { action: 'approve', id: 'sample', permissions: ['work', 'background'], minutes: 15 }
+  assert.deepEqual(await page.evaluate(() => window.approvals), [approval, { ...approval, initialLimit: 3 }])
+  await page.getByText(/Local quota is zero/).waitFor()
+  await page.locator('input[value=work]').uncheck()
+  assert.equal(await initial.count(), 0)
+  await page.locator('input[value=background]').uncheck()
+  await page.getByText('Adjust local background quota').click()
   await page.getByLabel('Starts per day').fill('2')
   await click('Verify and save quota')
   await page.getByText(/Local account used today 0 \/ 2/).waitFor()
   assert(await page.getByText(/Local quota is zero/).isHidden())
   assert.equal(await page.locator('input[name=permissions]:checked').count(), 0)
   await page.getByRole('button', { name: 'Verify and approve' }).waitFor({ timeout: 2000 })
-  assert(!(await page.evaluate(() => window.calls.includes('runtime:approve'))))
+  assert.equal(await page.evaluate(() => window.approvals.length), 2)
   await page.screenshot({ path: '.audit/desktop/background-quota.png' })
   await page.evaluate(() => (window.approvalState = 'approved'))
   await click('Authorizations')

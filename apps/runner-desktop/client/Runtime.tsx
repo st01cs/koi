@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { RuntimeView } from '../../runner/desktop-runtime.ts'
 import { resourceStatus, type Status } from '../../runner/desktop-resource-schema.ts'
+import type { RuntimeView } from '../../runner/desktop-runtime.ts'
 import { ResourceReasons } from './Resources.tsx'
 
 type Limit = { action: 'limit'; account: string; limit: number }
@@ -49,6 +49,53 @@ const labels = {
   ready: ['已识别配置，尚未实测', 'Configuration found, not tested'],
   login: ['未找到可用的本机配置', 'No usable local configuration'],
   unsupported: ['不支持自定义地址', 'Custom endpoint unsupported'],
+}
+function ApprovalOptions({
+  permissions,
+  zh,
+  zero,
+  label,
+}: {
+  permissions: string[]
+  zh: boolean
+  zero: boolean
+  label: (permission: string) => string | undefined
+}) {
+  const [both, selectBoth] = useState(false)
+  return (
+    <>
+      <div className="rd-actions">
+        {permissions.map((p) => (
+          <label key={p}>
+            <input
+              type="checkbox"
+              name="permissions"
+              value={p}
+              onChange={(e) => {
+                const data = new FormData(e.currentTarget.form!).getAll('permissions')
+                selectBoth(data.includes('work') && data.includes('background'))
+              }}
+              defaultChecked={p !== 'work' && p !== 'background'}
+            />
+            {label(p)}
+          </label>
+        ))}
+      </div>
+      {both && zero && (
+        <div>
+          <label>
+            {zh ? '初始每日后台额度（可选）' : 'Initial daily background quota (optional)'}
+            <input name="initialLimit" type="number" min="1" max="10000" step="1" placeholder="1–10000" />
+          </label>
+          <p>
+            {zh
+              ? '留空保持 0。此账号的所有 Agent 共享额度，授权到期后额度仍保留。设置后可能立即执行排队任务并产生费用。'
+              : 'Leave blank to keep zero. All Agents on this account share this quota, which remains after approval expires. Queued jobs may start immediately and incur charges.'}
+          </p>
+        </div>
+      )}
+    </>
+  )
 }
 export function Runtime({ page, zh, call, selected, resources }: Props) {
   const t = (cn: string, en: string) => (zh ? cn : en)
@@ -370,50 +417,52 @@ export function Runtime({ page, zh, call, selected, resources }: Props) {
                                 </p>
                               )
                             )}
-                            <strong>{t('调整本机后台额度', 'Adjust local background quota')}</strong>
-                            <p>
-                              {t(
-                                '保存额度不会授予权限。自动接单需要另行批准工作项和后台执行两项权限。',
-                                'Saving the quota grants no permissions. Automatic execution requires separate approval for both work and background execution.',
+                            <details open={r.status !== 'pending' || a.background.limit > 0}>
+                              <summary>{t('调整本机后台额度', 'Adjust local background quota')}</summary>
+                              <p>
+                                {t(
+                                  '保存额度不会授予权限。自动接单需要另行批准工作项和后台执行两项权限。',
+                                  'Saving the quota grants no permissions. Automatic execution requires separate approval for both work and background execution.',
+                                )}
+                              </p>
+                              {r.status !== 'pending' && r.status !== 'approved' && (
+                                <p>
+                                  {t(
+                                    '请点击「重新申请」，再批准这两项权限。',
+                                    'Select Request again, then approve both permissions.',
+                                  )}
+                                </p>
                               )}
-                            </p>
-                            {r.status !== 'pending' && r.status !== 'approved' && (
-                              <p>
-                                {t(
-                                  '请点击「重新申请」，再批准这两项权限。',
-                                  'Select Request again, then approve both permissions.',
-                                )}
-                              </p>
-                            )}
-                            <form
-                              key={`${a.account}:${a.background.limit}`}
-                              onSubmit={(e) => {
-                                e.preventDefault()
-                                const limit = Number(new FormData(e.currentTarget).get('limit'))
-                                void act({ action: 'status' }, { action: 'limit', account: a.account, limit })
-                              }}
-                            >
-                              <p>
-                                {t(
-                                  '同一账号的所有 Agent 共享额度。提高额度可能让等待中的任务自动执行并产生费用。',
-                                  'All Agents using this account share this limit. Raising it may start pending jobs and incur charges.',
-                                )}
-                              </p>
-                              <label>
-                                {t('每日次数', 'Starts per day')}{' '}
-                                <input
-                                  type="number"
-                                  name="limit"
-                                  required
-                                  min={0}
-                                  max={10000}
-                                  defaultValue={a.background.limit}
-                                />
-                              </label>
-                              <button type="submit" disabled={busy}>
-                                {t('验证并保存额度', 'Verify and save quota')}
-                              </button>
-                            </form>
+                              <form
+                                key={`${a.account}:${a.background.limit}`}
+                                onSubmit={(e) => {
+                                  e.preventDefault()
+                                  const limit = Number(new FormData(e.currentTarget).get('limit'))
+                                  void act({ action: 'status' }, { action: 'limit', account: a.account, limit })
+                                }}
+                              >
+                                <p>
+                                  {t(
+                                    '同一账号的所有 Agent 共享额度。提高额度可能让等待中的任务自动执行并产生费用。',
+                                    'All Agents using this account share this limit. Raising it may start pending jobs and incur charges.',
+                                  )}
+                                </p>
+                                <label>
+                                  {t('每日次数', 'Starts per day')}{' '}
+                                  <input
+                                    type="number"
+                                    name="limit"
+                                    required
+                                    min={0}
+                                    max={10000}
+                                    defaultValue={a.background.limit}
+                                  />
+                                </label>
+                                <button type="submit" disabled={busy}>
+                                  {t('验证并保存额度', 'Verify and save quota')}
+                                </button>
+                              </form>
+                            </details>
                           </div>
                         )}
                         {a.repository && (
@@ -447,6 +496,7 @@ export function Runtime({ page, zh, call, selected, resources }: Props) {
                             id: r.id,
                             permissions: data.getAll('permissions'),
                             minutes: Number(data.get('minutes')),
+                            ...(data.get('initialLimit') && { initialLimit: Number(data.get('initialLimit')) }),
                           })
                         }}
                       >
@@ -456,19 +506,12 @@ export function Runtime({ page, zh, call, selected, resources }: Props) {
                             'Isolated chat and tests may incur charges. Select work and background explicitly. Intake stops when approval expires.',
                           )}
                         </p>
-                        <div className="rd-actions">
-                          {r.permissions.map((p) => (
-                            <label key={p}>
-                              <input
-                                type="checkbox"
-                                name="permissions"
-                                value={p}
-                                defaultChecked={p !== 'work' && p !== 'background'}
-                              />
-                              {label(p)}
-                            </label>
-                          ))}
-                        </div>
+                        <ApprovalOptions
+                          permissions={r.permissions}
+                          zh={zh}
+                          zero={a.background?.limit === 0}
+                          label={label}
+                        />
                         <div className="rd-actions">
                           <select aria-label={t('有效期', 'Duration')} name="minutes">
                             {[15, 60, 1440].map((m) => (
